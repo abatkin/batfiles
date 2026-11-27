@@ -1,20 +1,12 @@
-//! CLI tests for forced refresh of leaf and remote dynamic variables. Command marker files
-//! record which declarations ran.
+//! CLI tests for `vars refresh`, which marks entries of the dynamic-variable cache stale, and for
+//! how the next evaluation of a marked declaration treats it. Command marker files record which
+//! declarations ran.
 
 use std::fs;
 
+use jiff::{SignedDuration, Timestamp};
+
 use crate::support::*;
-
-/// A command for `name` that records its run and prints `value`.
-fn counted(name: &str, value: &str) -> String {
-    format!(r#"{{ command = "echo ran >> {name}-runs; printf {value}" }}"#)
-}
-
-fn runs(tree: &Tree, file: &str) -> usize {
-    fs::read_to_string(tree.path(&format!("repo/{file}")))
-        .map(|text| text.lines().count())
-        .unwrap_or_default()
-}
 
 fn cache(tree: &Tree) -> std::path::PathBuf {
     tree.path("cache").join("dynamic-vars.toml")
@@ -24,15 +16,42 @@ fn cache_document(tree: &Tree) -> String {
     fs::read_to_string(cache(tree)).expect("dynamic-vars.toml should exist")
 }
 
-/// A leaf declaring `email` and `shell` by command, and `editor` statically.
-fn leaf() -> Tree {
-    let tree = Tree::new();
-    tree.write_manifest(&format!(
-        "[vars]\nemail = {}\nshell = {}\neditor = \"nvim\"\n",
-        counted("email", "me@example.com"),
-        counted("shell", "zsh"),
-    ));
+/// One entry, captured `ago`, recording no declaration, so that any command declaration owns it.
+fn entry(key: &str, value: &str, ago: SignedDuration) -> String {
+    let captured = Timestamp::now() - ago;
+    format!("[{key}]\nvalue = \"{value}\"\ncaptured-at = \"{captured}\"\n")
+}
+
+/// The leaf entries `email` and `shell` and the remote entry `corporate.team`, with no
+/// repository at all.
+fn seeded() -> Tree {
+    let tree = Tree::roots();
+    let from = r#"from = { command = "printf platform", capture = "stdout" }"#;
+    fs::write(
+        cache(&tree),
+        format!(
+            "{}\n{}\n{}{from}\n",
+            entry("email", "me@example.com", SignedDuration::from_hours(1)),
+            entry("shell", "zsh", SignedDuration::from_hours(1)),
+            entry(
+                "\"remote:corporate.team\"",
+                "platform",
+                SignedDuration::from_hours(1)
+            ),
+        ),
+    )
+    .expect("a cache document");
     tree
+}
+
+/// Whether the entry under `header` is marked, as the document spells it.
+fn marked(document: &str, header: &str) -> bool {
+    let start = document
+        .find(&format!("{header}\n"))
+        .unwrap_or_else(|| panic!("no {header} in:\n{document}"));
+    let rest = &document[start + header.len()..];
+    let end = rest.find("\n[").unwrap_or(rest.len());
+    rest[..end].contains("\nstale = true\n")
 }
 
 fn refresh(tree: &Tree, args: &[&str]) -> String {
@@ -59,62 +78,58 @@ fn refused(tree: &Tree, args: &[&str]) -> String {
 }
 
 #[test]
-fn every_leaf_command_runs_whatever_the_cache_holds() {
-    let tree = leaf();
+fn named_keys_mark_only_their_entries_and_a_miss_is_reported_not_refused() {
+    let tree = seeded();
+    assert!(!tree.path("repo").exists());
+    let stderr = refresh(&tree, &["corporate.team", "email", "nope", "email"]);
     assert_eq!(
-        refresh(&tree, &[]),
-        "refreshed `email`\nrefreshed `shell`\n"
-    );
-    refresh(&tree, &[]);
-    assert_eq!(
-        (runs(&tree, "email-runs"), runs(&tree, "shell-runs")),
-        (2, 2)
+        stderr,
+        "marked `email` stale\nnothing cached for `nope`\nmarked `corporate.team` stale\n"
     );
     let document = cache_document(&tree);
+    assert!(marked(&document, "[email]"), "{document}");
+    assert!(!marked(&document, "[shell]"), "{document}");
+    assert!(
+        marked(&document, "[\"remote:corporate.team\"]"),
+        "{document}"
+    );
     assert!(
         document.contains("value = \"me@example.com\""),
         "{document}"
     );
-    assert!(document.contains("value = \"zsh\""), "{document}");
-}
-
-#[test]
-fn quiet_leaves_out_what_was_refreshed() {
-    assert_eq!(refresh(&leaf(), &["--quiet"]), "");
-}
-
-#[test]
-fn a_machine_local_value_does_not_spare_the_declaration_it_overrides() {
-    let tree = leaf();
-    tree.write_machine_vars("email = \"lab@example.com\"\n");
-    refresh(&tree, &[]);
-    assert_eq!(runs(&tree, "email-runs"), 1);
-}
-
-#[test]
-fn a_named_key_runs_alone() {
-    let tree = leaf();
-    assert_eq!(refresh(&tree, &["shell"]), "refreshed `shell`\n");
-    assert_eq!(
-        (runs(&tree, "email-runs"), runs(&tree, "shell-runs")),
-        (0, 1)
+    assert!(
+        document.contains(
+            "stale = true\nfrom = { command = \"printf platform\", capture = \"stdout\" }\n"
+        ),
+        "the record was not kept:\n{document}"
     );
-    assert!(!cache_document(&tree).contains("[email]"));
 }
 
 #[test]
-fn every_key_that_cannot_be_refreshed_is_named_and_nothing_runs() {
-    let tree = leaf();
-    let stderr = refused(&tree, &["shell", "nope", "editor", "ghost.team"]);
-    assert_eq!(
-        stderr,
-        "error: cannot refresh 3 dynamic variables:\n  \
-         `editor`: it is a static variable, with nothing to capture\n  \
-         `nope`: batfiles.toml does not declare it\n  \
-         `ghost.team`: batfiles.toml declares no remote `ghost`\n"
-    );
-    assert_eq!(runs(&tree, "shell-runs"), 0);
-    assert!(!cache(&tree).exists());
+fn no_keys_mark_every_entry_and_count_them() {
+    let tree = seeded();
+    assert_eq!(refresh(&tree, &[]), "marked 3 dynamic variables stale\n");
+    let document = cache_document(&tree);
+    assert_eq!(document.matches("stale = true").count(), 3, "{document}");
+
+    // Already-marked entries still count.
+    assert_eq!(refresh(&tree, &[]), "marked 3 dynamic variables stale\n");
+    assert_eq!(refresh(&tree, &["email"]), "marked `email` stale\n");
+}
+
+#[test]
+fn one_entry_is_counted_in_the_singular() {
+    let tree = Tree::roots();
+    fs::write(cache(&tree), entry("email", "x", SignedDuration::ZERO)).expect("a cache");
+    assert_eq!(refresh(&tree, &[]), "marked 1 dynamic variable stale\n");
+}
+
+#[test]
+fn quiet_leaves_out_every_report() {
+    let tree = seeded();
+    assert_eq!(refresh(&tree, &["--quiet"]), "");
+    assert_eq!(refresh(&tree, &["--quiet", "email", "nope"]), "");
+    assert_eq!(cache_document(&tree).matches("stale = true").count(), 3);
 }
 
 #[test]
@@ -132,470 +147,206 @@ fn a_malformed_key_is_a_usage_error_before_any_root_is_resolved() {
 }
 
 #[test]
-fn a_failed_command_fails_the_refresh_after_the_rest_are_saved() {
-    let tree = Tree::new();
-    tree.write_manifest(&format!(
-        "[vars]\nemail = {}\nshell = {{ command = \"exit 3\" }}\n",
-        counted("email", "me@example.com"),
-    ));
-    let stderr = refused(&tree, &[]);
-    assert!(stderr.contains("refreshed `email`\n"), "{stderr}");
-    assert!(
-        stderr.contains(
-            "warning: dynamic variable `shell` could not be refreshed: exited with status 3"
-        ),
-        "{stderr}"
-    );
-    assert!(
-        stderr.ends_with("error: 1 dynamic variable could not be refreshed\n"),
-        "{stderr}"
-    );
-    assert!(cache_document(&tree).contains("value = \"me@example.com\""));
-}
-
-#[test]
-fn with_nothing_dynamic_there_is_nothing_to_refresh_and_no_cache() {
-    let tree = Tree::new();
-    tree.write_manifest("[vars]\neditor = \"nvim\"\n");
+fn a_missing_cache_is_empty_and_stays_missing() {
+    let tree = Tree::roots();
     assert_eq!(refresh(&tree, &[]), "nothing to refresh\n");
+    assert_eq!(refresh(&tree, &["email"]), "nothing cached for `email`\n");
     assert_eq!(tree.cache_entries(), ["run.lock"]);
 }
 
 #[test]
-fn verbose_reports_every_root_it_resolved() {
-    let tree = leaf();
-    let stderr = refresh(&tree, &["-v"]);
-    for label in ["repository:", "home:", "config:", "cache:"] {
+fn a_malformed_cache_fails_and_is_left_alone() {
+    let tree = Tree::roots();
+    fs::write(cache(&tree), "[email]\nvalue = 3\n").expect("a cache");
+    let stderr = refused(&tree, &[]);
+    assert!(stderr.contains("dynamic-vars.toml"), "{stderr}");
+    assert!(!stderr.contains("marked"), "{stderr}");
+    assert_eq!(cache_document(&tree), "[email]\nvalue = 3\n");
+}
+
+#[test]
+fn a_key_no_declaration_could_own_fails_and_is_left_alone() {
+    let tree = Tree::roots();
+    let document = entry("\"typo.name\"", "x", SignedDuration::from_hours(1));
+    fs::write(cache(&tree), &document).expect("a cache");
+    let stderr = refused(&tree, &[]);
+    assert!(
+        stderr.contains("`typo.name` is not a cache key"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("marked"), "{stderr}");
+    assert_eq!(cache_document(&tree), document);
+}
+
+#[test]
+fn a_cache_already_marked_throughout_is_not_rewritten() {
+    let tree = Tree::roots();
+    // A rewrite would drop the comment and the explicit `stale`.
+    let document = format!(
+        "# written by hand\n{}stale = true\n",
+        entry("email", "x", SignedDuration::from_hours(1))
+    );
+    fs::write(cache(&tree), &document).expect("a cache");
+    assert_eq!(refresh(&tree, &[]), "marked 1 dynamic variable stale\n");
+    assert_eq!(
+        refresh(&tree, &["email", "nope"]),
+        "marked `email` stale\nnothing cached for `nope`\n"
+    );
+    assert_eq!(cache_document(&tree), document);
+}
+
+#[test]
+fn verbose_reports_the_config_and_cache_roots_alone() {
+    let stderr = refresh(&seeded(), &["-v"]);
+    for label in ["config:", "cache:"] {
         assert!(stderr.contains(label), "{label} missing:\n{stderr}");
     }
-}
-
-// Remotes
-
-/// A remote whose manifest declares `team` by command and `site` statically.
-fn remote() -> BareRepo {
-    let origin = BareRepo::new();
-    origin.publish(
-        "batfiles.toml",
-        r#"[vars]
-team = { command = "echo ran >> ../../remote-runs; printf platform" }
-site = "hq"
-"#,
-        "a remote declaring a dynamic variable",
-    );
-    origin
-}
-
-/// A leaf including that remote twice, with `fields` on its `[remotes]` entry
-/// and `leaf_vars` as its `[vars]`, synchronized once so the remote is
-/// materialized.
-fn including(fields: &str, leaf_vars: &str) -> (BareRepo, Tree) {
-    let (origin, tree) = unsynchronized(fields, leaf_vars);
-    tree.batfiles().arg("sync").assert().success();
-    (origin, tree)
-}
-
-fn unsynchronized(fields: &str, leaf_vars: &str) -> (BareRepo, Tree) {
-    let origin = remote();
-    let tree = Tree::new();
-    tree.write_manifest(&format!(
-        r#"[vars]
-{leaf_vars}
-
-[remotes.corporate]
-type = "git"
-url = "{{origin}}"
-{fields}
-[[actions]]
-type = "include-remote"
-id = "first"
-remote = "corporate"
-
-[[actions]]
-type = "include-remote"
-id = "second"
-remote = "corporate"
-"#
-    ));
-    tree.point_at_origin(&origin);
-    (origin, tree)
-}
-
-const ALLOWED: &str = "allow-dynamic-vars = true\n";
-
-#[test]
-fn a_remote_in_play_runs_once_however_often_it_is_included() {
-    let (_origin, tree) = including(ALLOWED, "");
-    let before = runs(&tree, "remote-runs");
-    assert_eq!(refresh(&tree, &[]), "refreshed `corporate.team`\n");
-    assert_eq!(runs(&tree, "remote-runs"), before + 1);
-}
-
-#[test]
-fn a_remote_key_runs_in_that_remotes_materialization() {
-    let (_origin, tree) = including(ALLOWED, &format!("email = {}", counted("email", "x")));
-    let before = runs(&tree, "email-runs");
-    assert_eq!(
-        refresh(&tree, &["corporate.team"]),
-        "refreshed `corporate.team`\n"
-    );
-    assert_eq!(runs(&tree, "remote-runs"), 2);
-    assert_eq!(runs(&tree, "email-runs"), before);
-}
-
-#[test]
-fn a_remote_not_allowed_to_run_commands_refreshes_nothing() {
-    let (_origin, tree) = including("", "");
-    let stderr = refresh(&tree, &["-v"]);
-    assert!(stderr.contains("nothing to refresh"), "{stderr}");
-    assert!(
-        stderr.contains("remote `corporate` is not allowed to run dynamic-variable commands"),
-        "{stderr}"
-    );
-    assert_eq!(runs(&tree, "remote-runs"), 0);
-
-    let stderr = refused(&tree, &["corporate.team"]);
-    assert!(
-        stderr.contains(
-            "cannot refresh `corporate.team`: remote `corporate` is not allowed to run \
-             dynamic-variable commands"
-        ),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn a_remote_every_disabled_inclusion_names_is_not_in_play() {
-    let (_origin, tree) = including(ALLOWED, "");
-    tree.write_disabled("actions = [\"first\"]\n");
-    refresh(&tree, &[]);
-    assert_eq!(
-        runs(&tree, "remote-runs"),
-        2,
-        "one enabled inclusion is enough"
-    );
-
-    tree.write_disabled("actions = [\"first\", \"second\"]\n");
-    assert_eq!(refresh(&tree, &[]), "nothing to refresh\n");
-    assert_eq!(runs(&tree, "remote-runs"), 2);
-
-    let stderr = refused(&tree, &["corporate.team"]);
-    assert!(
-        stderr.contains(
-            "cannot refresh `corporate.team`: remote `corporate` is not in play on this \
-             machine: include-remote `first`: action `first` is disabled; include-remote \
-             `second`: action `second` is disabled"
-        ),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn a_run_only_skip_does_not_take_a_remote_out_of_play() {
-    let (_origin, tree) = including(ALLOWED, "");
-    tree.batfiles()
-        .args(["vars", "refresh"])
-        .env("BATFILES_SKIP_ACTIONS", "first,second")
-        .assert()
-        .success();
-    assert_eq!(runs(&tree, "remote-runs"), 2);
-}
-
-#[test]
-fn a_gate_reads_a_leaf_value_refreshed_by_the_same_command() {
-    let (_origin, tree) = unsynchronized(
-        "allow-dynamic-vars = true\nwhen = \"work == 'yes'\"\n",
-        "work = { command = \"cat work.txt\" }",
-    );
-    tree.repo_file("work.txt", "yes");
-    tree.batfiles().arg("sync").assert().success();
-    assert_eq!(runs(&tree, "remote-runs"), 1);
-
-    tree.repo_file("work.txt", "no");
-    let stderr = refused(&tree, &["work", "corporate.team"]);
-    assert!(
-        stderr.contains(
-            "cannot refresh `corporate.team`: remote `corporate` is not in play on this \
-             machine"
-        ),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("when \"work == 'yes'\" is false"),
-        "{stderr}"
-    );
-    assert_eq!(runs(&tree, "remote-runs"), 1);
-    assert!(cache_document(&tree).contains("value = \"no\""));
-}
-
-#[test]
-fn a_remote_in_play_that_is_not_materialized_warns_unless_it_was_named() {
-    let (_origin, tree) = unsynchronized(ALLOWED, "");
-    let stderr = refresh(&tree, &[]);
-    assert!(
-        stderr.contains("warning: remote `corporate` is not materialized at"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("nothing to refresh"), "{stderr}");
-
-    let stderr = refused(&tree, &["corporate.team"]);
-    assert!(
-        stderr.contains("cannot refresh `corporate.team`: remote `corporate` is not materialized"),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn a_remote_key_must_name_a_dynamic_declaration_of_that_remote() {
-    let (_origin, tree) = including(ALLOWED, "");
-    let stderr = refused(&tree, &["corporate.nope", "corporate.site"]);
-    assert_eq!(
-        stderr,
-        "error: cannot refresh 2 dynamic variables:\n  \
-         `corporate.nope`: batfiles.toml of remote `corporate` does not declare it\n  \
-         `corporate.site`: it is a static variable, with nothing to capture\n"
-    );
-    assert_eq!(runs(&tree, "remote-runs"), 1);
-}
-
-#[test]
-fn a_remote_no_inclusion_names_is_not_in_play() {
-    let origin = remote();
-    let tree = Tree::new();
-    tree.write_manifest(
-        "[remotes.corporate]\ntype = \"git\"\nurl = \"{origin}\"\nallow-dynamic-vars = true\n",
-    );
-    tree.point_at_origin(&origin);
-    tree.batfiles().arg("sync").assert().success();
-    assert_eq!(refresh(&tree, &[]), "nothing to refresh\n");
-    let stderr = refused(&tree, &["corporate.team"]);
-    assert!(
-        stderr.contains("no include-remote in batfiles.toml includes remote `corporate`"),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn a_remote_no_inclusion_could_name_is_refused_before_anything_is_captured() {
-    let tree = Tree::new();
-    tree.write_manifest(&format!(
-        "[vars]\nemail = {}\n\n[remotes.assets]\ntype = \"archive\"\n\
-         url = \"https://downloads.example.com/assets.tar.gz\"\n\n\
-         [remotes.corporate]\ntype = \"git\"\nurl = \"https://git.example.com/c.git\"\n",
-        counted("email", "me@example.com"),
-    ));
-    let stderr = refused(&tree, &["assets.tag", "corporate.team"]);
-    assert_eq!(
-        stderr,
-        "error: cannot refresh 2 dynamic variables:\n  \
-         `assets.tag`: no include-remote in batfiles.toml includes remote `assets`\n  \
-         `corporate.team`: no include-remote in batfiles.toml includes remote `corporate`\n"
-    );
-    assert_eq!(runs(&tree, "email-runs"), 0);
-    assert!(!cache(&tree).exists());
-}
-
-#[test]
-fn a_remote_in_play_is_refreshed_without_reading_what_it_contributes() {
-    let (origin, tree) = unsynchronized(ALLOWED, "");
-    origin.publish(
-        "batfiles.toml",
-        r#"[vars]
-team = { command = "echo ran >> ../../remote-runs; printf platform" }
-
-[[actions]]
-type = "git-clone-list"
-id = "plugins"
-source = "missing.txt"
-dest-dir = "~/.plugins"
-"#,
-        "a list the remote does not hold",
-    );
-    // Skip both inclusions so sync does not try to read the missing clone list.
-    tree.batfiles()
-        .args(["sync", "--skip-action", "first", "--skip-action", "second"])
-        .assert()
-        .success();
-
-    assert_eq!(refresh(&tree, &[]), "refreshed `corporate.team`\n");
-    assert!(!tree.home(".plugins").exists());
-}
-
-/// Create and synchronize a leaf including two command-enabled remotes: `alpha` from [`remote`]
-/// and `zeta` from `zeta_manifest`.
-fn two_remotes(zeta_manifest: &str) -> Tree {
-    let alpha = remote();
-    let zeta = BareRepo::new();
-    zeta.publish("batfiles.toml", zeta_manifest, "the second remote");
-    let tree = Tree::new();
-    tree.write_manifest(
-        r#"[remotes.alpha]
-type = "git"
-url = "{alpha}"
-allow-dynamic-vars = true
-
-[remotes.zeta]
-type = "git"
-url = "{zeta}"
-allow-dynamic-vars = true
-
-[[actions]]
-type = "include-remote"
-id = "a"
-remote = "alpha"
-
-[[actions]]
-type = "include-remote"
-id = "z"
-remote = "zeta"
-"#,
-    );
-    tree.point_remote_at("alpha", &alpha);
-    tree.point_remote_at("zeta", &zeta);
-    // Even if assembly fails, sync must materialize both remotes first.
-    let _ = tree.batfiles().arg("sync").assert();
-    for remote in ["alpha", "zeta"] {
-        assert!(
-            tree.path(&format!("repo/remotes/{remote}")).is_dir(),
-            "`{remote}` was not materialized"
-        );
+    for label in ["repository:", "home:"] {
+        assert!(!stderr.contains(label), "{label} resolved:\n{stderr}");
     }
+}
+
+mod unwritable {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn a_failed_write_fails_without_reporting_a_mark() {
+        let tree = seeded();
+        let before = cache_document(&tree);
+        // The lock file must exist before its directory stops taking new files.
+        fs::write(tree.path("cache/run.lock"), "").expect("a lock file");
+        let dir = tree.path("cache");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).expect("read-only");
+        if fs::write(dir.join("probe"), "").is_ok() {
+            // Permissions do not bind this user, as when the tests run as root.
+            return;
+        }
+        let assertion = tree
+            .batfiles()
+            .args(["vars", "refresh", "email"])
+            .assert()
+            .code(1);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("writable");
+        let stderr = stderr_of(&assertion);
+        assert!(!stderr.contains("marked"), "{stderr}");
+        assert!(stderr.contains("dynamic-vars.toml"), "{stderr}");
+        assert_eq!(cache_document(&tree), before);
+    }
+}
+
+// What the next evaluation makes of a mark
+
+/// A leaf declaring `email` by a command that records its run, and fails with status 3 unless the
+/// repository holds `ok`.
+fn declaring() -> Tree {
+    let tree = Tree::new();
+    tree.write_manifest(
+        "[vars]\nemail = { command = \"echo ran >> runs; test -f ok || exit 3; printf new\" }\n",
+    );
     tree
 }
 
-/// A remote manifest declaring `team` by command, with `actions` after it.
-fn declaring_team(actions: &str) -> String {
-    format!(
-        "[vars]\nteam = {{ command = \"echo ran >> ../../remote-runs; printf platform\" }}\n\n{actions}"
+fn runs(tree: &Tree) -> usize {
+    fs::read_to_string(tree.path("repo/runs"))
+        .map(|text| text.lines().count())
+        .unwrap_or_default()
+}
+
+fn list(tree: &Tree, args: &[&str]) -> (String, String) {
+    let assertion = tree
+        .batfiles()
+        .args(["vars", "list"])
+        .args(args)
+        .assert()
+        .success();
+    (stdout_of(&assertion), stderr_of(&assertion))
+}
+
+#[test]
+fn a_mark_runs_nothing_and_the_next_listing_captures_whatever_the_age() {
+    let tree = declaring();
+    tree.repo_file("ok", "");
+    list(&tree, &[]);
+    assert_eq!(runs(&tree), 1);
+
+    refresh(&tree, &["email"]);
+    assert_eq!(runs(&tree), 1, "refresh ran a command");
+
+    let (stdout, _) = list(&tree, &[]);
+    assert_eq!(stdout, "email = \"new\" (batfiles.toml, command)\n");
+    assert_eq!(runs(&tree), 2);
+    assert!(!marked(&cache_document(&tree), "[email]"));
+}
+
+#[test]
+fn a_read_only_listing_and_evaluation_say_the_value_was_marked() {
+    let tree = declaring();
+    fs::write(
+        cache(&tree),
+        entry("email", "old", SignedDuration::from_hours(1)),
     )
-}
+    .expect("a cache");
+    refresh(&tree, &["email"]);
+    let before = cache_document(&tree);
 
-#[test]
-fn a_named_remote_is_the_only_one_opened() {
-    let tree = two_remotes("[vars\n");
-
-    assert_eq!(refresh(&tree, &["alpha.team"]), "refreshed `alpha.team`\n");
-
-    let stderr = refused(&tree, &[]);
-    assert!(stderr.contains("remotes/zeta/batfiles.toml"), "{stderr}");
-}
-
-#[test]
-fn an_included_manifest_is_validated_whole_though_refresh_prepares_nothing() {
-    let tree = two_remotes(&declaring_team(
-        "[[actions]]\ntype = \"create-dir\"\nid = \"nowhere\"\n",
-    ));
-    let before = runs(&tree, "remote-runs");
-
-    let stderr = refused(&tree, &["zeta.team"]);
-
-    assert!(stderr.contains("remotes/zeta/batfiles.toml"), "{stderr}");
-    assert!(stderr.contains("dest"), "{stderr}");
-    assert_eq!(runs(&tree, "remote-runs"), before);
-}
-
-#[test]
-fn no_remote_command_runs_until_every_remote_key_is_checked() {
-    let tree = two_remotes(&declaring_team(""));
-    let before = runs(&tree, "remote-runs");
-
-    let stderr = refused(&tree, &["alpha.team", "zeta.nope"]);
-
+    let (stdout, _) = list(&tree, &["--no-refresh"]);
+    assert_eq!(
+        stdout,
+        "email = \"old\" (batfiles.toml, marked stale, cached 1h ago)\n"
+    );
+    let assertion = tree
+        .batfiles()
+        .args(["vars", "eval", "--no-refresh", "${email}"])
+        .assert()
+        .success()
+        .stdout("old\n");
+    let stderr = stderr_of(&assertion);
     assert!(
         stderr.contains(
-            "cannot refresh `zeta.nope`: batfiles.toml of remote `zeta` does not declare it"
+            "warning: the template reads `email`, which --no-refresh did not capture: \
+             marked stale, cached 1h ago"
         ),
         "{stderr}"
     );
-    assert_eq!(runs(&tree, "remote-runs"), before);
+    assert_eq!(runs(&tree), 0);
+    assert_eq!(cache_document(&tree), before);
 }
 
 #[test]
-fn leaf_keys_need_neither_the_inclusions_nor_the_disabled_lists() {
-    let tree = leaf();
-    let manifest = std::fs::read_to_string(tree.manifest()).expect("the leaf manifest");
-    tree.write_manifest(&format!(
-        "{manifest}\n[remotes.corporate]\ntype = \"git\"\nurl = \"/nowhere\"\n\
-         allow-dynamic-vars = true\n\n[[actions]]\ntype = \"include-remote\"\n\
-         id = \"corp\"\nremote = \"corporate\"\n"
-    ));
-    tree.write_disabled("actions = [\n");
+fn a_failed_capture_falls_back_and_keeps_the_mark_until_one_succeeds() {
+    let tree = declaring();
+    fs::write(
+        cache(&tree),
+        entry("email", "old", SignedDuration::from_hours(1)),
+    )
+    .expect("a cache");
+    refresh(&tree, &["email"]);
 
-    assert_eq!(refresh(&tree, &["email"]), "refreshed `email`\n");
-    assert_eq!(runs(&tree, "email-runs"), 1);
-}
-
-#[test]
-fn an_inclusion_whose_filters_take_nothing_keeps_its_remote_in_play() {
-    let (_origin, tree) = including(ALLOWED, "");
-    let manifest = std::fs::read_to_string(tree.manifest()).expect("the leaf manifest");
-    tree.write_manifest(&manifest.replace(
-        "remote = \"corporate\"\n",
-        "remote = \"corporate\"\ninstall-actions = []\n",
-    ));
-
-    assert_eq!(refresh(&tree, &[]), "refreshed `corporate.team`\n");
-}
-
-#[test]
-fn a_refresh_reports_nothing_composing_an_inclusion_would() {
-    let origin = BareRepo::new();
-    origin.publish(
-        "batfiles.toml",
-        &declaring_team(
-            "[remotes.elsewhere]\ntype = \"git\"\nurl = \"/nowhere\"\n\n\
-             [[actions]]\ntype = \"include-remote\"\nid = \"deeper\"\nremote = \"elsewhere\"\n",
+    let (stdout, stderr) = list(&tree, &[]);
+    assert_eq!(
+        stdout,
+        "email = \"old\" (batfiles.toml, command failed, cached 1h ago)\n"
+    );
+    assert!(
+        stderr.contains(
+            "warning: dynamic variable `email` could not be refreshed: exited with status 3; \
+             using the value cached 1h ago"
         ),
-        "a remote reaching further",
+        "{stderr}"
     );
-    let tree = Tree::new();
-    tree.write_manifest(
-        "[remotes.corporate]\ntype = \"git\"\nurl = \"{origin}\"\nallow-dynamic-vars = true\n\n\
-         [[actions]]\ntype = \"include-remote\"\nid = \"corp\"\nremote = \"corporate\"\n\
-         install-actions = [\"missing\"]\n",
+    assert!(marked(&cache_document(&tree), "[email]"));
+
+    tree.repo_file("ok", "");
+    let (stdout, _) = list(&tree, &[]);
+    assert_eq!(stdout, "email = \"new\" (batfiles.toml, command)\n");
+    assert!(!marked(&cache_document(&tree), "[email]"));
+
+    // However long the listing waits, the value comes from the cache.
+    let (stdout, _) = list(&tree, &[]);
+    assert!(
+        stdout.starts_with("email = \"new\" (batfiles.toml, cached "),
+        "{stdout}"
     );
-    tree.point_at_origin(&origin);
-    let composing = [
-        "ignoring the remotes",
-        "not included:",
-        "`missing` matched no action",
-    ];
-
-    let assertion = tree.batfiles().arg("sync").assert().success();
-    let stderr = stderr_of(&assertion);
-    for warning in composing {
-        assert!(stderr.contains(warning), "sync: `{warning}`:\n{stderr}");
-    }
-
-    let stderr = refresh(&tree, &["-v"]);
-    assert!(stderr.contains("refreshed `corporate.team`"), "{stderr}");
-    for warning in composing {
-        assert!(!stderr.contains(warning), "refresh: `{warning}`:\n{stderr}");
-    }
-}
-
-#[test]
-fn an_excluded_inclusion_is_not_opened_whatever_its_manifest_holds() {
-    let (origin, tree) = including(ALLOWED, "");
-    origin.publish("batfiles.toml", "[vars\n", "a manifest that does not parse");
-    tree.write_disabled("actions = [\"first\", \"second\"]\n");
-
-    tree.batfiles().arg("sync").assert().success();
-    assert_eq!(refresh(&tree, &[]), "nothing to refresh\n");
-}
-
-#[test]
-fn a_relative_repository_root_finds_the_remote_it_materialized() {
-    let (_origin, tree) = including(ALLOWED, "");
-    let before = runs(&tree, "remote-runs");
-
-    tree.batfiles()
-        .current_dir(tree.path("cache"))
-        .env("BATFILES_DIR", "../repo")
-        .args(["vars", "refresh", "corporate.team"])
-        .assert()
-        .success()
-        .stderr("refreshed `corporate.team`\n");
-
-    assert_eq!(runs(&tree, "remote-runs"), before + 1);
+    assert_eq!(runs(&tree), 2);
 }

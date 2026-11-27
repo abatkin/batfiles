@@ -57,13 +57,6 @@ impl Session<'_> {
         self.roots(discover_working_repository)
     }
 
-    /// [`Self::repository_roots`], holding the run lock under their cache directory.
-    pub fn locked_repository_roots(&self) -> Result<(Roots, RunLock), Error> {
-        let roots = self.repository_roots()?;
-        let lock = RunLock::acquire(&roots.machine.cache_dir)?;
-        Ok((roots, lock))
-    }
-
     /// [`Self::repository_roots`] and the state root, for `sync` and the apply commands, holding
     /// the run lock under their cache directory.
     pub fn locked_run_roots(&self) -> Result<(RunRoots, RunLock), Error> {

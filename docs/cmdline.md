@@ -23,7 +23,7 @@ Global options may appear before or after the command name.
 | [`enable-action`, `disable-action`, `enable-group`, `disable-group`](commands/enable-disable.md#enable-and-disable-actions-or-groups) | Persist machine-local selections |
 | [`vars set`](commands/vars.md#vars-set), [`get`](commands/vars.md#vars-get), [`unset`](commands/vars.md#vars-unset) | Manage machine-local variables |
 | [`vars list`](commands/vars.md#vars-list) | Inspect effective values and origins |
-| [`vars refresh`](commands/vars.md#vars-refresh) | Refresh cached dynamic variables |
+| [`vars refresh`](commands/vars.md#vars-refresh) | Mark cached dynamic variables stale |
 | [`vars eval`](commands/vars.md#vars-eval) | Evaluate a template as a `[vars]` value would be |
 | [`facts list`](commands/facts.md#facts-list) | Print the host facts |
 
@@ -396,8 +396,8 @@ any action does.
 | `2` | Usage error before execution; no files read or written |
 
 Status 1 includes invalid addresses or machine-variable keys, missing or invalid
-documents, unresolved apply targets, missing `vars get` values, refresh failures,
-lock refusal, and installation/update failures. Explicit usage errors, such as
+documents, unresolved apply targets, missing `vars get` values, a `vars refresh`
+cache that cannot be written, lock refusal, and installation/update failures. Explicit usage errors, such as
 invalid `--var` keys or `vars refresh` key syntax, are called out above.
 
 Failures before action execution leave installation destinations untouched,

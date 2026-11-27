@@ -350,17 +350,6 @@ impl<'a> Selection<'a> {
         }
     }
 
-    /// Select all records subject to persisted disabled state, without run-only skips. Used for
-    /// variable-refresh reachability.
-    pub fn without_run_skips(disabled: DisabledItems) -> Self {
-        Self {
-            target: Target::Everything,
-            skipped_actions: SkipList::default(),
-            skipped_groups: SkipList::default(),
-            disabled,
-        }
-    }
-
     /// Whether the target asks for `record`.
     pub fn wants(&self, record: Subject<'_>) -> bool {
         self.target.wants(record)

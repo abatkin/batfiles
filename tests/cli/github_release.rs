@@ -739,35 +739,30 @@ fn an_included_github_url_reads_env_only_if_the_leaf_allows_it() {
     }
 }
 
-/// `vars refresh` refreshes what a remote without permissions may capture.
+/// `vars refresh` marks a remote's release entry without looking anything up; the next run that
+/// evaluates the declaration looks it up again.
 #[test]
-fn vars_refresh_captures_a_remotes_release_and_refuses_its_command() {
+fn vars_refresh_marks_a_remotes_release_for_the_next_run() {
     let server = releasing("v1");
     let (_origin, tree) = including(server.address(), "");
     sync(&tree, &[]);
+    assert_eq!(server.requests(), 1);
+
     let assertion = tree
         .batfiles()
-        .args(["vars", "refresh", "corporate.tag"])
+        .args(["vars", "refresh", "corporate.tag", "corporate.team"])
         .assert()
         .success();
-    assert_eq!(stderr_of(&assertion), "refreshed `corporate.tag`\n");
-    assert_eq!(server.requests(), 2);
-
-    let assertion = tree
-        .batfiles()
-        .args(["vars", "refresh", "corporate.team"])
-        .assert()
-        .failure()
-        .code(1);
-    assert!(
-        stderr_of(&assertion).contains(
-            "cannot refresh `corporate.team`: remote `corporate` is not allowed to run \
-             dynamic-variable commands"
-        ),
-        "{}",
-        stderr_of(&assertion)
+    assert_eq!(
+        stderr_of(&assertion),
+        "marked `corporate.tag` stale\nnothing cached for `corporate.team`\n"
     );
+    assert_eq!(server.requests(), 1);
+    assert!(cache_document(&tree).contains("stale = true"));
 
-    let assertion = tree.batfiles().args(["vars", "refresh"]).assert().success();
-    assert_eq!(stderr_of(&assertion), "refreshed `corporate.tag`\n");
+    sync(&tree, &[]);
+    assert_eq!(server.requests(), 2);
+    assert!(!cache_document(&tree).contains("stale"));
+    sync(&tree, &[]);
+    assert_eq!(server.requests(), 2, "the new tag was not reused");
 }

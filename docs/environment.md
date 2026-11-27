@@ -276,9 +276,9 @@ Commands resolve only the roots they need:
 
 | Commands | Roots |
 | --- | --- |
-| Enable/disable commands; `vars set`, `get`, `unset`, `list --machine-only`, `eval --no-manifest-vars` | Config and cache |
+| Enable/disable commands; `vars set`, `get`, `unset`, `refresh`, `list --machine-only`, `eval --no-manifest-vars` | Config and cache |
 | `sync`, apply commands, `clone` | Repository, home, config, cache, state |
-| Normal `vars list`, `vars eval`, `vars refresh` | Repository, home, config, cache |
+| Normal `vars list`, `vars eval` | Repository, home, config, cache |
 | `init`, `version`, `update`, `facts list` | None |
 
 `init` separately checks the OS home to refuse initialization directly in it;

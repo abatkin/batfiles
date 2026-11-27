@@ -593,7 +593,7 @@ fn a_relative_program_runs_under_a_relative_repository_path() {
             .success()
     };
 
-    relative(&["vars", "refresh"]);
+    relative(&["vars", "list"]);
     relative(&["sync", "--refresh-vars"]);
     assert!(
         tree.home("work").is_dir(),

@@ -147,8 +147,18 @@ fn each_state_describes_itself_for_a_listing() {
         "cached for a different declaration"
     );
     assert_eq!(
-        command(DynamicValueState::Stale { age: hours }),
+        command(DynamicValueState::Stale {
+            age: hours,
+            marked: false
+        }),
         "stale, cached 3h ago"
+    );
+    assert_eq!(
+        command(DynamicValueState::Stale {
+            age: hours,
+            marked: true
+        }),
+        "marked stale, cached 3h ago"
     );
 }
 
@@ -212,8 +222,18 @@ mod policy {
                 captured_at: judged_at()
                     - SignedDuration::try_from(duration(ago).get()).expect("in range"),
                 from: None,
+                stale: false,
             },
         );
+    }
+
+    /// Mark `identity`'s entry stale, as `vars refresh` does.
+    fn mark(cache: &mut DynamicVarCache, identity: &DynamicVarKey) {
+        cache
+            .entries
+            .get_mut(&identity.cache_key())
+            .expect("seeded")
+            .stale = true;
     }
 
     fn entry(cache: &DynamicVarCache, identity: &DynamicVarKey) -> CachedVar {
@@ -292,6 +312,7 @@ mod policy {
                     value: "new".to_owned(),
                     captured_at: judged_at(),
                     from: Some(Provenance::command(&succeeds("new"))),
+                    stale: false,
                 }
             );
         }
@@ -313,7 +334,8 @@ mod policy {
         assert_eq!(
             only(&resolution).state,
             DynamicValueState::Stale {
-                age: Duration::from_secs(2 * 86_400)
+                age: Duration::from_secs(2 * 86_400),
+                marked: false,
             }
         );
         assert!(!resolution.changed && !ran);
@@ -333,6 +355,61 @@ mod policy {
             DynamicValueState::Fresh { .. }
         ));
         assert!(!ran);
+    }
+
+    /// Resolve `spec` as `email` over a marked entry captured an hour ago, inside its duration.
+    fn over_a_mark(
+        spec: &CommandSource,
+        policy: CachePolicy,
+    ) -> (DynamicVarResolution, DynamicVarCache, bool) {
+        let dir = TempDir::new().expect("temp dir");
+        let email = leaf("email");
+        let mut cache = DynamicVarCache::default();
+        seed(&mut cache, &email, "old", "1h");
+        mark(&mut cache, &email);
+        let resolution = resolve_at(&[declaration(&email, spec, &dir)], policy, &mut cache);
+        let ran = ran(&dir);
+        (resolution, cache, ran)
+    }
+
+    #[test]
+    fn a_marked_entry_is_stale_at_any_age_and_a_capture_clears_the_mark() {
+        let (resolution, cache, ran) = over_a_mark(&succeeds("new"), CachePolicy::Auto);
+        assert!(ran && resolution.changed);
+        assert_eq!(only(&resolution).state, DynamicValueState::Refreshed);
+        let entry = entry(&cache, &leaf("email"));
+        assert_eq!(entry.value, "new");
+        assert!(!entry.stale);
+    }
+
+    #[test]
+    fn never_reports_a_marked_entry_with_its_real_age() {
+        let (resolution, cache, ran) = over_a_mark(&succeeds("new"), CachePolicy::Never);
+        assert!(!ran && !resolution.changed);
+        assert_eq!(only(&resolution).value.as_deref(), Some("old"));
+        assert_eq!(
+            only(&resolution).state,
+            DynamicValueState::Stale {
+                age: Duration::from_secs(3600),
+                marked: true,
+            }
+        );
+        assert!(only(&resolution).state.uncaptured());
+        assert!(entry(&cache, &leaf("email")).stale);
+    }
+
+    #[test]
+    fn a_failed_capture_falls_back_and_keeps_the_mark() {
+        let (resolution, cache, ran) = over_a_mark(&fails(), CachePolicy::Auto);
+        assert!(ran && !resolution.changed);
+        assert_eq!(only(&resolution).value.as_deref(), Some("old"));
+        assert_eq!(
+            only(&resolution).state,
+            DynamicValueState::Retained {
+                age: Duration::from_secs(3600)
+            }
+        );
+        assert!(entry(&cache, &leaf("email")).stale);
     }
 
     #[test]

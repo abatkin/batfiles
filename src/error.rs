@@ -7,7 +7,6 @@ use thiserror::Error;
 
 use crate::commands::init;
 use crate::commands::update;
-use crate::commands::vars::refresh;
 use crate::filesystem::paths::ExistingNode;
 use crate::manifest;
 use crate::manifest::clone_list;
@@ -396,11 +395,6 @@ pub(crate) enum Error {
         url: String,
         source: archive::DecompressError,
     },
-
-    // Refreshing dynamic variables.
-    /// Requested dynamic variables could not be refreshed.
-    #[error(transparent)]
-    Refresh(#[from] refresh::RefreshError),
 
     // Laying out a new repository.
     /// Initialization refused the directory or failed to initialize Git.

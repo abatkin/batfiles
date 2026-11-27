@@ -167,7 +167,7 @@ Code names follow these terms beside the user-facing ones:
 | `run/compose.rs` | What an opened inclusion contributes: its filters' verdicts, dropped nested inclusions, and the warnings composing it gives. |
 | `run/clone_list.rs` | A clone list read for one run, with each entry decided against the selection. |
 | `run/history.rs` | `runs.toml`: reading either layout, the run's generation, recording changes and successes in memory, and saving them once. |
-| `run/inclusion.rs` | An inclusion's identity, whether this machine opens it, and reading its manifest from a materialization. Shared with `vars refresh`. |
+| `run/inclusion.rs` | An inclusion's identity, whether this machine opens it, and reading its manifest from a materialization. |
 | `run/selection.rs` | Targets and exclusions, decided on a record's or a clone-list entry's addresses and condition. |
 | `run/triggers.rs` | Whether a `run` action's trigger fires, comparing an `after` action's last success with its targets' last changes. |
 | `vars/dynamic/` | Capturing dynamic variables, by running their commands or looking up their releases, and their cache. |
@@ -356,8 +356,6 @@ Keep each of these in one place, without building future abstractions:
    never becomes one: it is the same records, read from more than one file. See
    [Dry-run](#dry-run).
 6. Whether an inclusion is opened, and the reading of its manifest, belong to
-   `run/inclusion.rs`, which the pipeline and `vars refresh` both call,
-   admission first. It takes the anchored repository path rather than a
-   `RunContext`. Composing what an inclusion contributes belongs to
-   `run/compose.rs` alone; refresh
-   folds admitted inclusions by remote instead.
+   `run/inclusion.rs`, which assembly calls, admission first. It takes the
+   anchored repository path rather than a `RunContext`. Composing what an
+   inclusion contributes belongs to `run/compose.rs` alone.

@@ -79,13 +79,17 @@ See [Git update policy](../safety.md#git-updates).
 
 ```sh
 batfiles vars list --no-refresh
-batfiles vars refresh
+batfiles vars refresh email
+batfiles vars list
 ```
 
-The first shows cached values and freshness; the second runs the declarations
-in play again. Failed refreshes can retain an older value, and explicit refresh
-reports failure. For a remote variable, the refresh name is `remote-id.name`,
-not an inclusion's address. See [refreshing variables](../commands/vars.md#vars-refresh).
+The first shows cached values and how old they are. The second marks the cached
+`email` stale, running nothing; with no names it marks every cached value. The
+third captures marked leaf values at once. Use `batfiles sync` instead for
+values a run evaluates, including remote ones. A capture that fails keeps the
+older value and the mark, warns, and tries again next time. For a remote
+variable, the name is `remote-id.name`, not an inclusion's address. See
+[refreshing variables](../commands/vars.md#vars-refresh).
 
 ## Another run holds the lock
 

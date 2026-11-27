@@ -2,7 +2,7 @@
 //! ignoring repository values and environment/CLI overrides; mutation reports
 //! include keys only, and `vars get` prints the requested stored value. `list`
 //! shows effective values, [`eval`] evaluates a template among them, and
-//! [`refresh`] reruns dynamic variables' commands.
+//! [`refresh`] marks dynamic-variable cache entries stale.
 
 pub(crate) mod eval;
 pub(crate) mod refresh;

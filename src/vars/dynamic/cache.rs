@@ -7,20 +7,32 @@ use std::path::Path;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use super::DynamicVarKey;
 use crate::error::Error;
 use crate::filesystem::tomlfile;
 use crate::manifest::vars::{CaptureMode, CommandSource, CommandSpec, GithubRepository};
 
 /// The parsed cache, keyed by declaration [key](super::DynamicVarKey) rather than
-/// by variable name.
+/// by variable name. A key that is not one fails the document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "BTreeMap<String, CachedVar>")]
 pub(crate) struct DynamicVarCache {
     pub entries: BTreeMap<String, CachedVar>,
 }
 
-/// One captured value. `value` and `captured-at` are required, and an unknown field is
-/// invalid.
+impl TryFrom<BTreeMap<String, CachedVar>> for DynamicVarCache {
+    type Error = String;
+
+    fn try_from(entries: BTreeMap<String, CachedVar>) -> Result<Self, Self::Error> {
+        for key in entries.keys() {
+            DynamicVarKey::from_cache_key(key)?;
+        }
+        Ok(Self { entries })
+    }
+}
+
+/// One captured value. `value` and `captured-at` are required, `stale` is optional, and an
+/// unknown field is invalid.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) struct CachedVar {
@@ -32,6 +44,9 @@ pub(crate) struct CachedVar {
     /// for an entry without one.
     #[serde(default)]
     pub from: Option<Provenance>,
+    /// Whether `vars refresh` marked the entry stale, whatever its age. Written only when set.
+    #[serde(default)]
+    pub stale: bool,
 }
 
 /// The fields of an entry written as its table's own lines.
@@ -40,6 +55,8 @@ pub(crate) struct CachedVar {
 struct EntryLines<'a> {
     value: &'a str,
     captured_at: Timestamp,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stale: bool,
 }
 
 /// A declaration's value-determining fields, as an entry records them: `command` and
@@ -174,6 +191,7 @@ impl DynamicVarCache {
             let lines = EntryLines {
                 value: &entry.value,
                 captured_at: entry.captured_at,
+                stale: entry.stale,
             };
             document.push_str(&toml::to_string(&BTreeMap::from([(key, lines)]))?);
             if let Some(from) = &entry.from {
@@ -335,6 +353,69 @@ captured-at = "2026-06-19T12:00:00Z"
         );
         cache.save(&path).expect("save");
         assert_eq!(DynamicVarCache::load(&path).expect("load"), cache);
+    }
+
+    #[test]
+    fn a_mark_round_trips_with_or_without_a_record_and_is_omitted_when_unset() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(DynamicVarCache::FILE_NAME);
+        let mut cache = parse(EXAMPLE).expect("parse");
+        assert!(cache.entries.values().all(|entry| !entry.stale));
+        assert!(!cache.render().expect("serialize").contains("stale"));
+        for key in ["work_email", "legacy"] {
+            cache.entries.get_mut(key).expect("present").stale = true;
+        }
+        let document = cache.render().expect("serialize");
+        assert_eq!(document.matches("stale = true").count(), 2, "{document}");
+        assert!(!document.contains("stale = false"), "{document}");
+        cache.save(&path).expect("save");
+        let loaded = DynamicVarCache::load(&path).expect("load");
+        assert_eq!(loaded, cache);
+        assert!(loaded.entries["legacy"].stale && loaded.entries["legacy"].from.is_none());
+        assert!(!loaded.entries["fzf_tag"].stale);
+    }
+
+    #[test]
+    fn a_mark_is_a_boolean() {
+        let explicit =
+            parse("[a]\nvalue = 'x'\ncaptured-at = '2026-06-19T12:00:00Z'\nstale = false\n")
+                .expect("an explicit false");
+        assert!(!explicit.entries["a"].stale);
+        let error =
+            parse("[a]\nvalue = 'x'\ncaptured-at = '2026-06-19T12:00:00Z'\nstale = 'yes'\n")
+                .expect_err("not a boolean");
+        assert!(error.to_string().contains("line 4"), "{error}");
+    }
+
+    #[test]
+    fn every_key_is_a_leaf_name_or_a_remote_one() {
+        for key in [
+            "typo.name",
+            "remote:core",
+            "remote:core.",
+            "remote:.x",
+            "1up",
+            "remote:core.has-op",
+        ] {
+            let error = parse(&format!(
+                "[\"{key}\"]\nvalue = 'x'\ncaptured-at = '2026-06-19T12:00:00Z'\n"
+            ))
+            .expect_err("not a cache key");
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("`{key}` is not a cache key")),
+                "{key}: {error}"
+            );
+        }
+        for key in parse(EXAMPLE).expect("parse").entries.keys() {
+            assert_eq!(
+                DynamicVarKey::from_cache_key(key)
+                    .expect("a cache key")
+                    .cache_key(),
+                *key
+            );
+        }
     }
 
     #[test]

@@ -125,7 +125,8 @@ even when nothing else reads them.
 
 `command` and `github-release` mean captured now; cache ages use the largest
 whole unit. Under `--no-refresh`, stale entries say `stale, cached 2d ago`,
-missing entries say `no value (batfiles.toml, not cached)`, and an entry
+entries [`vars refresh`](#vars-refresh) marked say
+`marked stale, cached 2d ago` whatever their age, missing entries say `no value (batfiles.toml, not cached)`, and an entry
 another declaration captured says
 `no value (batfiles.toml, cached for a different declaration)`; see
 [cache provenance](../state.md#freshness-and-refresh-behavior). A template
@@ -187,6 +188,9 @@ the variable and its cache state but not its value:
 warning: the template reads `fzf_tag`, which --no-refresh did not capture: stale, cached 2d ago
 ```
 
+An entry [`vars refresh`](#vars-refresh) marked reads
+`marked stale, cached 2d ago`, with its real age.
+
 A stale value is still used; otherwise the variable has
 [no value](../repoformat.md#variables-with-no-value). The warning is printed
 whether or not the template can then be evaluated.
@@ -203,45 +207,54 @@ values, and prints nothing on standard output.
 batfiles vars refresh [<key>...]
 ```
 
-Capture dynamic variables regardless of cache freshness, running their commands
-and making their release lookups, and save their captures.
-With no keys, refresh every declaration [in play](../state.md#when-declarations-are-evaluated),
-including ones overridden by machine values. With keys, refresh only those
-named, plus leaf resolution needed to decide remote eligibility.
+Mark entries of the [dynamic-variable cache](../state.md#dynamic-varstoml-dynamic-variable-cache)
+stale, so that the next command to evaluate their declarations
+[captures them again](../state.md#freshness-and-refresh-behavior), whatever
+their age. With no keys, mark every entry, including entries whose declarations
+have since been removed. With keys, mark only the entries they name.
 
 A leaf key is its variable name; a remote key is `<remote-id>.<name>` using the
-leaf's `[remotes]` ID, not an inclusion ID. Other syntax, including the cache's
+leaf's `[remotes]` ID, not an inclusion ID. It selects the cache entry
+`remote:<remote-id>.<name>`. Other syntax, including the cache's own
 `remote:corporate.has_op`, is a usage error before any file is read.
 `--var` is not accepted.
 
-Remote eligibility uses the leaf scope. Its declarations resolve first, reusing
-fresh values and capturing stale ones; explicitly named leaf keys are refreshed
-before deciding eligibility. Naming only leaf keys reads no remote.
+The command reads only the cache, under the [run lock](../state.md#run-lock). It
+needs no repository, so it works anywhere, and reads no manifest, checks no
+inclusion or [origin](../safety.md#permissions-follow-the-origin), runs no
+command, and makes no release lookup. A value, its capture time, and the
+declaration it records are kept; only the mark is added. A missing cache counts
+as empty and is not created. A malformed one fails with exit status 1 and is
+left untouched.
 
-Keys are checked in two passes. The leaf manifest alone decides, before
-anything is captured, whether a leaf key is a dynamic declaration and whether a
-remote key's remote is declared and named by some `include-remote`. A remote
-key's other checks wait for the leaf resolution above, whose captures are saved
-even when a remote key is then refused. Each pass collects the invalid keys it
-finds into one error, with a reason per key, and exit status 1; a request the
-first pass refuses is not checked by the second, so a remote key's own reason
-can appear only once the first-pass problems are fixed. A key is refused if it:
+The cache is rewritten once, and only if a mark was added; entries already
+marked leave the file as it was. A rewrite that fails exits 1 before anything
+is reported. Then, on standard error:
 
-- Is undeclared or static.
-- Names an undeclared remote, or one no `include-remote` includes, before
-  anything is captured.
-- Names a remote out of play, or one not materialized.
-- Names a command declaration in a remote without
-  [`allow-dynamic-vars`](../repoformat.md#git). A `github-release` declaration
-  there is refreshed, and a remote a key names is read to tell which kind it is.
+| Request | Report |
+| --- | --- |
+| A named key with an entry, marked now or already | ``marked `email` stale`` |
+| A named key with no entry | ``nothing cached for `email` `` |
+| No keys | ``marked 3 dynamic variables stale``, counting entries already marked |
+| No keys, empty or missing cache | `nothing to refresh` |
 
-With no keys, an unmaterialized remote in play warns and is skipped. This command fetches nothing; use `sync` first.
+Named keys report once each, in key order: leaf keys by name, then each
+remote's. A key with no entry is not an error: a typo and a declaration that has
+never captured look the same, and both exit 0. Reports name keys or counts,
+never values; `--quiet` suppresses them.
 
-Each capture reports a line such as ``refreshed `email` `` on standard error, without its value;
-`--quiet` suppresses it. A command with nothing to refresh says so. Capture
-failures warn and retain cached values of the same declaration; other captures are saved, then the
-command exits 1 with the failure count. A status command that could not start
-counts as failed because its assumed `"false"` was not captured.
+A mark is one more reason to capture, added to the ordinary
+[cache policy](../state.md#freshness-and-refresh-behavior); it selects nothing.
+To capture straight after marking, run [`vars list`](#vars-list) for leaf
+declarations that `vars.toml` does not override, or `sync` for every
+declaration it evaluates, under the usual
+[selection](../state.md#when-declarations-are-evaluated) and override rules.
+Either also captures any declaration it evaluates whose entry is missing,
+expired, or another declaration's, marked or not. A capture that fails keeps the old value, as a
+[stale entry](../state.md#freshness-and-refresh-behavior) would, and keeps the
+mark, so the next command tries again. To capture every evaluated declaration
+in one run whether or not it is marked, use
+[`--refresh-vars`](../cmdline.md#shared-action-execution-options).
 
 See [global options](../cmdline.md#global-options) and
 [output conventions](../cmdline.md#output-streams).

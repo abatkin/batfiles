@@ -1,6 +1,6 @@
 //! The `vars` command family. These read or edit machine-local variable state
-//! and the dynamic-variable cache; `vars list`, `vars eval`, and `vars refresh`
-//! also read the repository.
+//! and the dynamic-variable cache; `vars list` and `vars eval` also read the
+//! repository.
 
 use clap::Subcommand;
 
@@ -50,9 +50,9 @@ pub(crate) enum VarsCommand {
     /// Remove one persisted machine-local variable
     Unset { key: String },
 
-    /// Capture dynamic variables, even where the cached value is fresh
+    /// Mark cached dynamic variables stale, so they are captured when next used
     Refresh {
-        /// A leaf variable, or `<remote-id>.<name>`; every one in play when
+        /// A leaf variable, or `<remote-id>.<name>`; every cached entry when
         /// omitted
         #[arg(value_name = "KEY", value_parser = parse_key)]
         keys: Vec<DynamicVarKey>,

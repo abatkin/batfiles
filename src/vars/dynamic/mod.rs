@@ -13,10 +13,8 @@ use std::rc::Rc;
 
 use jiff::Timestamp;
 
-pub(crate) use self::cache::DynamicVarCache;
-pub(crate) use self::resolve::{
-    CachePolicy, DynamicValueState, DynamicVarKey, ResolvedDynamicVar, age,
-};
+pub(crate) use self::cache::{CachedVar, DynamicVarCache};
+pub(crate) use self::resolve::{CachePolicy, DynamicVarKey, ResolvedDynamicVar, age};
 use self::resolve::{Capture, PendingDeclaration, resolve};
 use crate::error::Error;
 use crate::location::MachineRoots;
@@ -39,9 +37,6 @@ const DEFAULT_GITHUB_URL: &str = "https://github.com";
 pub(crate) struct DynamicVarResolver<'a> {
     path: PathBuf,
     policy: CachePolicy,
-    /// Declarations run under [`CachePolicy::Force`] whatever `policy` says;
-    /// `None` uses `policy` for every declaration.
-    forced: Option<RefreshTargets>,
     /// Whether to skip declarations shadowed by machine-local values.
     skip_shadowed: bool,
     /// The remotes whose command declarations may run.
@@ -56,57 +51,6 @@ pub(crate) struct DynamicVarResolver<'a> {
     cache: Option<DynamicVarCache>,
     resolved: BTreeMap<DynamicVarKey, ResolvedDynamicVar>,
     changed: bool,
-}
-
-/// Which declarations `vars refresh` forces, regardless of cache freshness.
-#[derive(Clone)]
-pub(crate) enum RefreshTargets {
-    All,
-    /// At least one key, as constructed by [`Self::from_keys`].
-    Named(BTreeSet<DynamicVarKey>),
-}
-
-impl RefreshTargets {
-    /// Select all declarations if `keys` is empty; otherwise select the distinct named keys.
-    pub fn from_keys(keys: &[DynamicVarKey]) -> Self {
-        if keys.is_empty() {
-            Self::All
-        } else {
-            Self::Named(keys.iter().cloned().collect())
-        }
-    }
-
-    /// The keys named, in key order; none for [`All`](Self::All).
-    pub fn keys(&self) -> impl Iterator<Item = &DynamicVarKey> {
-        match self {
-            Self::All => None,
-            Self::Named(keys) => Some(keys),
-        }
-        .into_iter()
-        .flatten()
-    }
-
-    /// The keys naming one of `remote`'s declarations.
-    pub fn keys_for<'a>(&'a self, remote: &'a ItemId) -> impl Iterator<Item = &'a DynamicVarKey> {
-        self.keys()
-            .filter(move |key| key.tree.as_ref() == Tree::Remote(remote))
-    }
-
-    /// Whether any remote's declarations can be refreshed: always for
-    /// [`All`](Self::All), and otherwise only when a key names one.
-    pub fn reaches_remotes(&self) -> bool {
-        match self {
-            Self::All => true,
-            Self::Named(keys) => keys.iter().any(|key| matches!(key.tree, Tree::Remote(_))),
-        }
-    }
-
-    fn contains(&self, identity: &DynamicVarKey) -> bool {
-        match self {
-            Self::All => true,
-            Self::Named(keys) => keys.contains(identity),
-        }
-    }
 }
 
 /// Where a manifest's `[vars]` came from.
@@ -153,21 +97,6 @@ impl<'a> DynamicVarResolver<'a> {
         Self::new(state, policy, true, host, reporter)
     }
 
-    /// Create a resolver that forces `targets` and uses the run policy for other declarations
-    /// needed by [`layer`](Self::layer).
-    pub fn for_refresh(
-        state: &MachineRoots,
-        targets: RefreshTargets,
-        remotes: &BTreeMap<ItemId, Remote>,
-        host: &'a HostNamespaces,
-        reporter: &'a Reporter,
-    ) -> Self {
-        Self {
-            forced: Some(targets),
-            ..Self::for_run(state, CachePolicy::Auto, remotes, host, reporter)
-        }
-    }
-
     fn new(
         state: &MachineRoots,
         policy: CachePolicy,
@@ -178,7 +107,6 @@ impl<'a> DynamicVarResolver<'a> {
         Self {
             path: state.dynamic_vars_cache_path(),
             policy,
-            forced: None,
             skip_shadowed,
             allowed: BTreeSet::new(),
             env_templates: BTreeSet::new(),
@@ -202,7 +130,7 @@ impl<'a> DynamicVarResolver<'a> {
         source: &ManifestSource<'_>,
         machine: &BTreeMap<VarName, String>,
     ) -> Result<BTreeMap<VarName, VarValue>, Error> {
-        self.resolve(vars, source, machine, false)?;
+        self.resolve(vars, source, machine)?;
 
         Ok(vars
             .iter()
@@ -220,33 +148,13 @@ impl<'a> DynamicVarResolver<'a> {
             .collect())
     }
 
-    /// Resolve only forced declarations from `vars`, without building a variable layer.
-    /// Disallowed remote commands are skipped. Cache read failures return an error.
-    pub fn force(
-        &mut self,
-        vars: &BTreeMap<VarName, VarSpec>,
-        source: &ManifestSource<'_>,
-    ) -> Result<(), Error> {
-        self.resolve(vars, source, &BTreeMap::new(), true)
-    }
-
-    /// The forced declarations resolved so far, in identity order: the leaf's
-    /// by name, then each remote's.
-    pub fn forced(&self) -> impl Iterator<Item = (&DynamicVarKey, &ResolvedDynamicVar)> {
-        self.resolved
-            .iter()
-            .filter(|(identity, _)| self.policy_of(identity) == CachePolicy::Force)
-    }
-
-    /// Resolve every unresolved dynamic declaration in `vars`, or only the forced ones when
-    /// `only_forced` is set. Skip, and report, command declarations of a remote not allowed to
-    /// run them.
+    /// Resolve every unresolved dynamic declaration in `vars`. Skip, and report, command
+    /// declarations of a remote not allowed to run them.
     fn resolve(
         &mut self,
         vars: &BTreeMap<VarName, VarSpec>,
         source: &ManifestSource<'_>,
         machine: &BTreeMap<VarName, String>,
-        only_forced: bool,
     ) -> Result<(), Error> {
         let refused = match source.tree {
             Tree::Remote(remote) if !self.allowed.contains(remote) => Some(remote),
@@ -259,17 +167,12 @@ impl<'a> DynamicVarResolver<'a> {
                 continue;
             };
             let identity = identity(source, name);
-            let policy = self.policy_of(&identity);
             let capture = match &spec.source {
                 DynamicSource::Command(_) if refused.is_some() => {
                     unrun.push(format!("`{name}`"));
                     continue;
                 }
-                _ if self.resolved.contains_key(&identity)
-                    || (only_forced && policy != CachePolicy::Force) =>
-                {
-                    continue;
-                }
+                _ if self.resolved.contains_key(&identity) => continue,
                 DynamicSource::Command(command) => Capture::Command {
                     spec: command,
                     cwd: source.root,
@@ -283,7 +186,7 @@ impl<'a> DynamicVarResolver<'a> {
                 identity,
                 capture,
                 cache: spec.cache,
-                policy,
+                policy: self.policy,
                 shadowed: self.skip_shadowed && machine.contains_key(name),
             });
         }
@@ -302,18 +205,6 @@ impl<'a> DynamicVarResolver<'a> {
             self.resolved.extend(resolution.vars);
         }
         Ok(())
-    }
-
-    fn policy_of(&self, identity: &DynamicVarKey) -> CachePolicy {
-        if self
-            .forced
-            .as_ref()
-            .is_some_and(|targets| targets.contains(identity))
-        {
-            CachePolicy::Force
-        } else {
-            self.policy
-        }
     }
 
     /// Report at `-v`, once per remote, the command declarations `unrun` that `remote` does not

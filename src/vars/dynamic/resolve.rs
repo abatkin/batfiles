@@ -27,8 +27,9 @@ const JUST_NOW: &str = "just now";
 /// Resolve distinct declarations, capturing values as required by policy and updating `cache`
 /// with successful captures.
 ///
-/// An entry recorded for a different declaration counts as absent. Call `now` once to check
-/// cache freshness and again for each capture timestamp. Report failures through `reporter`;
+/// An entry recorded for a different declaration counts as absent, and one marked stale is
+/// stale at any age. Call `now` once to check cache freshness and again for each capture
+/// timestamp. Report failures through `reporter`;
 /// quiet mode also suppresses child stderr.
 pub(crate) fn resolve(
     declarations: &[PendingDeclaration<'_>],
@@ -64,10 +65,12 @@ pub(crate) fn resolve(
         let (entry, cached) = match cached {
             Some(entry) if provenance.owns(entry.from.as_ref()) => {
                 let age = age_of(entry.captured_at, judged_at);
-                let state = if is_fresh(entry.captured_at, declaration.cache, judged_at) {
+                let state = if entry.stale {
+                    CacheEntryState::Stale { age, marked: true }
+                } else if is_fresh(entry.captured_at, declaration.cache, judged_at) {
                     CacheEntryState::Fresh(age)
                 } else {
-                    CacheEntryState::Stale(age)
+                    CacheEntryState::Stale { age, marked: false }
                 };
                 (state, Some(entry.value))
             }
@@ -78,7 +81,7 @@ pub(crate) fn resolve(
         if !runs(declaration.policy, entry) {
             let state = match entry {
                 CacheEntryState::Fresh(age) => DynamicValueState::Fresh { age },
-                CacheEntryState::Stale(age) => DynamicValueState::Stale { age },
+                CacheEntryState::Stale { age, marked } => DynamicValueState::Stale { age, marked },
                 CacheEntryState::Absent => {
                     DynamicValueState::Missing(MissingValueReason::NoCacheEntry)
                 }
@@ -93,13 +96,14 @@ pub(crate) fn resolve(
         match declaration.capture.run(reporter.is_quiet()) {
             Outcome::Captured(value) => {
                 // Timestamp the capture after it completes; a capture can outlast the cache
-                // duration.
+                // duration. The new entry is unmarked.
                 cache.entries.insert(
                     key,
                     CachedVar {
                         value: value.clone(),
                         captured_at: now(),
                         from: Some(provenance),
+                        stale: false,
                     },
                 );
                 resolution.changed = true;
@@ -111,8 +115,9 @@ pub(crate) fn resolve(
                 reporter.warn(&warning(identity, &reason, Fallback::Assumed));
                 resolution.push(identity, kind, Some(value), DynamicValueState::Assumed);
             }
+            // A failed capture leaves the entry, and any mark, for a later retry.
             Outcome::Failed(error) => match entry {
-                CacheEntryState::Fresh(age) | CacheEntryState::Stale(age) => {
+                CacheEntryState::Fresh(age) | CacheEntryState::Stale { age, .. } => {
                     reporter.warn(&warning(identity, &error, Fallback::Cached(age)));
                     let state = DynamicValueState::Retained { age };
                     resolution.push(identity, kind, cached, state);
@@ -254,6 +259,29 @@ impl DynamicVarKey {
             Tree::Leaf => self.name.to_string(),
         }
     }
+
+    /// Read an entry's key in `dynamic-vars.toml`, the inverse of [`Self::cache_key`]. Any
+    /// other spelling fails, naming the key.
+    pub fn from_cache_key(key: &str) -> Result<Self, String> {
+        let parsed = match key.strip_prefix("remote:") {
+            Some(rest) => rest.split_once('.').and_then(|(remote, name)| {
+                Some(Self {
+                    tree: Tree::Remote(ItemId::try_from(remote.to_owned()).ok()?),
+                    name: VarName::try_from(name.to_owned()).ok()?,
+                })
+            }),
+            None => VarName::try_from(key.to_owned()).ok().map(|name| Self {
+                tree: Tree::Leaf,
+                name,
+            }),
+        };
+        parsed.ok_or_else(|| {
+            format!(
+                "`{key}` is not a cache key: a leaf entry's key is a variable name, and a \
+                 remote's is `remote:<remote-id>.<name>`"
+            )
+        })
+    }
 }
 
 /// How a message names the declaration: `name`, or `remote.name`.
@@ -329,8 +357,9 @@ pub(crate) enum DynamicValueState {
     Assumed,
     /// No value.
     Missing(MissingValueReason),
-    /// The never policy over a stale entry.
-    Stale { age: Duration },
+    /// The never policy over a stale entry; `marked` when `vars refresh` marked it, whatever
+    /// its age.
+    Stale { age: Duration, marked: bool },
     /// A higher layer wins, so nothing ran.
     Shadowed,
 }
@@ -361,7 +390,10 @@ impl DynamicValueState {
             Self::Missing(MissingValueReason::OtherDeclaration) => {
                 "cached for a different declaration".to_owned()
             }
-            Self::Stale { age } => format!("stale, {}", ago(*age)),
+            Self::Stale { age, marked } => {
+                let marked = if *marked { "marked " } else { "" };
+                format!("{marked}stale, {}", ago(*age))
+            }
             Self::Shadowed => "not run".to_owned(),
         }
     }
@@ -382,7 +414,11 @@ pub(crate) enum MissingValueReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CacheEntryState {
     Fresh(Duration),
-    Stale(Duration),
+    /// Past its `cache` duration, or `marked` stale by `vars refresh`.
+    Stale {
+        age: Duration,
+        marked: bool,
+    },
     Absent,
     /// An entry recorded for a different declaration, which counts as absent.
     OtherDeclaration,
@@ -394,7 +430,9 @@ fn runs(policy: CachePolicy, entry: CacheEntryState) -> bool {
         (CachePolicy::Never, _) | (CachePolicy::Auto, CacheEntryState::Fresh(_)) => false,
         (
             CachePolicy::Auto,
-            CacheEntryState::Stale(_) | CacheEntryState::Absent | CacheEntryState::OtherDeclaration,
+            CacheEntryState::Stale { .. }
+            | CacheEntryState::Absent
+            | CacheEntryState::OtherDeclaration,
         )
         | (CachePolicy::Force, _) => true,
     }

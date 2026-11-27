@@ -90,7 +90,8 @@ and of `github-release` lookups alike, for reuse.
 ### Schema
 
 Leaf keys are variable names; remote keys are `remote:<remote-id>.<name>`, using
-the leaf's `[remotes]` ID. All inclusions of a remote share one entry per variable,
+the leaf's `[remotes]` ID. Any other key makes the document malformed; a valid
+key whose declaration no longer exists does not. All inclusions of a remote share one entry per variable,
 regardless of their IDs or overrides.
 
 ```toml
@@ -107,6 +108,7 @@ from = { command = ["git", "config", "user.email"], capture = "stdout" }
 ["remote:core.has_op"]
 value = "true"
 captured-at = "2026-06-19T12:00:00Z"
+stale = true
 from = { command = "command -v op >/dev/null", capture = "status" }
 ```
 
@@ -114,6 +116,7 @@ from = { command = "command -v op >/dev/null", capture = "status" }
 | --- | :---: | --- |
 | `value` | yes | The captured string |
 | `captured-at` | yes | When it was captured, as an RFC 3339 timestamp string |
+| `stale` | no | `true` once [`vars refresh`](commands/vars.md#vars-refresh) has marked the entry stale; absent means `false`, and `false` is not written |
 | `from` | no | The declaration that captured it, as an inline table of its value-determining fields |
 
 `from` holds a command declaration's `command`, spelled as declared (a string or
@@ -125,8 +128,9 @@ not change the value. A `from` must hold exactly one of those pairs, both
 fields of it, and nothing else. Every capture writes `from`; an entry without
 one was written before entries recorded their declarations, when only commands
 captured, so it serves any command declaration and no `github-release` one.
-Unknown fields, in an entry or in `from`, an incomplete or mixed `from`, and
-TOML datetime values are invalid.
+Any entry can be marked, with or without `from`. Unknown fields, in an entry
+or in `from`, an incomplete or mixed `from`, a `stale` that is not a boolean,
+and TOML datetime values are invalid.
 
 ### Freshness and refresh behavior
 
@@ -136,21 +140,27 @@ failure fallback; the next successful capture overwrites it. Editing a
 declaration's command, capture mode, repository, or resolved host therefore
 captures again at once, and never serves the old declaration's value.
 
-An entry is fresh while its age is less than the declaration's `cache` duration;
-otherwise it is stale. Future timestamps count as age zero.
+An entry is fresh while its age is less than the declaration's `cache` duration
+and it is not marked `stale`; otherwise it is stale. A marked entry is stale at
+any age. Future timestamps count as age zero.
 
 | Invocation | Cache use |
 | --- | --- |
-| Action execution or normal `vars list` | Reuse fresh entries; capture stale or missing declarations |
+| Action execution, normal `vars list`, or normal `vars eval` | Reuse fresh entries; capture stale or missing declarations |
 | `--refresh-vars` | Capture every evaluated declaration regardless of freshness |
-| `vars list --no-refresh` | Capture and write nothing; report fresh, stale, or missing values, and entries cached for a different declaration |
-| `vars refresh` | Force selected declarations; resolve other required leaf values normally |
+| `vars list --no-refresh`, `vars eval --no-refresh` | Capture and write nothing; report fresh, stale, marked, or missing values, and entries cached for a different declaration |
+| `vars refresh` | Capture nothing; mark the selected entries stale |
 
-A successful capture writes its value, completion timestamp, and `from`. A
+`vars refresh` selects entries by cache key, not by declaration, so the mark
+waits in the cache until a command evaluates the declaration that owns the
+entry. It then counts as stale like any other.
+
+A successful capture writes its value, completion timestamp, and `from`, and
+leaves the entry unmarked. A
 failed capture, a [command's](environment.md#how-dynamic-commands-are-run) or a
 [lookup's](environment.md#how-github-release-lookups-are-made), retains and
 uses any previous value of the same declaration, fresh or stale, warning with
-its age. Without one, the variable has
+its real age, and keeps any mark for a later retry. Without one, the variable has
 [no value](repoformat.md#variables-with-no-value) and warns. A `github-url` that
 fails to resolve leaves nothing to match an entry against, so the variable
 always has no value.
@@ -168,19 +178,8 @@ opened remote: its `github-release` declarations always, and its commands if the
 [allows](repoformat.md#git) them. Higher-layer overrides do not suppress
 evaluation. Unopened inclusions capture nothing; shared remote declarations
 resolve once per command. `vars list` and `vars eval` resolve only the leaf and
-skip declarations whose values `vars.toml` overrides.
-
-For `vars refresh`, every leaf declaration is **in play**. A remote is in play
-if at least one inclusion naming it would open on this machine:
-
-- Neither the inclusion's address nor its group is persistently disabled.
-- Both its own condition and the remote's condition pass.
-
-Run-only skips do not apply. Resolve leaf values first, evaluate those gates
-in the [leaf scope](environment.md#variable-precedence), then read admitted
-remote manifests and resolve their declarations, commands only where allowed.
-A remote out of play is never read. A malformed admitted manifest fails before
-its commands run.
+skip declarations whose values `vars.toml` overrides. `vars refresh` evaluates
+no declaration.
 
 Once an inclusion opens, disables and skips do not change declaration behavior.
 Dry runs run commands, make lookups' network requests, and save captures on the
@@ -189,13 +188,16 @@ same terms.
 ### Lifecycle
 
 - A missing file is an empty cache. A command with no dynamic declaration to
-  resolve neither reads nor creates it; the run lock may still create its directory.
+  resolve neither reads nor creates it, and `vars refresh` does not create it;
+  the run lock may still create its directory.
 - A malformed file fails the command before any declaration runs, and is left
   untouched. Deleting it is the remedy, and is always safe: the next run
   captures again.
-- The document is written only when a command captured something, by the rules
-  below. One that cannot be written warns rather than fails; the values captured
-  still decide that run.
+- The document is [rewritten](#writing) only when something changed. Saving
+  values a command captured is best effort: a document that cannot be written
+  warns rather than fails, and the values captured still decide that run.
+  Saving the marks `vars refresh` adds is the command's whole purpose, so a
+  failure to write exits 1 and reports nothing as marked.
 
 ## `runs.toml`: run-action history
 
