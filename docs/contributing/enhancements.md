@@ -60,6 +60,15 @@ for more:
 - Repository-path `source` and `source-dir`. These are checked against declared
   remotes at load, which a templated remote reference would defer.
 
+## Resolve action fields during preparation
+
+An action's [template fields](../repoformat.md#template-fields) are evaluated
+when it is dispatched, so a broken field template fails its record after
+earlier actions have written. Every variable is settled when its scope is
+built, so the fields could be resolved during preparation instead, failing
+before any action writes. A `run` action's fields, evaluated only when its
+trigger fires, need deciding.
+
 ## Templated dynamic-variable declarations
 
 A dynamic declaration's `command` (the string, or each list element) could be a
@@ -75,8 +84,6 @@ perhaps `github-release` too.
   run. Remote entries would need keying per inclusion or per resolved
   declaration, with a matching change to the
   [cache schema](../state.md#dynamic-varstoml-dynamic-variable-cache).
-- Capture would become part of a scope's lazy evaluation instead of a pass
-  that runs before any scope exists.
 - A variable interpolated into a shell `command` string has the same
   injection exposure as one in a `run` action's command; document it the same
   way.

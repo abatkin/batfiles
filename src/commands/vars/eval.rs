@@ -83,14 +83,14 @@ pub(crate) fn run(request: &EvalRequest<'_>, session: &Session<'_>) -> Result<()
 
     let bindings = Bindings::new(&scope, &host);
     // Evaluated as a `[vars]` value is, so that it nests as deeply as one could.
-    let value = scope.as_value(CHAIN_LABEL, || {
+    let (value, reads) = scope.as_value(CHAIN_LABEL, || {
         Resolver::new(RECORD, &bindings, EnvAccess::Allowed).field(
             FIELD,
             &template,
             ValueRule::Text,
         )
     });
-    for (name, state) in scope.uncaptured_reads() {
+    for (name, state) in scope.uncaptured_reads(&reads) {
         reporter.warn(&format!(
             "the template reads `{name}`, which --no-refresh did not capture: {state}"
         ));

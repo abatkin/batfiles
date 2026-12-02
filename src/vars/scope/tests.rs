@@ -234,10 +234,8 @@ fn derived_from<const M: usize, const N: usize>(
         .into_iter()
         .map(|(key, value)| (name(key), TemplateString::from(value.to_owned())))
         .collect();
-    let scope = base
-        .with_inclusion(&statics(layer(remote)), None, &overrides, CORP, &host())
-        .expect("no cycle");
-    Rc::new(scope)
+    base.with_inclusion(&statics(layer(remote)), None, &overrides, CORP, &host())
+        .expect("no cycle")
 }
 
 /// The lines [`VarScope::report_inclusion`] would print.
@@ -600,10 +598,28 @@ fn a_cycle_through_other_variables_names_them_in_the_order_read() {
 }
 
 #[test]
-fn a_cycle_no_read_reaches_goes_unnoticed() {
+fn priming_finds_a_cycle_no_other_read_reaches() {
     let scope = templated([("a", "${b}"), ("b", "${a}"), ("c", "fine")], []);
     assert_eq!(get(&scope, "c").as_deref(), Some("fine"));
     assert!(scope.check_reads().is_ok());
+    scope.prime(&host()).expect("no cache to read");
+    assert!(
+        cycle(&scope).contains("cycle: a -> b -> a;"),
+        "{}",
+        cycle(&scope)
+    );
+}
+
+#[test]
+fn an_inclusion_scope_is_primed_when_it_is_built() {
+    let base = templated([("a", "${b}"), ("b", "${a}")], []);
+    let scope = derived(&base, [("c", "fine")]);
+    assert!(base.check_reads().is_ok());
+    assert!(
+        cycle(&scope).contains("cycle: a -> b -> a;"),
+        "{}",
+        cycle(&scope)
+    );
 }
 
 #[test]
@@ -671,18 +687,20 @@ fn a_cycle_an_override_reads_fails_the_inclusion() {
 fn an_override_a_higher_layer_overrides_is_never_evaluated() {
     let base = templated([("a", "${b}"), ("b", "${a}")], [("pick", "valid")]);
     let overrides = BTreeMap::from([(name("pick"), TemplateString::from("${a}".to_owned()))]);
-    let scope = Rc::new(
-        base.with_inclusion(&BTreeMap::new(), None, &overrides, CORP, &host())
-            .expect("the override is not evaluated"),
-    );
+    let scope = base
+        .with_inclusion(&BTreeMap::new(), None, &overrides, CORP, &host())
+        .expect("the override is not evaluated");
+    assert!(base.check_reads().is_ok());
     assert_eq!(get(&scope, "pick").as_deref(), Some("valid"));
+    // The derived scope's own priming finds the leaf's cycle, so its line is read directly.
     assert_eq!(
-        override_lines(&scope),
-        ["pick = \"valid\" (--var; over include-remote `corp`)"]
+        scope.line(&name("pick"), 4, &host()).as_deref(),
+        Some("pick = \"valid\" (--var; over include-remote `corp`)")
     );
 }
 
-/// A leaf whose `v1` reads `v2` and so on, through `templates` templates, ending at a literal.
+/// A leaf whose `v1` reads `v2` and so on, through `templates` templates, ending at a literal,
+/// which nests no evaluation.
 fn chained(templates: usize) -> Rc<VarScope> {
     let manifest = (1..=templates + 1)
         .map(|index| {
@@ -706,21 +724,33 @@ fn chained(templates: usize) -> Rc<VarScope> {
 }
 
 #[test]
-fn a_read_may_nest_as_many_templates_as_the_limit() {
+fn a_read_may_nest_as_many_evaluations_as_the_limit() {
     let scope = chained(MAX_DEPTH);
     assert_eq!(get(&scope, "v1").as_deref(), Some("end"));
     assert!(scope.check_reads().is_ok());
 }
 
 #[test]
-fn a_read_nesting_more_templates_than_the_limit_fails() {
+fn a_read_nesting_more_evaluations_than_the_limit_fails() {
     let scope = chained(MAX_DEPTH + 1);
     assert!(scope.lookup("v1", &host()).is_some_and(|it| it.is_err()));
     let error = scope.check_reads().expect_err("too deep").to_string();
     assert!(
         error.contains("too deeply: v1 -> v2 -> ")
             && error.contains(&format!(" -> v{}; ", MAX_DEPTH + 1))
-            && error.contains(&format!("at most {MAX_DEPTH} templated")),
+            && error.contains(&format!("batfiles stops at {MAX_DEPTH} nested evaluations")),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_evaluation_as_a_value_counts_toward_the_limit() {
+    let scope = chained(MAX_DEPTH);
+    let (resolved, _) = scope.as_value("the template", || scope.lookup("v1", &host()));
+    assert!(resolved.is_some_and(|it| it.is_err()));
+    let error = scope.check_reads().expect_err("too deep").to_string();
+    assert!(
+        error.contains("too deeply: the template -> v1 -> "),
         "{error}"
     );
 }

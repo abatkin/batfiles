@@ -1,5 +1,5 @@
-//! Resolve dynamic declarations using cache freshness, provenance, and refresh policy, with
-//! warnings and fallback values on failure. See [cache
+//! Resolve a dynamic declaration using cache freshness, provenance, and refresh policy, with
+//! warnings when a failure falls back on another value. See [cache
 //! behavior](../../../docs/state.md#freshness-and-refresh-behavior).
 
 use std::fmt;
@@ -24,113 +24,109 @@ const DEFAULT_CACHE: Duration = Duration::from_secs(24 * 60 * 60);
 /// What an age below a second reads as.
 const JUST_NOW: &str = "just now";
 
-/// Resolve distinct declarations, capturing values as required by policy and updating `cache`
-/// with successful captures.
+/// Resolve one declaration, capturing its value as required by policy and updating `cache`
+/// with a successful capture.
 ///
 /// An entry recorded for a different declaration counts as absent, and one marked stale is
-/// stale at any age. Call `now` once to check cache freshness and again for each capture
-/// timestamp. Report failures through `reporter`;
-/// quiet mode also suppresses child stderr.
+/// stale at any age. Call `now` once to check cache freshness and again to timestamp a capture.
+/// A capture that fails and falls back on a cached value, or on an assumed `false`, warns
+/// through `reporter`; one that leaves no value is silent, and its state carries the reason.
+/// Quiet mode also suppresses child stderr.
 pub(crate) fn resolve(
-    declarations: &[PendingDeclaration<'_>],
+    declaration: &PendingDeclaration<'_>,
     cache: &mut DynamicVarCache,
     now: impl Fn() -> Timestamp,
     reporter: &Reporter,
 ) -> DynamicVarResolution {
     let judged_at = now();
-    let mut resolution = DynamicVarResolution::default();
-    for declaration in declarations {
-        let identity = &declaration.identity;
-        let kind = declaration.capture.kind();
-        let key = identity.cache_key();
-        let cached = cache.entries.get(&key).cloned();
+    let identity = &declaration.identity;
+    let kind = declaration.capture.kind();
+    let key = identity.cache_key();
+    let cached = cache.entries.get(&key).cloned();
+    let resolution = |value, state| DynamicVarResolution {
+        var: ResolvedDynamicVar { value, kind, state },
+        changed: false,
+    };
 
-        // Shadowed listing declarations never run, even under a force policy.
-        if declaration.shadowed {
-            let value = cached.map(|entry| entry.value);
-            resolution.push(identity, kind, value, DynamicValueState::Shadowed);
-            continue;
-        }
-
-        let provenance = match declaration.capture.provenance() {
-            Ok(provenance) => provenance,
-            // With no host to compare, no entry is this declaration's.
-            Err(error) => {
-                reporter.warn(&warning(identity, &error, Fallback::None));
-                let state = DynamicValueState::Missing(MissingValueReason::CaptureFailed);
-                resolution.push(identity, kind, None, state);
-                continue;
-            }
-        };
-        let (entry, cached) = match cached {
-            Some(entry) if provenance.owns(entry.from.as_ref()) => {
-                let age = age_of(entry.captured_at, judged_at);
-                let state = if entry.stale {
-                    CacheEntryState::Stale { age, marked: true }
-                } else if is_fresh(entry.captured_at, declaration.cache, judged_at) {
-                    CacheEntryState::Fresh(age)
-                } else {
-                    CacheEntryState::Stale { age, marked: false }
-                };
-                (state, Some(entry.value))
-            }
-            Some(_) => (CacheEntryState::OtherDeclaration, None),
-            None => (CacheEntryState::Absent, None),
-        };
-
-        if !runs(declaration.policy, entry) {
-            let state = match entry {
-                CacheEntryState::Fresh(age) => DynamicValueState::Fresh { age },
-                CacheEntryState::Stale { age, marked } => DynamicValueState::Stale { age, marked },
-                CacheEntryState::Absent => {
-                    DynamicValueState::Missing(MissingValueReason::NoCacheEntry)
-                }
-                CacheEntryState::OtherDeclaration => {
-                    DynamicValueState::Missing(MissingValueReason::OtherDeclaration)
-                }
+    let provenance = match declaration.capture.provenance() {
+        Ok(provenance) => provenance,
+        // With no host to compare, no entry is this declaration's.
+        Err(error) => return resolution(None, failed(&error)),
+    };
+    let (entry, cached) = match cached {
+        Some(entry) if provenance.owns(entry.from.as_ref()) => {
+            let age = age_of(entry.captured_at, judged_at);
+            let state = if entry.stale {
+                CacheEntryState::Stale { age, marked: true }
+            } else if is_fresh(entry.captured_at, declaration.cache, judged_at) {
+                CacheEntryState::Fresh(age)
+            } else {
+                CacheEntryState::Stale { age, marked: false }
             };
-            resolution.push(identity, kind, cached, state);
-            continue;
+            (state, Some(entry.value))
         }
+        Some(_) => (CacheEntryState::OtherDeclaration, None),
+        None => (CacheEntryState::Absent, None),
+    };
 
-        match declaration.capture.run(reporter.is_quiet()) {
-            Outcome::Captured(value) => {
-                // Timestamp the capture after it completes; a capture can outlast the cache
-                // duration. The new entry is unmarked.
-                cache.entries.insert(
-                    key,
-                    CachedVar {
-                        value: value.clone(),
-                        captured_at: now(),
-                        from: Some(provenance),
-                        stale: false,
-                    },
-                );
-                resolution.changed = true;
-                resolution.push(identity, kind, Some(value), DynamicValueState::Refreshed);
+    if !runs(declaration.policy, entry) {
+        let state = match entry {
+            CacheEntryState::Fresh(age) => DynamicValueState::Fresh { age },
+            CacheEntryState::Stale { age, marked } => DynamicValueState::Stale { age, marked },
+            CacheEntryState::Absent => DynamicValueState::Missing(MissingValueReason::NoCacheEntry),
+            CacheEntryState::OtherDeclaration => {
+                DynamicValueState::Missing(MissingValueReason::OtherDeclaration)
             }
-            // A failed status-command launch overrides cached values for this run, without
-            // updating the cache.
-            Outcome::Assumed { value, reason } => {
-                reporter.warn(&warning(identity, &reason, Fallback::Assumed));
-                resolution.push(identity, kind, Some(value), DynamicValueState::Assumed);
-            }
-            // A failed capture leaves the entry, and any mark, for a later retry.
-            Outcome::Failed(error) => match entry {
-                CacheEntryState::Fresh(age) | CacheEntryState::Stale { age, .. } => {
-                    reporter.warn(&warning(identity, &error, Fallback::Cached(age)));
-                    let state = DynamicValueState::Retained { age };
-                    resolution.push(identity, kind, cached, state);
-                }
-                CacheEntryState::Absent | CacheEntryState::OtherDeclaration => {
-                    reporter.warn(&warning(identity, &error, Fallback::None));
-                    let state = DynamicValueState::Missing(MissingValueReason::CaptureFailed);
-                    resolution.push(identity, kind, None, state);
-                }
-            },
-        }
+        };
+        return resolution(cached, state);
     }
-    resolution
+
+    match declaration.capture.run(reporter.is_quiet()) {
+        Outcome::Captured(value) => {
+            // Timestamp the capture after it completes; a capture can outlast the cache
+            // duration. The new entry is unmarked.
+            cache.entries.insert(
+                key,
+                CachedVar {
+                    value: value.clone(),
+                    captured_at: now(),
+                    from: Some(provenance),
+                    stale: false,
+                },
+            );
+            DynamicVarResolution {
+                changed: true,
+                ..resolution(Some(value), DynamicValueState::Refreshed)
+            }
+        }
+        // A failed status-command launch overrides cached values for this run, without
+        // updating the cache.
+        Outcome::Assumed { value, reason } => {
+            reporter.warn(&warning(identity, &reason, Fallback::Assumed));
+            resolution(Some(value), DynamicValueState::Assumed)
+        }
+        // A failed capture leaves the entry, and any mark, for a later retry.
+        Outcome::Failed(error) => match entry {
+            CacheEntryState::Fresh(age) | CacheEntryState::Stale { age, .. } => {
+                reporter.warn(&warning(identity, &error, Fallback::Cached(age)));
+                resolution(cached, DynamicValueState::Retained { age })
+            }
+            CacheEntryState::Absent | CacheEntryState::OtherDeclaration => {
+                resolution(None, failed(&error))
+            }
+        },
+    }
+}
+
+/// The state of a declaration whose capture failed, or could not be made, with nothing usable
+/// cached.
+fn failed(error: &Failure) -> DynamicValueState {
+    let reason = match error {
+        // A command's failure reads as a clause following `command`.
+        Failure::Command(error) => format!("command {error}"),
+        Failure::Lookup(_) | Failure::Host(_) => format!("github-release failed: {error}"),
+    };
+    DynamicValueState::Missing(MissingValueReason::CaptureFailed(reason))
 }
 
 /// One declaration to resolve.
@@ -142,9 +138,6 @@ pub(crate) struct PendingDeclaration<'a> {
     pub cache: Option<FriendlyDuration>,
     /// How this declaration treats its cache entry.
     pub policy: CachePolicy,
-    /// Whether a higher-priority value prevents this declaration from capturing during
-    /// `vars list`.
-    pub shadowed: bool,
 }
 
 /// How one declaration captures its value.
@@ -164,7 +157,7 @@ pub(crate) enum Capture<'a> {
 
 impl Capture<'_> {
     /// The field naming the source, as listings and messages call it.
-    fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         match self {
             Self::Command { .. } => "command",
             Self::Lookup { .. } => "github-release",
@@ -305,26 +298,12 @@ pub(crate) enum CachePolicy {
     Never,
 }
 
-/// Resolved variables and whether the cache changed.
-#[derive(Debug, Default)]
+/// A resolved declaration and whether the cache changed.
+#[derive(Debug)]
 pub(crate) struct DynamicVarResolution {
-    /// In the order the declarations arrived.
-    pub vars: Vec<(DynamicVarKey, ResolvedDynamicVar)>,
-    /// Whether any cache entry was updated, including captures with unchanged values.
+    pub var: ResolvedDynamicVar,
+    /// Whether the cache entry was updated, including by a capture with an unchanged value.
     pub changed: bool,
-}
-
-impl DynamicVarResolution {
-    fn push(
-        &mut self,
-        identity: &DynamicVarKey,
-        kind: &'static str,
-        value: Option<String>,
-        state: DynamicValueState,
-    ) {
-        self.vars
-            .push((identity.clone(), ResolvedDynamicVar { value, kind, state }));
-    }
 }
 
 /// One declaration's outcome.
@@ -360,8 +339,6 @@ pub(crate) enum DynamicValueState {
     /// The never policy over a stale entry; `marked` when `vars refresh` marked it, whatever
     /// its age.
     Stale { age: Duration, marked: bool },
-    /// A higher layer wins, so nothing ran.
-    Shadowed,
 }
 
 impl DynamicValueState {
@@ -385,7 +362,7 @@ impl DynamicValueState {
             Self::Refreshed => kind.to_owned(),
             Self::Retained { age } => format!("{kind} failed, {}", ago(*age)),
             Self::Assumed => format!("{kind} could not start"),
-            Self::Missing(MissingValueReason::CaptureFailed) => format!("{kind} failed"),
+            Self::Missing(MissingValueReason::CaptureFailed(reason)) => reason.clone(),
             Self::Missing(MissingValueReason::NoCacheEntry) => "not cached".to_owned(),
             Self::Missing(MissingValueReason::OtherDeclaration) => {
                 "cached for a different declaration".to_owned()
@@ -394,16 +371,16 @@ impl DynamicValueState {
                 let marked = if *marked { "marked " } else { "" };
                 format!("{marked}stale, {}", ago(*age))
             }
-            Self::Shadowed => "not run".to_owned(),
         }
     }
 }
 
 /// The ways a declaration ends up with no value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MissingValueReason {
-    /// A capture failed, or could not be made, and nothing usable was cached.
-    CaptureFailed,
+    /// A capture failed, or could not be made, and nothing usable was cached: why, naming the
+    /// source, such as `command exited with status 3`.
+    CaptureFailed(String),
     /// The never policy found no entry.
     NoCacheEntry,
     /// The never policy found only an entry another declaration captured.
@@ -454,7 +431,6 @@ fn is_fresh(captured_at: Timestamp, cache: Option<FriendlyDuration>, now: Timest
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fallback {
     Cached(Duration),
-    None,
     Assumed,
 }
 
@@ -464,10 +440,6 @@ fn warning(identity: &DynamicVarKey, error: &dyn fmt::Display, fallback: Fallbac
         Fallback::Cached(age) => format!(
             "dynamic variable `{identity}` could not be refreshed: {error}; using the value {}",
             ago(age)
-        ),
-        Fallback::None => format!(
-            "dynamic variable `{identity}` could not be refreshed: {error}; \
-             it has no value"
         ),
         Fallback::Assumed => {
             format!("dynamic variable `{identity}` {error}; assuming `false` for this run")

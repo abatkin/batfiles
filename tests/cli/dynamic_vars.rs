@@ -157,9 +157,9 @@ when = "vars.profile == ''"
 "#,
     );
     let stderr = sync(&tree, &["-vv"]);
-    assert!(stderr.contains("it has no value"), "{stderr}");
+    assert!(!stderr.contains("could not be refreshed"), "{stderr}");
     assert!(
-        stderr.contains("profile = no value (batfiles.toml, command failed)"),
+        stderr.contains("profile = no value (batfiles.toml, command exited with status 3)"),
         "{stderr}"
     );
     assert!(!tree.home("when").exists(), "`when` opened:\n{stderr}");
@@ -167,7 +167,8 @@ when = "vars.profile == ''"
     assert!(
         stderr.contains(
             "unless \"profile == 'work'\" cannot be evaluated, so it is not installed: \
-             `profile` has no value (command failed); write `vars.profile` to read it as empty"
+             `profile` has no value (command exited with status 3); write `vars.profile` to \
+             read it as empty"
         ),
         "{stderr}"
     );
@@ -343,7 +344,7 @@ fn a_failed_capture_never_falls_back_on_another_commands_value() {
     let stderr = sync(&tree, &["-vv"]);
     assert!(!tree.home("work").exists(), "{stderr}");
     assert!(
-        stderr.contains("profile = no value (batfiles.toml, command failed)"),
+        stderr.contains("profile = no value (batfiles.toml, command exited with status 3)"),
         "{stderr}"
     );
 }
@@ -420,18 +421,146 @@ fn a_listing_shows_how_each_dynamic_value_arrived() {
 }
 
 #[test]
-fn a_listing_leaves_unrun_what_a_machine_local_value_shadows() {
+fn a_declaration_a_machine_local_value_overrides_never_runs() {
     let tree = declaring(COUNTED);
     tree.write_machine_vars("profile = \"lab\"\n");
     assert_eq!(
         list(&tree, &[]),
         "profile = \"lab\" (vars.toml; over batfiles.toml)\n"
     );
+    let stderr = sync(&tree, &["--refresh-vars"]);
+    assert!(!tree.home("work").exists(), "{stderr}");
     assert_eq!(runs(&tree), 0);
     assert!(!cache(&tree).exists());
+}
 
+#[test]
+fn a_declaration_a_command_line_or_environment_value_overrides_never_runs() {
+    let tree = declaring(COUNTED);
+    let stderr = sync(&tree, &["--refresh-vars", "--var", "profile=work"]);
+    assert!(tree.home("work").is_dir(), "{stderr}");
+    let assertion = tree
+        .batfiles()
+        .args(["sync", "--refresh-vars"])
+        .env("BATFILES_VAR_profile", "work")
+        .assert()
+        .success();
+    assert_eq!(runs(&tree), 0, "{}", stderr_of(&assertion));
+    assert!(!cache(&tree).exists());
+}
+
+#[test]
+fn a_declaration_an_action_field_reads_first_is_captured_before_any_action_reports() {
+    let tree = Tree::new();
+    tree.write_manifest(
+        r#"[vars]
+profile = { command = "echo capturing >&2; printf work" }
+
+[[actions]]
+type = "create-dir"
+dest = "~/first"
+
+[[actions]]
+type = "create-dir"
+dest = "~/${profile}"
+"#,
+    );
+    let stderr = sync(&tree, &[]);
+    assert!(tree.home("work").is_dir(), "{stderr}");
+    let captured = stderr.find("capturing").expect("the command ran");
+    let first = stderr.find("first").expect("the first action reported");
+    assert!(captured < first, "{stderr}");
+}
+
+#[test]
+fn a_failed_command_nothing_reads_warns_of_nothing_and_lists_why() {
+    let tree = Tree::new();
+    tree.write_manifest(
+        r#"[vars]
+unused = { command = "exit 3" }
+
+[[actions]]
+type = "create-dir"
+dest = "~/made"
+"#,
+    );
+    let stderr = sync(&tree, &[]);
+    assert!(tree.home("made").is_dir(), "{stderr}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+    assert!(!stderr.contains("unused"), "{stderr}");
+    assert_eq!(
+        list(&tree, &[]),
+        "unused = no value (batfiles.toml, command exited with status 3)\n"
+    );
+}
+
+/// A leaf declaring the counted `profile` beside `a` and `b`, which read each other unless
+/// `fixed`, and one action.
+fn counted_beside_a_cycle(tree: &Tree, fixed: bool) {
+    let b = if fixed { "fine" } else { "${a}" };
+    tree.write_manifest(&format!(
+        r#"[vars]
+profile = {COUNTED}
+a = "${{b}}"
+b = "{b}"
+
+[[actions]]
+type = "create-dir"
+dest = "~/made"
+"#
+    ));
+}
+
+#[test]
+fn a_capture_is_saved_before_a_cycle_fails_the_command() {
+    let failing: [&[&str]; 3] = [
+        &["sync"],
+        &["vars", "list"],
+        &["vars", "eval", "${profile}"],
+    ];
+    for args in failing {
+        let tree = Tree::new();
+        counted_beside_a_cycle(&tree, false);
+        let assertion = tree.batfiles().args(args).assert().failure().code(1);
+        let stderr = stderr_of(&assertion);
+        assert!(stderr.contains("cycle: a -> b -> a;"), "{args:?}: {stderr}");
+        assert!(!tree.home("made").exists(), "{args:?}: {stderr}");
+        assert_eq!(runs(&tree), 1, "{args:?}: {stderr}");
+        assert!(
+            cache_document(&tree).contains("value = \"work\""),
+            "{args:?}"
+        );
+
+        counted_beside_a_cycle(&tree, true);
+        let stderr = sync(&tree, &[]);
+        assert!(tree.home("made").is_dir(), "{args:?}: {stderr}");
+        assert_eq!(runs(&tree), 1, "{args:?}: the capture was not kept");
+    }
+}
+
+#[test]
+fn a_malformed_cache_fails_only_a_command_with_a_winning_dynamic_declaration() {
+    let malformed = |tree: &Tree| {
+        fs::create_dir_all(tree.path("cache")).expect("the cache root");
+        fs::write(cache(tree), "[profile]\nvalue = 3\n").expect("a cache");
+    };
+    let tree = declaring(COUNTED);
+    malformed(&tree);
+    let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+    let stderr = stderr_of(&assertion);
+    assert!(stderr.contains("dynamic-vars.toml"), "{stderr}");
+    assert_eq!(runs(&tree), 0);
+
+    // Overridden, the only dynamic declaration does not read the cache.
+    let stderr = sync(&tree, &["--var", "profile=work"]);
+    assert!(tree.home("work").is_dir(), "{stderr}");
+    assert_eq!(runs(&tree), 0);
+
+    let tree = Tree::new();
+    tree.write_manifest("[vars]\nprofile = \"work\"\n");
+    malformed(&tree);
     sync(&tree, &[]);
-    assert_eq!(runs(&tree), 1);
+    assert_eq!(cache_document(&tree), "[profile]\nvalue = 3\n");
 }
 
 #[test]
@@ -574,6 +703,129 @@ remote = "broken"
         document.contains("[\"remote:corporate.team\"]"),
         "{document}"
     );
+}
+
+/// A leaf with one action, then an inclusion of a remote that declares the counted `team`
+/// beside `a` and `b`, which read each other, and nothing else.
+fn including_a_cycle() -> (BareRepo, Tree) {
+    let origin = BareRepo::new();
+    origin.publish(
+        "batfiles.toml",
+        r#"[vars]
+team = { command = "echo ran >> ../../runs; printf platform" }
+a = "${b}"
+b = "${a}"
+
+[[actions]]
+type = "create-dir"
+dest = "~/team"
+"#,
+        "a remote whose variables refer to each other",
+    );
+    let tree = Tree::new();
+    tree.write_manifest(
+        r#"[remotes.corporate]
+type = "git"
+url = "{origin}"
+allow-dynamic-vars = true
+
+[[actions]]
+type = "create-dir"
+dest = "~/first"
+
+[[actions]]
+type = "include-remote"
+remote = "corporate"
+"#,
+    );
+    tree.point_at_origin(&origin);
+    (origin, tree)
+}
+
+#[test]
+fn a_cycle_in_an_included_manifest_fails_when_it_opens_and_keeps_its_captures() {
+    let (_origin, tree) = including_a_cycle();
+    let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+    let stderr = stderr_of(&assertion);
+    assert!(stderr.contains("cycle: a -> b -> a;"), "{stderr}");
+    assert!(!tree.home("first").exists(), "{stderr}");
+    assert_eq!(runs(&tree), 1, "{stderr}");
+    assert!(
+        cache_document(&tree).contains("[\"remote:corporate.team\"]"),
+        "{}",
+        cache_document(&tree)
+    );
+}
+
+#[test]
+fn a_remote_declaration_the_leaf_overrides_never_runs() {
+    let (_origin, tree) = including("allow-dynamic-vars = true\n");
+    let manifest = fs::read_to_string(tree.path("repo/batfiles.toml")).expect("the manifest");
+    tree.write_manifest(&format!("[vars]\nteam = \"platform\"\n\n{manifest}"));
+    let stderr = sync(&tree, &["--refresh-vars"]);
+    assert!(tree.home("team").is_dir(), "{stderr}");
+    assert_eq!(runs(&tree), 0, "{stderr}");
+    assert!(!cache(&tree).exists());
+}
+
+/// `vars list` builds only the leaf's scope, so a remote's failed capture shows only in its
+/// inclusion's block, once the remote is materialized.
+#[test]
+fn a_remote_value_left_missing_says_why_in_its_inclusion_block() {
+    let origin = BareRepo::new();
+    origin.publish(
+        "batfiles.toml",
+        r#"[vars]
+team = { command = "exit 3" }
+
+[[actions]]
+type = "create-dir"
+dest = "~/team"
+"#,
+        "a remote whose capture fails",
+    );
+    let tree = Tree::new();
+    tree.write_manifest(
+        r#"[remotes.corporate]
+type = "git"
+url = "{origin}"
+allow-dynamic-vars = true
+
+[[actions]]
+type = "include-remote"
+remote = "corporate"
+"#,
+    );
+    tree.point_at_origin(&origin);
+
+    let stdout = list(&tree, &[]);
+    assert!(!stdout.contains("team"), "{stdout}");
+
+    let stderr = sync(&tree, &[]);
+    assert!(!stderr.contains("warning"), "{stderr}");
+    let stderr = sync(&tree, &["--dry-run", "-vv"]);
+    let block = stderr
+        .split_once("include-remote action 1 of remote `corporate` variables:\n")
+        .map(|(_, block)| block)
+        .unwrap_or_else(|| panic!("an inclusion block:\n{stderr}"));
+    let line = block.lines().next().unwrap_or_default();
+    assert!(
+        line.trim_start().starts_with("team = no value (")
+            && line.ends_with("command exited with status 3)"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_malformed_cache_fails_an_opened_inclusion_with_a_winning_dynamic_declaration() {
+    let (_origin, tree) = including("allow-dynamic-vars = true\n");
+    fs::create_dir_all(tree.path("cache")).expect("the cache root");
+    fs::write(cache(&tree), "[profile]\nvalue = 3\n").expect("a cache");
+    let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+    let stderr = stderr_of(&assertion);
+    assert!(stderr.contains("dynamic-vars.toml"), "{stderr}");
+    assert_eq!(runs(&tree), 0, "{stderr}");
+    assert!(!tree.home("team").exists(), "{stderr}");
 }
 
 #[test]

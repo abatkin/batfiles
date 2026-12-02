@@ -175,8 +175,10 @@ Code names follow these terms beside the user-facing ones:
 
 A run proceeds in this order:
 
-1. Load the leaf manifest, resolve variables — running the leaf's dynamic
-   variables and saving what they captured — and capture host inputs.
+1. Load the leaf manifest, capture host inputs, and build the leaf's scope,
+   which works out every variable in force — running the leaf's dynamic
+   variables — then save what was captured, and only then fail on a cycle or
+   over-deep read.
 2. For `clone` and `sync --bootstrap`, [adopt](../state.md#bootstrap-adoption)
    the bootstrap policy, which writes `disabled.toml` before it is read, or
    under `--dry-run` hands the run the lists it would have written.
@@ -185,8 +187,10 @@ A run proceeds in this order:
 4. For `sync` and `clone`, [materialize](../repoformat.md#materialization) remotes,
    recording each that changes. Apply commands use the trees already present.
 5. Assemble and select, opening only reached, admitted
-   [inclusions](../actions/include-remote.md#include-remote) and resolving each opened
-   remote's dynamic variables, if the leaf allows them.
+   [inclusions](../actions/include-remote.md#include-remote) and building each
+   opened inclusion's scope as it opens, which works out its variables,
+   including the remote's dynamic variables the leaf allows. Captures are saved
+   after assembly, whether or not it failed.
 6. [Prepare](../cmdline.md#clone-list-preparation) every selected clone list,
    and every list the target reaches into for one entry, deciding each entry.
    Then warn about unmatched skips, and fail an apply command whose target
@@ -324,18 +328,46 @@ its `vars` overrides and the included remote's `[vars]`; the scope is held
 beside the records the inclusion contributed and decides every condition on
 them and resolves their templates. Conditions, templates, and precedence are
 specified in [repoformat.md](../repoformat.md#conditions) and
-[environment.md](../environment.md#variable-precedence). A manifest's layer holds
-its dynamic variables' resolved values beside its unevaluated templates; one
-`DynamicVarResolver` per command resolves each declaration once, before any
-template reads it, and owns the cache. A `github-url` evaluates against `env`
-and `facts` alone, before any variable exists. A `VarScope` evaluates a
-template the first time its name is read and keeps the result, so each scope
-evaluates separately. A read nested inside another template's evaluation
-recurses through the evaluator, so a scope bounds the nesting depth well below
-what overflows a 1 MiB main-thread stack in a debug build. It records a cycle
-or an over-deep read rather than returning it, since the expression evaluator's
-lookups cannot fail; every condition and template field checks the scope
-afterwards and fails the command.
+[environment.md](../environment.md#variable-precedence).
+
+A manifest's layer holds its templates and its dynamic declarations, both
+unevaluated. A scope is primed when it is built: it looks up every name it
+declares, so that execution only reads settled values. Lookup is lazy and
+memoized per scope, which is what puts dependencies in order, with no
+topological sort. A dynamic declaration in force resolves through the same
+lookup as a template, under the same chain of evaluations in progress, so it
+counts toward cycles and the nesting guard. One that a higher layer overrides is
+never looked up, so it never captures. Priming loads the cache first if any
+dynamic declaration wins, so a malformed cache fails the command before
+anything is captured; it records a cycle or over-deep read without returning
+it, so each caller saves the resolver before it calls `check_reads`.
+
+One `DynamicVarResolver` per command owns the cache, and memoizes each
+declaration's result by its key, so a leaf declaration resolves once however
+many scopes read it. Scopes hold it by `Rc`, since the `vars` namespace closure
+must be `'static`: it owns its settings, including cloned `HostNamespaces` and
+`Reporter`, outside its one `RefCell` of mutable state. Neither the resolver's
+`RefCell` nor a scope's is held borrowed across a call that can read a
+variable; a capture runs with the resolver borrowed, since it reads none. A
+`github-url` evaluates against `env` and `facts` alone.
+
+Each memo entry records the variables its evaluation read itself. `vars eval
+--no-refresh` follows those records from its template's reads, visiting each
+name once, and warns for each uncaptured dynamic variable it reaches. The
+records are for that warning only.
+
+A read nested inside another evaluation recurses through the expression
+evaluator. A scope stops at 100 nested evaluations. The limit counts variables,
+not expression depth: each template may also nest its expression as deeply as
+the parser allows, and each level of that is another evaluator frame, so the
+stack a chain needs is bounded by the product of the two limits. At that bound,
+a release build uses about 5 MiB and a debug build about 48 MiB. `main` runs the
+command on a thread with a 128 MiB stack, whatever the platform gives the main
+thread (1 MiB on Windows); the stack is reserved, not committed, so a command
+touches only what it uses. A scope records a
+cycle or an over-deep read rather than returning it, since the expression
+evaluator's lookups cannot fail; every condition and template field checks the
+scope afterwards and fails the command.
 
 ## Centralized decisions
 

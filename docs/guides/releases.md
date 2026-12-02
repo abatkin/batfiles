@@ -65,8 +65,8 @@ batfiles vars list
 
 A lookup is a network request, made whenever the cached tag is stale by any
 command that resolves variables, including a dry run. When it fails, as it does offline, the
-last cached tag is used, with a warning; with nothing cached, the variable is
-empty and the download fails. See
+last cached tag is used, with a warning; with nothing cached, the variable has
+no value, `vars list` shows why, and the download fails. See
 [how a lookup is made](../environment.md#how-github-release-lookups-are-made).
 
 ## Why a remote upgrades and a download action does not

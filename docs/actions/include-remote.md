@@ -139,7 +139,8 @@ are templates under the same permission: without it, one reading `env` has
 cannot carry what `x = "${env.TOKEN}"` read. A `github-release` declaration's
 [`github-url`](../repoformat.md#the-github-url-field) is a template too: without
 the permission, reading `env` there fails the lookup, and the variable has no
-value, with a warning; a literal URL works either way.
+value, with no warning until something reads it by its bare name; a literal URL
+works either way.
 
 Conditions and leaf templates need no permission, and a leaf `[vars]` value may
 read `env` wherever it is evaluated, inside an inclusion included. Any leaf

@@ -150,45 +150,6 @@ fn a_cycle_among_the_variables_read_fails() {
     );
 }
 
-/// `[vars]` lines where `v1` reads `v2` and so on, through `templates` templates, ending at a
-/// literal.
-fn chain_of(templates: usize) -> String {
-    let mut vars: Vec<String> = (1..=templates)
-        .map(|index| format!("v{index} = \"${{v{}}}\"", index + 1))
-        .collect();
-    vars.push(format!("v{} = \"end\"", templates + 1));
-    vars.join("\n")
-}
-
-#[test]
-fn the_template_counts_toward_the_nesting_limit_as_a_vars_value_would() {
-    let tree = leaf(&format!(
-        "[vars]\npreview = \"${{v1}}\"\n{}\n",
-        chain_of(32)
-    ));
-    let message = |first: &str| {
-        let chain: Vec<String> = (1..=32).map(|index| format!("v{index}")).collect();
-        format!(
-            "variables read each other too deeply: {first} -> {}; a [vars] value can read \
-             through at most 32 templated variables in a row",
-            chain.join(" -> ")
-        )
-    };
-
-    let stderr = refused(&tree, &["${v1}"]);
-    assert!(stderr.contains(&message("the template")), "{stderr}");
-    let listing = tree
-        .batfiles()
-        .args(["vars", "list"])
-        .assert()
-        .failure()
-        .code(1);
-    let stderr = stderr_of(&listing);
-    assert!(stderr.contains(&message("preview")), "{stderr}");
-
-    assert_eq!(eval(&tree, &["${v2}"]).0, "end\n");
-}
-
 #[test]
 fn a_template_that_does_not_parse_fails_before_the_manifest_is_read() {
     let tree = leaf("this is not a manifest");
@@ -319,6 +280,22 @@ other = { command = "printf other" }
         assert!(!stderr.contains("`other`"), "{stderr}");
         assert_eq!(runs(&tree), 0);
         assert_eq!(fs::read_to_string(cache(&tree)).expect("a cache"), before);
+    }
+
+    #[test]
+    fn no_refresh_warns_once_about_a_value_read_through_several_variables() {
+        let tree = leaf(&format!(
+            "{DYNAMIC}both = \"${{ver}}-${{tagged}}\"\ntagged = \"${{tag}}\"\n"
+        ));
+        seed_stale(&tree, "v0.9");
+        let (stdout, stderr) = eval(&tree, &["--no-refresh", "${both}"]);
+        assert_eq!(stdout, "0.9-v0.9\n");
+        assert_eq!(
+            stderr.matches("the template reads `tag`").count(),
+            1,
+            "{stderr}"
+        );
+        assert!(!stderr.contains("`other`"), "{stderr}");
     }
 
     #[test]

@@ -16,7 +16,7 @@ use crate::output::Reporter;
 use crate::run::context::RunContext;
 use crate::run::inclusion::{self, Inclusion};
 use crate::run::selection::{Disposition, Selection};
-use crate::vars::dynamic::{DynamicVarResolver, ManifestSource};
+use crate::vars::dynamic::DynamicVarResolver;
 use crate::vars::name::VarName;
 use crate::vars::scope::{VarScope, VarValue};
 
@@ -25,8 +25,9 @@ use crate::vars::scope::{VarScope, VarValue};
 /// executes.
 ///
 /// `context` must contain this command's materializations. Leaf records use `run_scope`;
-/// included records use a scope derived from it. `host` supplies captured host inputs, and
-/// `dynamic` resolves each opened manifest's dynamic variables. `remotes`, the leaf's
+/// included records use a scope derived from it, built when the inclusion opens. `host`
+/// supplies captured host inputs, and `dynamic` resolves each opened manifest's dynamic
+/// variables. `remotes`, the leaf's
 /// declarations, decide which checkouts are verified before they are opened.
 pub(super) fn assemble(
     actions: Vec<Action>,
@@ -35,7 +36,7 @@ pub(super) fn assemble(
     context: &RunContext<'_>,
     run_scope: &Rc<VarScope>,
     host: &HostNamespaces,
-    dynamic: &mut DynamicVarResolver<'_>,
+    dynamic: &Rc<DynamicVarResolver>,
 ) -> Result<RunList, Error> {
     let bindings = Bindings::new(run_scope, host);
     let mut run_list = RunList {
@@ -97,12 +98,11 @@ pub(super) fn assemble(
             records: included_records,
         } = compose(&inclusion, declaration, included, context.reporter());
         // Resolve remote variables only after the inclusion's gate passes in the leaf scope.
-        let materialized = context.materialization(inclusion.remote());
-        let source = ManifestSource {
-            tree: Tree::Remote(inclusion.remote()),
-            root: &materialized,
-        };
-        let remote_vars = dynamic.layer(&remote_vars, &source, &BTreeMap::new())?;
+        let remote_vars = dynamic.layer(
+            &remote_vars,
+            Tree::Remote(inclusion.remote().clone()),
+            context.materialization(inclusion.remote()),
+        );
         let remote_env = remotes
             .get(inclusion.remote())
             .filter(|remote| !remote.allows_env_templates())
@@ -241,8 +241,8 @@ fn decide(
 /// when its templates may not read `env`.
 ///
 /// Returns the run's set when both layers are empty; otherwise reports the
-/// derived scope at `-vv`. Fails on a cycle among the variables an override, or
-/// the report, reads.
+/// derived scope at `-vv`. Fails on a cycle among the derived scope's variables or
+/// those an override reads, and on a dynamic-variable cache that cannot be read.
 fn inclusion_scope(
     remote: &BTreeMap<VarName, VarValue>,
     remote_env: Option<&ItemId>,
@@ -255,7 +255,9 @@ fn inclusion_scope(
     if remote.is_empty() && overrides.is_empty() {
         return Ok(Rc::clone(run));
     }
-    let scope = Rc::new(run.with_inclusion(remote, remote_env, overrides, label, host)?);
+    let scope = run.with_inclusion(remote, remote_env, overrides, label, host)?;
+    // The run saves the resolver after assembly, whether or not this fails.
+    scope.check_reads()?;
     scope.report_inclusion(host, reporter)?;
     Ok(scope)
 }

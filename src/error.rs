@@ -74,12 +74,9 @@ pub(crate) enum Error {
     )]
     VariableCycle { chain: String },
 
-    /// A read that would evaluate more than `limit` templates nested inside each other.
+    /// A read that would nest more than `limit` evaluations inside each other.
     /// `chain` names the variables in the order they were read, joined by ` -> `.
-    #[error(
-        "variables read each other too deeply: {chain}; a [vars] value can read through at \
-         most {limit} templated variables in a row"
-    )]
+    #[error("variables nest too deeply: {chain}; batfiles stops at {limit} nested evaluations")]
     VariableDepth { chain: String, limit: usize },
 
     /// A template field of a record that has no usable value.

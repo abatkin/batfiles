@@ -16,6 +16,7 @@ use crate::error::Error;
 use crate::location::{MachineRoots, Roots};
 use crate::manifest::Manifest;
 use crate::manifest::condition::HostNamespaces;
+use crate::manifest::remote::Tree;
 use crate::output::Reporter;
 use crate::run::lock::RunLock;
 use crate::vars::dynamic::{CachePolicy, DynamicVarResolver};
@@ -165,9 +166,8 @@ pub(crate) fn list(
     list_leaf(&roots, session.env, policy, session.reporter)
 }
 
-/// List leaf-repository variables without CLI overrides. Resolve dynamic declarations using
-/// `policy`, skip those shadowed by machine-local values, and save captured values to the
-/// cache.
+/// List leaf-repository variables without CLI overrides. Resolve winning dynamic declarations
+/// using `policy` and save captured values to the cache.
 fn list_leaf(
     roots: &Roots,
     env: &Environment,
@@ -178,10 +178,9 @@ fn list_leaf(
     leaf_scope(roots, env, &[], policy, &host, reporter)?.list(&host, reporter)
 }
 
-/// The leaf's scope, with `cli` as its `--var` layer. Resolve the manifest's dynamic
-/// declarations using `policy`, skipping those shadowed by machine-local values, and save
-/// captured values to the cache; the caller holds the run lock unless `policy` captures
-/// nothing.
+/// The leaf's scope, with `cli` as its `--var` layer. Resolve the manifest's winning dynamic
+/// declarations using `policy` and save captured values to the cache, then fail on a cycle or
+/// excessive nesting; the caller holds the run lock unless `policy` captures nothing.
 fn leaf_scope(
     roots: &Roots,
     env: &Environment,
@@ -191,17 +190,12 @@ fn leaf_scope(
     reporter: &Reporter,
 ) -> Result<Rc<VarScope>, Error> {
     let manifest = Manifest::load(&roots.manifest_path())?;
-    let mut dynamic = DynamicVarResolver::for_listing(&roots.machine, policy, host, reporter);
-    let scope = Rc::new(VarScope::resolve(
-        &manifest.vars,
-        &roots.batfiles_repo,
-        &roots.machine,
-        env,
-        cli,
-        &mut dynamic,
-        reporter,
-    )?);
+    let dynamic =
+        DynamicVarResolver::new(&roots.machine, policy, &manifest.remotes, host, reporter);
+    let leaf = dynamic.layer(&manifest.vars, Tree::Leaf, roots.batfiles_repo.clone());
+    let scope = VarScope::resolve(leaf, &roots.machine, env, cli, host, reporter)?;
     dynamic.save();
+    scope.check_reads()?;
     Ok(scope)
 }
 

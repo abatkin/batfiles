@@ -230,8 +230,9 @@ fn failures() -> Vec<(&'static str, Option<Server>, String, String, &'static str
     cases
 }
 
+/// The listing's state names the failure; batfiles prints no warning of its own.
 #[test]
-fn a_failed_lookup_with_nothing_cached_reads_as_empty_and_says_why() {
+fn a_failed_lookup_with_nothing_cached_has_no_value_and_the_listing_says_why() {
     for (name, _server, host, reason, timeout) in failures() {
         let tree = declaring(&host, &format!("timeout = \"{timeout}\""));
         let started = std::time::Instant::now();
@@ -240,18 +241,14 @@ fn a_failed_lookup_with_nothing_cached_reads_as_empty_and_says_why() {
             started.elapsed() < std::time::Duration::from_secs(10),
             "{name}"
         );
-        assert_eq!(
-            stdout, "tag = no value (batfiles.toml, github-release failed)\n",
-            "{name}: {stderr}"
-        );
         assert!(
-            stderr.contains(&format!(
-                "warning: dynamic variable `tag` could not be refreshed: {reason}"
+            stdout.starts_with(&format!(
+                "tag = no value (batfiles.toml, github-release failed: {reason}"
             )),
-            "{name}: {stderr}"
+            "{name}: {stdout}"
         );
-        assert!(stderr.contains("it has no value"), "{name}: {stderr}");
-        assert!(stderr.is_ascii(), "{name}: {stderr}");
+        assert!(!stderr.contains("warning"), "{name}: {stderr}");
+        assert!(stdout.is_ascii(), "{name}: {stdout}");
         assert!(!cache(&tree).exists(), "{name}: a failure was cached");
     }
 }
@@ -334,19 +331,17 @@ fn a_github_url_that_resolves_to_no_url_reads_as_empty_whatever_is_cached() {
             let assertion = command.assert().success();
             let (stdout, stderr) = (stdout_of(&assertion), stderr_of(&assertion));
             assert_eq!(
-                stdout, "tag = no value (batfiles.toml, github-release failed)\n",
+                stdout,
+                format!(
+                    "tag = no value (batfiles.toml, github-release failed: `github-url` \
+                     \"${{env.BATFILES_TEST_GHE}}\" {reason})\n"
+                ),
                 "{value:?}: {stderr}"
             );
+            assert!(!stderr.contains("warning"), "{value:?}: {stderr}");
             assert!(
-                stderr.contains(&format!(
-                    "dynamic variable `tag` could not be refreshed: `github-url` \
-                     \"${{env.BATFILES_TEST_GHE}}\" {reason}; it has no value"
-                )),
-                "{value:?}: {stderr}"
-            );
-            assert!(
-                !stderr.contains("ghe.example") && !stderr.contains("sekrit"),
-                "{value:?}: {stderr}"
+                !stdout.contains("ghe.example") && !stdout.contains("sekrit"),
+                "{value:?}: {stdout}"
             );
         }
         assert_eq!(cache_document(&tree), seeded, "{value:?}");
@@ -364,15 +359,15 @@ fn a_github_url_template_holding_credentials_is_never_quoted() {
         .env("BATFILES_TEST_GHE", &server.address()[7..])
         .assert()
         .success();
-    let stderr = stderr_of(&assertion);
+    let output = format!("{}{}", stdout_of(&assertion), stderr_of(&assertion));
     assert!(
-        stderr.contains(
-            "dynamic variable `tag` could not be refreshed: `github-url` resolves to a value \
-             that contains credentials before `@`; a release lookup sends none"
+        output.contains(
+            "tag = no value (batfiles.toml, github-release failed: `github-url` resolves to a \
+             value that contains credentials before `@`; a release lookup sends none)"
         ),
-        "{stderr}"
+        "{output}"
     );
-    assert!(!stderr.contains("sekrit"), "{stderr}");
+    assert!(!output.contains("sekrit"), "{output}");
     assert_eq!(server.requests(), 0);
 }
 
@@ -606,10 +601,11 @@ fn a_failed_lookup_never_falls_back_on_another_declarations_tag() {
     );
     let (stdout, stderr) = list(&tree, &[]);
     assert_eq!(
-        stdout, "tag = no value (batfiles.toml, github-release failed)\n",
+        stdout,
+        "tag = no value (batfiles.toml, github-release failed: GitHub has no public \
+         repository `o/r`)\n",
         "{stderr}"
     );
-    assert!(stderr.contains("it has no value"), "{stderr}");
 }
 
 #[test]
@@ -723,9 +719,11 @@ fn an_included_github_url_reads_env_only_if_the_leaf_allows_it() {
             .success();
         let stderr = stderr_of(&assertion);
         assert_eq!(tree.home("released").is_dir(), allowed, "{stderr}");
+        // Nothing warns about the capture; the condition that reads `tag` says why.
+        assert!(!stderr.contains("could not be refreshed"), "{stderr}");
         assert_eq!(
             stderr.contains(
-                "dynamic variable `corporate.tag` could not be refreshed: `github-url` \
+                "`tag` has no value (github-release failed: `github-url` \
                  \"${env.BATFILES_TEST_GHE}\" cannot be evaluated"
             ),
             !allowed,

@@ -103,8 +103,13 @@ has_op  = "false" (batfiles.toml, command could not start)
 rg_tag  = "14.1.1" (batfiles.toml, github-release failed, cached 2d ago)
 shell   = "zsh" (batfiles.toml, cached 3h ago)
 team    = "platform" (batfiles.toml, command failed, cached 2d ago)
-token   = no value (batfiles.toml, command failed)
+token   = no value (batfiles.toml, command exited with status 127)
 ```
+
+A declaration left with no value shows why its capture failed, such as
+`command exited with status 127` or `github-release failed: ...`. This is where
+to find it: batfiles prints no warning when a capture leaves
+[no value](../state.md#freshness-and-refresh-behavior).
 
 A winning [template](../repoformat.md#variables) shows its value, then the
 template as written after its origin. A template that could not be evaluated
@@ -118,10 +123,10 @@ profile = "personal" (batfiles.toml)
 work    = no value (batfiles.toml, template "${nope}", `nope` is not declared)
 ```
 
-An inclusion's override shows the same way under its block. Showing a variable
-evaluates it, so a listing or `-vv` fails on
+An inclusion's override shows the same way under its block. A listing or `-vv`,
+like any other command, fails on
 [variables that refer to each other in a cycle, or nest too deeply](../repoformat.md#when-a-template-is-evaluated),
-even when nothing else reads them.
+even when nothing reads them.
 
 `command` and `github-release` mean captured now; cache ages use the largest
 whole unit. Under `--no-refresh`, stale entries say `stale, cached 2d ago`,
@@ -196,10 +201,11 @@ A stale value is still used; otherwise the variable has
 whether or not the template can then be evaluated.
 
 A template that does not parse fails before anything else is read. One that
-cannot be evaluated, including one reading
-[variables that refer to each other in a cycle, or nest too deeply](../repoformat.md#when-a-template-is-evaluated),
-exits 1 with the reason a template field would give, naming variables but never
-values, and prints nothing on standard output.
+cannot be evaluated exits 1 with the reason a template field would give, naming
+variables but never values, and prints nothing on standard output. So does a
+leaf whose
+[variables refer to each other in a cycle, or nest too deeply](../repoformat.md#when-a-template-is-evaluated),
+whether or not the template reads them.
 
 ## `vars refresh`
 

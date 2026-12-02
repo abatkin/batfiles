@@ -161,9 +161,15 @@ failed capture, a [command's](environment.md#how-dynamic-commands-are-run) or a
 [lookup's](environment.md#how-github-release-lookups-are-made), retains and
 uses any previous value of the same declaration, fresh or stale, warning with
 its real age, and keeps any mark for a later retry. Without one, the variable has
-[no value](repoformat.md#variables-with-no-value) and warns. A `github-url` that
-fails to resolve leaves nothing to match an entry against, so the variable
-always has no value.
+[no value](repoformat.md#variables-with-no-value), and batfiles prints no
+warning of its own: every variable is evaluated, including ones nothing reads,
+such as a macOS-only command on Linux. The reason, such as `command exited with
+status 127`, appears where the variable is read by its bare name, and in
+[`vars list`](commands/vars.md#vars-list) and `-vv`. A command's standard error
+is still [inherited](environment.md#how-dynamic-commands-are-run), so its own
+diagnostic, such as `sh: op: not found`, can still appear unless `--quiet` is
+given. A `github-url` that fails to resolve leaves nothing to match an entry
+against, so the variable always has no value.
 
 A status command that cannot start is an exception: use `"false"` for this run
 regardless of cached contents, warn, and write nothing. Failure to start a
@@ -171,15 +177,18 @@ stdout command uses the ordinary fallback.
 
 ### When declarations are evaluated
 
-Declarations are captured before any [template](repoformat.md#variables) that
-reads them is evaluated, and templates read what they resolved to: a value, or
-no value. Execution commands resolve all leaf declarations, then those in each
-opened remote: its `github-release` declarations always, and its commands if the leaf
-[allows](repoformat.md#git) them. Higher-layer overrides do not suppress
-evaluation. Unopened inclusions capture nothing; shared remote declarations
-resolve once per command. `vars list` and `vars eval` resolve only the leaf and
-skip declarations whose values `vars.toml` overrides. `vars refresh` evaluates
-no declaration.
+A declaration is resolved when its
+[scope](environment.md#variable-precedence) is built, with every other variable
+in it, capturing or serving the cache as the
+[freshness rules](#freshness-and-refresh-behavior) decide: the leaf's when a command starts, before remotes are materialized, and an
+inclusion's when it opens. Templates read what a declaration resolved to: a
+value, or no value. Each opened remote declares its `github-release`
+declarations always, and its commands if the leaf [allows](repoformat.md#git)
+them. Only the declaration in force is resolved: one that a `vars.toml`,
+`BATFILES_VAR_*`, or `--var` value overrides, or a remote's that a leaf value
+overrides, never runs. Unopened inclusions capture nothing; shared remote
+declarations resolve once per command. `vars list` and `vars eval` resolve only
+the leaf. `vars refresh` evaluates no declaration.
 
 Once an inclusion opens, disables and skips do not change declaration behavior.
 Dry runs run commands, make lookups' network requests, and save captures on the
@@ -187,14 +196,21 @@ same terms.
 
 ### Lifecycle
 
-- A missing file is an empty cache. A command with no dynamic declaration to
-  resolve neither reads nor creates it, and `vars refresh` does not create it;
+- A missing file is an empty cache. A command with no dynamic declaration in
+  force neither reads nor creates it, and `vars refresh` does not create it;
   the run lock may still create its directory.
-- A malformed file fails the command before any declaration runs, and is left
-  untouched. Deleting it is the remedy, and is always safe: the next run
-  captures again.
-- The document is [rewritten](#writing) only when something changed. Saving
-  values a command captured is best effort: a document that cannot be written
+- A malformed file fails the command before any declaration runs, when the
+  first scope with a dynamic declaration in force is built, and is left
+  untouched. A command whose only dynamic declarations are overridden, such as
+  `sync --var tag=pinned`, never reads it. Deleting it is the remedy, and is
+  always safe: the next run captures again.
+- The document is [rewritten](#writing) only when something changed. Values a
+  command captured are saved before a
+  [cycle or excessive nesting](repoformat.md#when-a-template-is-evaluated) among
+  its variables fails it, so a retry finds them cached. Whether it reuses them or
+  runs those commands again follows the
+  [freshness rules](#freshness-and-refresh-behavior), as for any cached value.
+  Saving values a command captured is best effort: a document that cannot be written
   warns rather than fails, and the values captured still decide that run.
   Saving the marks `vars refresh` adds is the command's whole purpose, so a
   failure to write exits 1 and reports nothing as marked.

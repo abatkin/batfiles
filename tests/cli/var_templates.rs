@@ -312,14 +312,13 @@ type = "create-dir"
 dest = "~/later"
 "#,
     );
-    fails_on_cycle(&tree, &[], "b -> c -> a -> b");
+    fails_on_cycle(&tree, &[], "a -> b -> c -> a");
 }
 
 #[test]
-fn an_unused_cycle_fails_only_what_displays_it() {
+fn a_cycle_nothing_reads_fails_every_command_before_any_action_runs() {
     let tree = gated("a = \"${b}\"\nb = \"${a}\"", "");
-    let stderr = sync(&tree, &[]);
-    assert!(tree.home("later").is_dir(), "{stderr}");
+    fails_on_cycle(&tree, &[], "a -> b -> a");
 
     let assertion = tree
         .batfiles()
@@ -331,36 +330,57 @@ fn an_unused_cycle_fails_only_what_displays_it() {
     assert!(stderr.contains("cycle: a -> b -> a;"), "{stderr}");
     assert!(stdout_of(&assertion).is_empty());
 
-    let fresh = gated("a = \"${b}\"\nb = \"${a}\"", "");
-    fails_on_cycle(&fresh, &["-vv"], "a -> b -> a");
+    fails_on_cycle(&tree, &["-vv"], "a -> b -> a");
 }
 
 /// `[vars]` lines where `v1` reads `v2` and so on, through `templates` templates, ending at a
-/// literal.
-fn chain_of(templates: usize) -> String {
+/// literal. Each template applies `calls` method calls to what it reads, each nesting its
+/// expression two levels deeper.
+fn chain_of(templates: usize, calls: usize) -> String {
+    let methods = ".trim()".repeat(calls);
     let mut vars: Vec<String> = (1..=templates)
-        .map(|index| format!("v{index} = \"${{v{}}}\"", index + 1))
+        .map(|index| format!("v{index} = \"${{v{}{methods}}}\"", index + 1))
         .collect();
     vars.push(format!("v{} = \"end\"", templates + 1));
     vars.join("\n")
 }
 
-#[test]
-fn a_condition_reading_through_too_many_variables_fails_the_command() {
-    let within = gated(&chain_of(32), "when = \"v1 == 'end'\"");
-    let stderr = sync(&within, &[]);
-    assert!(within.home("second").is_dir(), "{stderr}");
+/// The most method calls a template's expression may nest, within the parser's limit.
+const DEEPEST_CALLS: usize = 31;
 
-    let beyond = gated(&chain_of(33), "when = \"v1 == 'end'\"");
-    let chain: Vec<String> = (1..=33).map(|index| format!("v{index}")).collect();
-    fails_reading(
-        &beyond,
-        &[],
-        &format!(
-            "variables read each other too deeply: {}; a [vars] value can read through at \
-             most 32 templated variables in a row",
-            chain.join(" -> ")
-        ),
+/// Priming evaluates `v1` first, since it sorts first, so the whole chain nests inside it, on
+/// the thread the binary runs the command on. That holds whether each template reads the next
+/// plainly or through an expression nested as deeply as the parser allows.
+#[test]
+fn variables_nested_past_the_safeguard_fail_the_command() {
+    for calls in [0, DEEPEST_CALLS] {
+        let within = gated(&chain_of(100, calls), "when = \"v1 == 'end'\"");
+        let stderr = sync(&within, &[]);
+        assert!(within.home("second").is_dir(), "{calls} calls: {stderr}");
+
+        let beyond = gated(&chain_of(101, calls), "when = \"v1 == 'end'\"");
+        let chain: Vec<String> = (1..=101).map(|index| format!("v{index}")).collect();
+        fails_reading(
+            &beyond,
+            &[],
+            &format!(
+                "variables nest too deeply: {}; batfiles stops at 100 nested evaluations",
+                chain.join(" -> ")
+            ),
+        );
+    }
+}
+
+/// A template nested one level past the parser's limit is refused, so [`DEEPEST_CALLS`] is the
+/// deepest a chain's templates can nest.
+#[test]
+fn a_template_nested_past_the_parser_limit_is_refused() {
+    let tree = gated(&chain_of(1, DEEPEST_CALLS + 1), "");
+    let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+    let stderr = stderr_of(&assertion);
+    assert!(
+        stderr.contains("expression is nested too deeply"),
+        "{stderr}"
     );
 }
 
@@ -429,7 +449,7 @@ unless = "has_op == 'yes'"
     let stderr = sync(&tree, &[]);
     assert!(!tree.home("without-op").exists(), "{stderr}");
     assert!(
-        stderr.contains("`has_op` has no value (command failed)"),
+        stderr.contains("`has_op` has no value (command exited with status 1)"),
         "{stderr}"
     );
 }
@@ -522,18 +542,14 @@ fn an_override_template_reads_the_leafs_value_of_its_own_name_and_the_environmen
 #[test]
 fn an_override_a_higher_layer_overrides_is_never_evaluated() {
     let origin = remote("", "${pick}", "");
-    let tree = including(
-        &origin,
-        "a = \"${b}\"\nb = \"${a}\"",
-        "vars = { pick = \"${a}\" }",
-        "",
-    );
-    let stderr = sync(&tree, &["--var", "pick=valid"]);
+    let tree = including(&origin, "", "vars = { pick = \"${nope}\" }", "");
+    let stderr = sync(&tree, &["-vv", "--var", "pick=valid"]);
     assert!(tree.home("valid").is_dir(), "{stderr}");
-
-    let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
-    let stderr = stderr_of(&assertion);
-    assert!(stderr.contains("cycle: a -> b -> a;"), "{stderr}");
+    assert!(
+        stderr.contains("pick = \"valid\" (--var; over include-remote `corp`)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("nope"), "{stderr}");
 }
 
 #[test]

@@ -496,7 +496,7 @@ value is computed, what it reads, and what happens when it cannot be.
 
 See [variable precedence](environment.md#variable-precedence) for machine
 values, environment and CLI overrides, and inclusion scopes. Dynamic
-declarations are captured even when no condition uses them; see
+declarations in force are captured even when no condition uses them; see
 [evaluation](state.md#when-declarations-are-evaluated).
 
 ### Variables with no value
@@ -528,8 +528,11 @@ names the conflicting field. A table with neither `command` nor
 refresh, and failure fallback.
 
 A declaration with no captured or cached value has
-[no value](#variables-with-no-value): a condition reading it by its bare name
-closes for both `when` and `unless`.
+[no value](#variables-with-no-value), with no warning from batfiles: a
+condition reading it by its bare name closes for both `when` and `unless`, and
+says why, such as `command exited with status 127`. A command's own standard
+error still [shows](environment.md#how-dynamic-commands-are-run) unless
+`--quiet` is given.
 
 #### Command declarations
 
@@ -643,12 +646,14 @@ the resolved URL is part of what a cache entry
 
 A `github-url` that fails to evaluate or resolves to an invalid URL fails the
 lookup rather than the run: the variable has
-[no value](#variables-with-no-value), with a warning, and no cached value is
+[no value](#variables-with-no-value), with no warning, and no cached value is
 used, since there is no URL to match an entry against. An
 unset environment variable is the empty string, so `${env.GHE_URL}` on a
-machine without it warns rather than stopping a `sync`. Errors name the field
-and quote it as written, unless it holds an `@` and so could hold credentials;
-they never quote the resolved value.
+machine without it leaves the variable with no value rather than stopping a
+`sync`. The reason, shown where the variable is read by its bare name and in
+[`vars list`](commands/vars.md#vars-list), names the field and quotes it as
+written, unless it holds an `@` and so could hold credentials; it never quotes
+the resolved value.
 
 #### Duration values
 
@@ -793,10 +798,11 @@ Each `${...}` must give a string, number, or boolean.
 
 Templates are parsed when the manifest loads, so a syntax error is a load error
 naming the record and field.
-Each is evaluated once, when needed, including in dry runs:
+Each is evaluated once, including in dry runs:
 
-- a `[vars]` value the first time a condition, a template, or a listing reads
-  it, as described below;
+- a `[vars]` value when its [scope](environment.md#variable-precedence) is
+  built: the leaf's when a command starts, before remotes are materialized, and
+  an inclusion's when it opens, as described below;
 - an `include-remote` `vars` value when its inclusion opens, in the leaf's
   scope; see
   [variables for one inclusion](actions/include-remote.md#variables-for-one-inclusion);
@@ -811,6 +817,12 @@ Output shows resolved values, except a `run` action's command, which is shown
 as written. A literal value is checked when the manifest
 loads; a templated one is checked by the same rule once it resolves.
 
+Building a scope works out every variable in it, templates and
+[dynamic declarations](#dynamic-variables) alike, whether or not anything reads
+them. Conditions, remotes, and actions then read those finished values. A
+variable that cannot be worked out has [no value](#variables-with-no-value),
+which matters only to what reads it.
+
 A `[vars]` value reads the **final** value of each variable it names, after
 [precedence](environment.md#variable-precedence), and a value a higher layer
 overrides is never evaluated: with `--var b=x`, `b = "${a}"` does not run. Each
@@ -818,25 +830,24 @@ overrides is never evaluated: with `--var b=x`, `b = "${a}"` does not run. Each
 inclusion that overrides `profile`, the leaf's `email = "me@${profile}"` reads
 the override. A value is evaluated at most once per scope.
 
-A value that reads itself, directly or through other variables, fails the
-command when it is read, naming the variables in the order they were read:
+A value that reads itself, directly or through other variables, fails every
+command whose scope holds it, before any action runs, naming the variables in
+the order they were read:
 
 ```text
 error: variables refer to each other in a cycle: path -> path; a [vars] value cannot read itself, directly or through other variables
 ```
 
-A read also fails the command when it would evaluate more than 32 templated
-values nested inside each other, such as `v1 = "${v2}"`, `v2 = "${v3}"`, and so
-on to `v34`. A literal, machine, environment, command-line, or dynamic value at
-the end of the chain does not count toward the limit.
+As a safeguard no real manifest should approach, batfiles also stops a read
+nested more than 100 evaluations deep, such as `v1 = "${v2}"`, `v2 = "${v3}"`,
+and so on, and fails the command the same way:
 
 ```text
-error: variables read each other too deeply: v1 -> v2 -> ... -> v33; a [vars] value can read through at most 32 templated variables in a row
+error: variables nest too deeply: v1 -> v2 -> ... -> v101; batfiles stops at 100 nested evaluations
 ```
 
-A cycle or chain nothing reads goes unnoticed, so `sync` can succeed where
-[`vars list` or `-vv`](commands/vars.md#vars-list), which read every variable to
-show it, fail.
+Values captured before a cycle or this safeguard fails the command are still
+[saved](state.md#lifecycle).
 
 ### When a template cannot be used
 

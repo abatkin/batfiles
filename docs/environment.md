@@ -113,8 +113,8 @@ manifest's `[vars]` values and an inclusion's `vars` overrides are
 [templates](repoformat.md#variables); `vars.toml`, `BATFILES_VAR_*`, and `--var`
 values are literal text. A template reads the final values of the variables it
 names, and one a higher layer overrides is never evaluated. Each scope below
-evaluates its templates separately, against its own values, when they are first
-read; see [when a template is evaluated](repoformat.md#when-a-template-is-evaluated).
+works out all its variables separately, against its own values, when it is
+built; see [when a template is evaluated](repoformat.md#when-a-template-is-evaluated).
 
 | Scope | Decides | Layers used |
 | --- | --- | --- |
@@ -133,11 +133,12 @@ A dynamic declaration, a command or a `github-release` lookup, belongs to its
 declaring manifest's layer. A remote command that is not
 [allowed](repoformat.md#git) declares nothing; a remote's lookups need no
 permission. A declaration producing no value still overrides lower layers and
-has [no value](repoformat.md#variables-with-no-value). A higher layer is how one machine pins a value, such
-as `--var fzf_tag=v0.60.0`.
+has [no value](repoformat.md#variables-with-no-value). A higher layer is how one
+machine pins a value, such as `--var fzf_tag=v0.60.0`; the overridden
+declaration then never runs.
 
 Malformed or unreadable `vars.toml` fails merging; so does a malformed dynamic
-cache when a declaration needs it. Inspect values and origins with
+cache when a declaration in force needs it. Inspect values and origins with
 [`vars list` or `-vv`](commands/vars.md#vars-list).
 
 ## How dynamic commands are run
@@ -161,7 +162,11 @@ usual.
 
 The login shell and its startup files are not used. Standard input is closed.
 Standard error is inherited verbatim, or disconnected under `--quiet`;
-batfiles' own failure warnings remain visible.
+batfiles' own failure warnings remain visible. Every declaration in force is
+[resolved](state.md#when-declarations-are-evaluated), including one nothing
+reads, and its command runs whenever the cache policy calls for a capture. So a
+command's own diagnostic, such as `sh: op: not found`, can appear where batfiles
+warns of nothing for a variable left with no value.
 
 | Capture | Result |
 | --- | --- |

@@ -91,6 +91,22 @@ older value and the mark, warns, and tries again next time. For a remote
 variable, the name is `remote-id.name`, not an inclusion's address. See
 [refreshing variables](../commands/vars.md#vars-refresh).
 
+## A dynamic value is missing
+
+```sh
+batfiles vars list
+batfiles sync --dry-run -vv
+```
+
+A capture that fails with nothing cached leaves the variable with no value and
+prints no warning, since every declaration is resolved, even one nothing reads.
+The first command lists the leaf's variables, showing `no value` and why, such
+as `command exited with status 127`. A remote's variables appear only in the
+second, in the [block](../commands/vars.md#vars-list) of each inclusion that
+opens, once the remote has been synced. A condition that reads the variable by
+its bare name says the same when it skips its action. See
+[cache rules](../state.md#freshness-and-refresh-behavior).
+
 ## Another run holds the lock
 
 Wait for the other run using the same cache directory to finish. The presence

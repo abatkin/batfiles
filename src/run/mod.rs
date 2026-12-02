@@ -428,24 +428,29 @@ fn run_pipeline(
         CachePolicy::Auto
     };
     let host = HostNamespaces::capture(invocation.env);
-    let mut dynamic = DynamicVarResolver::for_run(
+    let dynamic = DynamicVarResolver::new(
         &invocation.roots.machine,
         policy,
         &manifest.remotes,
         &host,
         reporter,
     );
-    let scope = Rc::new(VarScope::resolve(
+    let leaf = dynamic.layer(
         &manifest.vars,
-        &invocation.roots.batfiles_repo,
+        Tree::Leaf,
+        invocation.roots.batfiles_repo.clone(),
+    );
+    let scope = VarScope::resolve(
+        leaf,
         &invocation.roots.machine,
         invocation.env,
         invocation.vars,
-        &mut dynamic,
+        &host,
         reporter,
-    )?);
-    // Save leaf captures even if a later phase fails.
+    )?;
+    // Save leaf captures even if a later phase fails, including the cycle check.
     dynamic.save();
+    scope.check_reads()?;
     scope.report(&host, reporter)?;
     let bindings = Bindings::new(&scope, &host);
 
@@ -495,7 +500,7 @@ fn run_pipeline(
         scope: &scope,
         host: &host,
     };
-    let result = loaded.run(manifest.actions, &mut dynamic, &mut triggers);
+    let result = loaded.run(manifest.actions, &dynamic, &mut triggers);
     triggers.save(reporter);
     result
 }
@@ -520,7 +525,7 @@ impl Loaded<'_> {
     fn run(
         &self,
         actions: Vec<Action>,
-        dynamic: &mut DynamicVarResolver<'_>,
+        dynamic: &Rc<DynamicVarResolver>,
         triggers: &mut Triggers<'_>,
     ) -> Result<usize, Error> {
         let Self {

@@ -21,16 +21,6 @@ pub(crate) enum Tree<Id> {
     Remote(Id),
 }
 
-impl Tree<&ItemId> {
-    /// The same tree, owning its ID.
-    pub fn cloned(self) -> Tree<ItemId> {
-        match self {
-            Self::Leaf => Tree::Leaf,
-            Self::Remote(id) => Tree::Remote(id.clone()),
-        }
-    }
-}
-
 impl<Id> From<Option<Id>> for Tree<Id> {
     /// `None` is the leaf.
     fn from(remote: Option<Id>) -> Self {
