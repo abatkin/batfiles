@@ -12,8 +12,10 @@ use serde::Deserialize;
 use simple_expressions::evaluator::{Evaluator, VariableResolver};
 use simple_expressions::parser::parse_expression;
 use simple_expressions::types::coerce::{Coercions, Number, STANDARD};
-use simple_expressions::types::error::{Error as ExpressionError, Result as ExpressionResult};
-use simple_expressions::types::expression::Expr;
+use simple_expressions::types::error::{
+    Error as ExpressionError, ErrorKind, Location, Result as ExpressionResult,
+};
+use simple_expressions::types::expression::Expression;
 use simple_expressions::types::object::Object;
 use simple_expressions::types::primitive::Primitive;
 use simple_expressions::types::value::Value;
@@ -37,7 +39,7 @@ const VARS: &str = "vars";
 #[serde(from = "String")]
 pub(crate) struct Condition {
     source: String,
-    parsed: Result<Expr, SyntaxError>,
+    parsed: Result<Expression, SyntaxError>,
 }
 
 impl Condition {
@@ -221,6 +223,16 @@ pub(crate) struct Position {
     pub column: usize,
 }
 
+/// Where the library located an error, without its source snippet.
+impl From<&Location> for Position {
+    fn from(location: &Location) -> Self {
+        Self {
+            line: location.line,
+            column: location.column,
+        }
+    }
+}
+
 /// `line L, character C`, or `character C` on the first line.
 impl fmt::Display for Position {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -234,29 +246,34 @@ impl fmt::Display for Position {
 impl SyntaxError {
     /// The parse `error` in `candidate`, which was meant to be a `what`.
     pub(super) fn new(what: &'static str, candidate: &str, error: &ExpressionError) -> Self {
-        // Non-parse errors have no position but still retain their message.
-        let (position, message) = match error {
-            ExpressionError::ParseError {
-                line,
-                column,
-                message,
-                ..
-            } => (
-                Some(Position {
-                    line: *line,
-                    column: *column,
-                }),
-                message.clone(),
-            ),
-            other => (None, other.to_string()),
+        // The parser's message can quote the input, control characters included.
+        let message = match error.kind() {
+            ErrorKind::Parse(message) => escape_controls(message),
+            _ => UNPARSEABLE.to_owned(),
         };
         Self {
             what,
             candidate: candidate.to_owned(),
-            position,
+            position: error.location().map(Position::from),
             message,
         }
     }
+}
+
+/// The message for a parse failure of a kind batfiles does not know.
+const UNPARSEABLE: &str = "it cannot be parsed";
+
+/// `text` with each control character escaped, so it stays on one line.
+fn escape_controls(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() {
+            escaped.extend(character.escape_debug());
+        } else {
+            escaped.push(character);
+        }
+    }
+    escaped
 }
 
 impl SyntaxError {
@@ -342,7 +359,7 @@ impl<'a> Bindings<'a> {
                 let value = vars_scope.lookup(key, &vars_host);
                 // A failed read is fatal however the variable was read.
                 if let Err(error) = vars_scope.check_reads() {
-                    return Err(ExpressionError::EvaluationFailed(error.to_string()));
+                    return Err(ErrorKind::Custom(error.to_string()).into());
                 }
                 Ok(value.and_then(Result::ok).unwrap_or_default())
             }),
@@ -357,15 +374,15 @@ impl<'a> Bindings<'a> {
     /// Classify an evaluator error raised against these bindings: a bare name that is declared
     /// but has no value is [`EvalError::NoValue`], not [`EvalError::Undeclared`].
     pub(super) fn eval_error(&self, error: &ExpressionError) -> EvalError {
-        match error {
-            ExpressionError::ResolveFailed(name) => match self.scope.no_value(name) {
+        match error.kind() {
+            ErrorKind::ResolveFailed(name) => match self.scope.no_value(name) {
                 Some(reason) => EvalError::NoValue {
                     name: name.clone(),
                     reason: reason.to_string(),
                 },
                 None => EvalError::Undeclared { name: name.clone() },
             },
-            other => EvalError::from_expression(other),
+            _ => EvalError::from_expression(error),
         }
     }
 }
@@ -468,9 +485,9 @@ impl Coercions for BatfilesCoercions {
             Value::Primitive(Primitive::Str(text)) => match text.as_str() {
                 "true" | "1" | "yes" | "on" => Ok(true),
                 "false" | "0" | "no" | "off" | "" => Ok(false),
-                _ => Err(ExpressionError::EvaluationFailed(NOT_BOOLEAN.to_owned())),
+                _ => Err(ErrorKind::Custom(NOT_BOOLEAN.to_owned()).into()),
             },
-            Value::Object(_) => Err(ExpressionError::EvaluationFailed(NOT_BOOLEAN.to_owned())),
+            Value::Object(_) => Err(ErrorKind::Custom(NOT_BOOLEAN.to_owned()).into()),
         }
     }
 
@@ -531,21 +548,22 @@ impl EvalError {
     /// Classify an evaluator error. A key, index, or operand computed at run time may come
     /// from a variable or the host environment, so the message never carries one.
     fn from_expression(error: &ExpressionError) -> Self {
-        let message = match error {
-            ExpressionError::ResolveFailed(name) => return Self::Undeclared { name: name.clone() },
-            // Use the message without the evaluator's "evaluation failed:" prefix.
+        let kind = error.kind();
+        let message = match kind {
+            ErrorKind::ResolveFailed(name) => return Self::Undeclared { name: name.clone() },
             // Batfiles and the evaluator build these from fixed text.
-            ExpressionError::EvaluationFailed(message) => message.clone(),
-            // These name only types, operators, and members written in the expression.
-            ExpressionError::NotCallable
-            | ExpressionError::TypeMismatch(_)
-            | ExpressionError::NotCoercible { .. }
-            | ExpressionError::DivideByZero
-            | ExpressionError::IntegerOverflow { .. }
-            | ExpressionError::UnknownMember { .. } => error.to_string(),
-            ExpressionError::NoSuchKey(_) => NO_SUCH_KEY.to_owned(),
-            ExpressionError::IndexOutOfBounds { .. } => INDEX_OUT_OF_RANGE.to_owned(),
-            ExpressionError::NotIndexable(_) => NOT_INDEXABLE.to_owned(),
+            ErrorKind::Custom(message) => message.clone(),
+            // These name only types, operators, and members written in the expression. The
+            // kind's own message omits the location and source snippet.
+            ErrorKind::NotCallable
+            | ErrorKind::TypeMismatch(_)
+            | ErrorKind::NotCoercible { .. }
+            | ErrorKind::DivideByZero
+            | ErrorKind::IntegerOverflow { .. }
+            | ErrorKind::UnknownMember { .. } => kind.to_string(),
+            ErrorKind::NoSuchKey(_) => NO_SUCH_KEY.to_owned(),
+            ErrorKind::IndexOutOfBounds { .. } => INDEX_OUT_OF_RANGE.to_owned(),
+            ErrorKind::NotIndexable(_) => NOT_INDEXABLE.to_owned(),
             // An error kind this list does not know may carry a value.
             _ => UNKNOWN_FAILURE.to_owned(),
         };

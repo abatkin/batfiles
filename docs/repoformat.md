@@ -861,7 +861,7 @@ what reads it fails. So is a `github-url`: it fails its lookup, and the variable
 [has no value](#the-github-url-field).
 
 ```text
-error: create-dir action 2: dest "~/${nope}" cannot be evaluated at character 3: `nope` is not declared. ...
+error: create-dir action 2: dest "~/${nope}" cannot be evaluated at character 5: `nope` is not declared. ...
 ```
 
 Errors never show a variable's value or anything computed from it, including

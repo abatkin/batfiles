@@ -132,7 +132,7 @@ fn expressions_render_strings_numbers_and_booleans() {
 fn a_bare_identifier_nothing_declares_is_an_error_where_it_is_written() {
     let message = failure("~/${profile}/${missing}");
     assert!(
-        message.contains("cannot be evaluated at character 14"),
+        message.contains("cannot be evaluated at character 16"),
         "{message}"
     );
     assert!(message.contains("`missing` is not declared"), "{message}");
@@ -161,6 +161,7 @@ fn a_value_that_is_not_a_scalar_is_refused_without_being_shown() {
 
 #[test]
 fn a_failed_lookup_keeps_its_kind_and_position_but_not_its_operands() {
+    // Each is located at the failing index, which starts with what is indexed.
     for (source, kind) in [
         (
             "~/${{'a': 'b'}[env.HOME_SECRET]}",
@@ -173,10 +174,12 @@ fn a_failed_lookup_keeps_its_kind_and_position_but_not_its_operands() {
         ),
     ] {
         let message = failure(source);
-        assert!(message.contains("at character 3"), "{source}: {message}");
-        assert!(message.contains(kind), "{source}: {message}");
+        let reason = message
+            .strip_prefix("cannot be evaluated at character 5: ")
+            .unwrap_or_else(|| panic!("{source}: {message}"));
+        assert!(reason.contains(kind), "{source}: {message}");
         for operand in ["hunter2", "true", "5", "len"] {
-            assert!(!message.contains(operand), "{source}: {message}");
+            assert!(!reason.contains(operand), "{source}: {message}");
         }
     }
 }
@@ -206,17 +209,21 @@ fn a_resolved_value_follows_the_rule_a_literal_one_does_without_being_shown() {
 #[test]
 fn a_contributed_template_reads_env_only_with_permission() {
     let remote = ItemId::try_from("corporate".to_owned()).expect("valid ID");
-    for source in [
-        "~/${env.HOME_SECRET}",
-        "~/${env['HOME_SECRET']}",
-        "~/${env[0]}",
-        "~/${profile + env.HOME_SECRET}",
-        "~/${[env][0].HOME_SECRET}",
+    // Each is located at the lookup in `env`.
+    for (source, at) in [
+        ("~/${env.HOME_SECRET}", 5),
+        ("~/${env['HOME_SECRET']}", 5),
+        ("~/${env[0]}", 5),
+        ("~/${profile + env.HOME_SECRET}", 15),
+        ("~/${[env][0].HOME_SECRET}", 5),
     ] {
         let message = resolved(source, EnvAccess::DeniedBy(&remote))
             .expect_err("env should be refused")
             .to_string();
-        assert!(message.contains("at character 3"), "{source}: {message}");
+        assert!(
+            message.contains(&format!("at character {at}:")),
+            "{source}: {message}"
+        );
         assert!(
             message.contains("`[remotes.corporate]` sets `allow-env-templates = true`"),
             "{source}: {message}"

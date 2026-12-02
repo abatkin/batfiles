@@ -10,9 +10,10 @@ use std::rc::Rc;
 
 use serde::Deserialize;
 use simple_expressions::evaluator::VariableResolver;
-use simple_expressions::template::{Segment, Template};
-use simple_expressions::types::error::{Error as ExpressionError, Result as ExpressionResult};
-use simple_expressions::types::expression::Expr;
+use simple_expressions::template::Template;
+use simple_expressions::types::error::{
+    Error as ExpressionError, ErrorKind, Result as ExpressionResult,
+};
 use simple_expressions::types::object::Object;
 use simple_expressions::types::value::Value;
 
@@ -53,15 +54,11 @@ impl TemplateString {
     /// The root names the value's expressions read, such as `env` in `${env.HOME}`, sorted.
     /// None if it does not parse.
     pub fn roots(&self) -> BTreeSet<&str> {
-        let mut roots = BTreeSet::new();
-        if let Ok(template) = &self.parsed {
-            for segment in template.segments() {
-                if let Segment::Expression { expr, .. } = segment {
-                    collect_roots(expr, &mut roots);
-                }
-            }
-        }
-        roots
+        self.parsed
+            .iter()
+            .flat_map(Template::references)
+            .map(|reference| reference.root())
+            .collect()
     }
 
     /// The value, evaluated against `bindings` with `env` as `env` permits, and checked
@@ -124,48 +121,12 @@ impl fmt::Debug for TemplateString {
     }
 }
 
-/// Add every variable `expr` reads to `roots`. A member name is not a variable.
-fn collect_roots<'e>(expr: &'e Expr, roots: &mut BTreeSet<&'e str>) {
-    match expr {
-        Expr::Literal(_) => {}
-        Expr::Var(name) => {
-            roots.insert(name);
-        }
-        Expr::ListLiteral(items) => items.iter().for_each(|item| collect_roots(item, roots)),
-        Expr::DictLiteral(pairs) => {
-            for (key, value) in pairs {
-                collect_roots(key, roots);
-                collect_roots(value, roots);
-            }
-        }
-        Expr::Member { object, .. } => collect_roots(object, roots),
-        Expr::Index { object, index } => {
-            collect_roots(object, roots);
-            collect_roots(index, roots);
-        }
-        Expr::Call { callee, args } => {
-            collect_roots(callee, roots);
-            args.iter().for_each(|arg| collect_roots(arg, roots));
-        }
-        Expr::Unary { expr, .. } => collect_roots(expr, roots),
-        Expr::Binary { first, rest } => {
-            collect_roots(first, roots);
-            rest.iter()
-                .for_each(|(_, operand)| collect_roots(operand, roots));
-        }
-        Expr::Power { bases, exponent } => {
-            bases.iter().for_each(|base| collect_roots(base, roots));
-            collect_roots(exponent, roots);
-        }
-    }
-}
-
 /// Render one expression's value: a string, number, or boolean. Never include a refused
 /// value, which may contain secrets.
 fn render(value: &Value) -> Result<String, ExpressionError> {
     match value {
         Value::Primitive(primitive) => Ok(primitive.as_str_lossy()),
-        Value::Object(_) => Err(ExpressionError::EvaluationFailed(NOT_SCALAR.to_owned())),
+        Value::Object(_) => Err(ErrorKind::Custom(NOT_SCALAR.to_owned()).into()),
     }
 }
 
@@ -222,11 +183,12 @@ struct DeniedEnv {
 
 impl DeniedEnv {
     fn refusal(&self) -> ExpressionError {
-        ExpressionError::EvaluationFailed(format!(
+        ErrorKind::Custom(format!(
             "reads `env`, which a template in an included manifest may do only if the leaf's \
              `[remotes.{}]` sets `allow-env-templates = true`",
             self.remote
         ))
+        .into()
     }
 }
 
@@ -325,25 +287,12 @@ pub(crate) enum TemplateError {
 }
 
 impl TemplateError {
-    /// Classify an evaluator error raised against `bindings`.
+    /// Classify an evaluator error raised against `bindings`, at the failing subexpression or,
+    /// for a value [`render`] refuses, its whole `${...}`.
     fn from_expression(error: &ExpressionError, bindings: &Bindings<'_>) -> Self {
-        match error {
-            ExpressionError::InterpolationFailed {
-                line,
-                column,
-                error,
-                ..
-            } => Self::Evaluation {
-                position: Some(Position {
-                    line: *line,
-                    column: *column,
-                }),
-                error: bindings.eval_error(error),
-            },
-            other => Self::Evaluation {
-                position: None,
-                error: bindings.eval_error(other),
-            },
+        Self::Evaluation {
+            position: error.location().map(Position::from),
+            error: bindings.eval_error(error),
         }
     }
 }

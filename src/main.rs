@@ -21,9 +21,11 @@ use std::process::ExitCode;
 use std::thread;
 
 /// The stack the command runs on: enough for variables nested as deeply as the
-/// [safeguard](vars::scope::MAX_DEPTH) allows, each with an expression nested as deeply as the
-/// parser allows, in any build, whatever stack the platform gives a main thread (1 MiB on
-/// Windows). It is reserved, not committed, so only what an evaluation uses is ever touched.
+/// [safeguard](vars::scope::MAX_DEPTH) allows, in any build, whatever stack the platform gives a
+/// main thread (1 MiB on Windows). Reading a variable evaluates it inside the evaluation that
+/// read it, so each nested variable takes another evaluator's fixed share of the stack; the
+/// depth of an expression takes none. It is reserved, not committed, so only what an evaluation
+/// uses is ever touched.
 const STACK_SIZE: usize = 128 * 1024 * 1024;
 
 /// Run the command on a thread with a [`STACK_SIZE`] stack, or on the main thread if none can be

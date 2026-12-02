@@ -356,15 +356,15 @@ Each memo entry records the variables its evaluation read itself. `vars eval
 name once, and warns for each uncaptured dynamic variable it reaches. The
 records are for that warning only.
 
-A read nested inside another evaluation recurses through the expression
-evaluator. A scope stops at 100 nested evaluations. The limit counts variables,
-not expression depth: each template may also nest its expression as deeply as
-the parser allows, and each level of that is another evaluator frame, so the
-stack a chain needs is bounded by the product of the two limits. At that bound,
-a release build uses about 5 MiB and a debug build about 48 MiB. `main` runs the
-command on a thread with a 128 MiB stack, whatever the platform gives the main
-thread (1 MiB on Windows); the stack is reserved, not committed, so a command
-touches only what it uses. A scope records a
+A read nested inside another evaluation recurses: the evaluator's lookup
+evaluates the variable it reads, inside the evaluator that asked for it, and so
+on down a chain. Each evaluator uses a fixed amount of native stack however
+deeply its expression nests, so the stack a chain needs grows with the number of
+evaluations in progress alone. A scope stops at 100 nested evaluations. At that
+limit, a debug build uses between 1 and 2 MiB and a release build under 1 MiB.
+`main` runs the command on a thread with a 128 MiB stack, whatever the platform
+gives the main thread (1 MiB on Windows); the stack is reserved, not committed,
+so a command touches only what it uses. A scope records a
 cycle or an over-deep read rather than returning it, since the expression
 evaluator's lookups cannot fail; every condition and template field checks the
 scope afterwards and fails the command.

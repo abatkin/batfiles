@@ -161,6 +161,17 @@ fn a_template_that_does_not_parse_fails_before_the_manifest_is_read() {
 }
 
 #[test]
+fn a_parse_failure_quoting_a_line_break_stays_on_one_line() {
+    let tree = leaf(LEAF);
+    let stderr = refused(&tree, &["${'a\\\nb'}"]);
+    assert_eq!(
+        stderr,
+        "error: vars eval: template \"${'a\\\\\\nb'}\" is not a valid template: \
+         unknown escape sequence: \\\\n at character 5\n"
+    );
+}
+
+#[test]
 fn without_manifest_vars_no_repository_is_read() {
     let tree = leaf("this is not a manifest");
     tree.write_machine_vars("profile = \"lab\"\n");

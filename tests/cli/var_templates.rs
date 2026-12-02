@@ -182,7 +182,7 @@ dest = "~/${derived}"
     let stderr = stderr_of(&assertion);
     assert!(
         stderr.contains(
-            "dest \"~/${derived}\" cannot be evaluated at character 3: `derived` has no value \
+            "dest \"~/${derived}\" cannot be evaluated at character 5: `derived` has no value \
              (`nope` is not declared)"
         ),
         "{stderr}"
@@ -333,6 +333,25 @@ fn a_cycle_nothing_reads_fails_every_command_before_any_action_runs() {
     fails_on_cycle(&tree, &["-vv"], "a -> b -> a");
 }
 
+/// An index is evaluated even when what it indexes cannot be indexed, so the self-reference in
+/// it is read, and found, while `a` resolves.
+#[test]
+fn an_index_into_what_cannot_be_indexed_is_still_read() {
+    let tree = leaf("[vars]\na = \"${1[a]}\"\n");
+    let assertion = tree
+        .batfiles()
+        .args(["vars", "list"])
+        .assert()
+        .failure()
+        .code(1);
+    let stderr = stderr_of(&assertion);
+    assert!(
+        stderr.contains("variables refer to each other in a cycle: a -> a;"),
+        "{stderr}"
+    );
+    assert!(stdout_of(&assertion).is_empty());
+}
+
 /// `[vars]` lines where `v1` reads `v2` and so on, through `templates` templates, ending at a
 /// literal. Each template applies `calls` method calls to what it reads, each nesting its
 /// expression two levels deeper.
@@ -346,7 +365,7 @@ fn chain_of(templates: usize, calls: usize) -> String {
 }
 
 /// The most method calls a template's expression may nest, within the parser's limit.
-const DEEPEST_CALLS: usize = 31;
+const DEEPEST_CALLS: usize = 127;
 
 /// Priming evaluates `v1` first, since it sorts first, so the whole chain nests inside it, on
 /// the thread the binary runs the command on. That holds whether each template reads the next
