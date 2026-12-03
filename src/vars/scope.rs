@@ -20,7 +20,9 @@ use crate::manifest::condition::{Bindings, EvalError, HostNamespaces};
 use crate::manifest::item::ItemId;
 use crate::manifest::template::{EnvAccess, TemplateError, TemplateString};
 use crate::output::{Reporter, quoted_value};
-use crate::vars::dynamic::{DynamicDeclaration, ResolvedDynamicVar};
+use crate::vars::dynamic::{
+    DynamicDeclaration, DynamicValueState, MissingValueReason, ResolvedDynamicVar,
+};
 use crate::vars::env_overrides;
 use crate::vars::machine::MachineVars;
 use crate::vars::name::VarName;
@@ -134,9 +136,41 @@ struct Cause {
 }
 
 impl NoValue {
-    /// A dynamic declaration that produced no value.
+    /// A dynamic declaration that produced no value. One whose field failed shares that
+    /// field's reason.
     fn dynamic(resolved: &ResolvedDynamicVar) -> Self {
-        Self::reason(resolved.describe(), true)
+        match &resolved.state {
+            DynamicValueState::Missing(MissingValueReason::FieldFailed(reason)) => Self {
+                cause: Rc::clone(&reason.cause),
+                dynamic: true,
+            },
+            _ => Self::reason(resolved.describe(), true),
+        }
+    }
+
+    /// A dynamic declaration's `field` that failed with `error`, having read `reads` directly.
+    /// A field that read a variable with no value shares that variable's reason; any other
+    /// failure is the error followed by the names the field read.
+    pub fn field(field: &str, error: &TemplateError, reads: &BTreeSet<String>) -> Self {
+        if let TemplateError::Evaluation {
+            error: EvalError::NoValue { name, reason },
+            ..
+        } = error
+        {
+            return Self {
+                cause: Rc::new(Cause {
+                    text: format!("{field} reads `{name}`"),
+                    next: Some(Rc::clone(&reason.cause)),
+                }),
+                dynamic: true,
+            };
+        }
+        let mut text = format!("{field} {error}");
+        if !reads.is_empty() {
+            let names: Vec<String> = reads.iter().map(|name| format!("`{name}`")).collect();
+            text.push_str(&format!(" (reads {})", names.join(", ")));
+        }
+        Self::reason(text, true)
     }
 
     /// A template that could not be evaluated.
@@ -314,6 +348,7 @@ impl VarScope {
     }
 
     /// A scope that declares nothing.
+    #[cfg(test)]
     pub fn empty() -> Rc<Self> {
         Rc::new(Self::stack(
             BTreeMap::new(),
@@ -489,20 +524,22 @@ impl VarScope {
         Ok(order)
     }
 
-    /// The declared names `name`'s winning declaration reads, in order. Only a template this
-    /// scope evaluates reads any; an [inherited](Self::inherits) value is already settled.
+    /// The declared names `name`'s winning declaration reads, in order. Only a template or a
+    /// dynamic declaration this scope evaluates reads any; an [inherited](Self::inherits) value
+    /// is already settled.
     fn dependencies(&self, name: &str) -> BTreeSet<&str> {
         if self.inherits(name) {
             return BTreeSet::new();
         }
-        match self.winner(name) {
-            Some(VarValue::Template(template)) => template
-                .variables()
-                .into_iter()
-                .filter(|variable| self.winner(variable).is_some())
-                .collect(),
-            _ => BTreeSet::new(),
-        }
+        let variables = match self.winner(name) {
+            Some(VarValue::Template(template)) => template.variables(),
+            Some(VarValue::Dynamic(declaration)) => declaration.variables(),
+            _ => return BTreeSet::new(),
+        };
+        variables
+            .into_iter()
+            .filter(|variable| self.winner(variable).is_some())
+            .collect()
     }
 
     /// The label of the inclusion this scope was [derived](Self::with_inclusion) for, or `None`
@@ -512,8 +549,8 @@ impl VarScope {
             .find_map(|layer| layer.origin.inclusion())
     }
 
-    /// `value`, declared in `layer`, evaluated against this scope and `host`: a template
-    /// reading `env` as `layer` may.
+    /// `value`, declared in `layer`, evaluated against this scope and `host`: a template, or a
+    /// dynamic declaration's fields, reading `env` as `layer` may.
     fn evaluate_declaration(
         self: &Rc<Self>,
         layer: &Layer,
@@ -532,13 +569,13 @@ impl VarScope {
                 }
             }
             VarValue::Dynamic(declaration) => {
-                let resolved = declaration.resolve();
+                let (resolved, reads) = declaration.resolve(self, host, layer.env());
                 Evaluation {
                     resolved: resolved
                         .value
                         .clone()
                         .ok_or_else(|| NoValue::dynamic(&resolved)),
-                    reads: BTreeSet::new(),
+                    reads,
                     dynamic: Some(resolved),
                 }
             }

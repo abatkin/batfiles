@@ -337,7 +337,8 @@ A manifest's layer holds its templates and its dynamic declarations, both
 unevaluated. A scope is primed before its constructor returns it, so execution
 only reads settled values. Priming orders the declarations in force by what
 their text names: each winning template's `references()` give its
-dependencies, `vars.<name>` and `vars['<name>']` by the name, `env` and `facts`
+dependencies, and a dynamic declaration's are the union over its field
+templates, `vars.<name>` and `vars['<name>']` by the name, `env` and `facts`
 none, and any other root itself. Parsing refuses any other read of `vars`, so
 the list is complete. A loop-based depth-first search over the names in order,
 visiting dependencies in order, gives the evaluation order as its post-order,
@@ -346,9 +347,9 @@ loads the cache if a dynamic declaration wins, so a malformed cache fails the
 command before anything is captured, and evaluates each declaration in that
 order into the scope's memo. One that a higher layer overrides is never
 evaluated, so it never captures. Static values, evaluated inclusion overrides,
-inherited names, and dynamic declarations have no dependencies, so a derived
-scope's cycle lies among its remote's declarations alone, and the cache is
-loaded there only if one of those is dynamic.
+and inherited names have no dependencies, so a derived scope's cycle lies among
+its remote's declarations alone, and the cache is loaded there only if one of
+those is dynamic.
 
 Lookup only reads the memo: every name a value reads was evaluated before it,
 and after priming every declared name is in it. Nothing nests on the native
@@ -357,17 +358,25 @@ so the command runs on the platform's main thread. The memo sits in a
 `RefCell`, since the `vars` namespace closure owns an `Rc` of the scope; it is
 borrowed only between evaluations.
 
-One `DynamicVarResolver` per command owns the cache, and memoizes each
-declaration's result by its key, so a leaf declaration resolves once however
-many scopes read it. Scopes hold it by `Rc`, since the `vars` namespace closure
-must be `'static`: it owns its settings, including cloned `HostNamespaces` and
-`Reporter`, outside its one `RefCell` of mutable state. Neither the resolver's
-`RefCell` nor a scope's is held borrowed across a call that can read a
-variable; a capture runs with the resolver borrowed, since it reads none. A
-`github-url` evaluates against `env` and `facts` alone.
+A dynamic declaration resolves in the scope that primes it: each field template
+evaluates there, with the declaring layer's `env` access and its own
+`Bindings`, in field order, with no resolver borrow held. The first failure
+leaves the declaration with no value and no capture. Otherwise the resolved
+fields form its `Provenance`, and only then does the resolver run. One
+`DynamicVarResolver` per command owns the cache, and memoizes each result by
+key and then by `Provenance`, so equal resolutions in different scopes capture
+once. A cache entry records only the `Provenance` fingerprint, never the
+resolved fields. Scopes hold it by `Rc`, since layers are built before the scopes that
+prime them; it owns its settings, including a cloned `Reporter`, outside its one
+`RefCell` of mutable state. Neither the resolver's `RefCell` nor a scope's is
+held borrowed across a call that can read a variable; a capture runs with the
+resolver borrowed, since it reads none. The cache holds every entry in memory
+and drops all but the eight newest per key only as it is written.
 
 `Bindings` records each variable read through it, by bare name or through
-`vars`, as it is read. Each memo entry keeps its evaluation's record. `vars eval
+`vars`, as it is read. Each memo entry keeps its evaluation's record; a dynamic
+declaration's is the union of its fields' records, and each field's own record
+names what its failure reason lists. `vars eval
 --no-refresh` evaluates against its own `Bindings` and follows the memo's
 records from that one, visiting each name once, and warns for each uncaptured
 dynamic variable it reaches. A record is followed in the scope that made it, so

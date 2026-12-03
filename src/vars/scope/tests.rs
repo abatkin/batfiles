@@ -854,3 +854,35 @@ fn a_chain_of_values_with_none_shares_one_reason_and_writes_it_out_only_when_sho
     );
     assert_eq!(reason, first.clone().to_string());
 }
+
+#[test]
+fn a_failed_field_names_itself_and_chains_to_a_dependency_or_lists_what_it_read() {
+    let dependency = NoValue::reason("not cached".to_owned(), true);
+    let chained = NoValue::field(
+        "command",
+        &TemplateError::Evaluation {
+            position: None,
+            error: EvalError::NoValue {
+                name: "vault".to_owned(),
+                reason: dependency.clone(),
+            },
+        },
+        &BTreeSet::from(["vault".to_owned()]),
+    );
+    assert_eq!(chained.to_string(), "command reads `vault`: not cached");
+    assert!(Rc::ptr_eq(
+        chained.cause.next.as_ref().expect("chained"),
+        &dependency.cause
+    ));
+
+    let invalid = TemplateError::Invalid(crate::manifest::check::ValueError::MalformedUrl);
+    let reads = BTreeSet::from(["host".to_owned(), "base".to_owned()]);
+    assert_eq!(
+        NoValue::field("github-url", &invalid, &reads).to_string(),
+        "github-url resolves to a value that is not a valid URL (reads `base`, `host`)"
+    );
+    assert_eq!(
+        NoValue::field("github-url", &invalid, &BTreeSet::new()).to_string(),
+        "github-url resolves to a value that is not a valid URL"
+    );
+}

@@ -109,7 +109,14 @@ token   = no value (batfiles.toml, command exited with status 127)
 A declaration left with no value shows why its capture failed, such as
 `command exited with status 127` or `github-release failed: ...`. This is where
 to find it: batfiles prints no warning when a capture leaves
-[no value](../state.md#freshness-and-refresh-behavior).
+[no value](../state.md#freshness-and-refresh-behavior). A declaration whose
+[field](../repoformat.md#templated-fields) failed captures nothing, and shows
+the field and why, never the field's template or values:
+
+```text
+has_vault = no value (batfiles.toml, command reads `vault`: not cached)
+tool_tag  = no value (batfiles.toml, github-url resolves to a value that is not a valid URL (reads `host`))
+```
 
 A winning [template](../repoformat.md#variables) shows its value, then the
 template as written after its origin. A template that could not be evaluated
@@ -131,13 +138,13 @@ even when nothing reads them, and prints none of that scope's variables.
 `command` and `github-release` mean captured now; cache ages use the largest
 whole unit. Under `--no-refresh`, stale entries say `stale, cached 2d ago`,
 entries [`vars refresh`](#vars-refresh) marked say
-`marked stale, cached 2d ago` whatever their age, missing entries say `no value (batfiles.toml, not cached)`, and an entry
-another declaration captured says
+`marked stale, cached 2d ago` whatever their age, missing entries say `no value (batfiles.toml, not cached)`, and a key
+whose entries were all captured by other resolutions says
 `no value (batfiles.toml, cached for a different declaration)`; see
-[cache provenance](../state.md#freshness-and-refresh-behavior). A template
-reading such a variable has no value, and lists as `fzf_ver` does above. A
-`github-url` is still evaluated under `--no-refresh`, since the cache entry it matches
-depends on it. Overridden declarations have no separate capture state. Listings explicitly expose values; mutation reports name only
+[cache provenance](../state.md#freshness-and-refresh-behavior). A template or a
+declaration's field reading such a variable has no value, and lists as
+`fzf_ver` or `has_vault` does above. A declaration's fields are still evaluated
+under `--no-refresh`, since the cache entry it matches depends on them. Overridden declarations have no separate capture state. Listings explicitly expose values; mutation reports name only
 keys, and `vars get` supplies a bare persisted value for scripts.
 
 ## `vars eval`
@@ -185,7 +192,8 @@ template reads them. `--no-refresh` adds nothing to
 are not.
 
 Under `--no-refresh`, each dynamic variable the template reads, directly or
-through other variables, whose cache entry is stale, missing, or
+through other variables or a declaration's fields, whose cache entry is stale,
+missing, or
 [another declaration's](../state.md#freshness-and-refresh-behavior) warns, naming
 the variable and its cache state but not its value:
 
@@ -219,7 +227,8 @@ Mark entries of the [dynamic-variable cache](../state.md#dynamic-varstoml-dynami
 stale, so that the next command to evaluate their declarations
 [captures them again](../state.md#freshness-and-refresh-behavior), whatever
 their age. With no keys, mark every entry, including entries whose declarations
-have since been removed. With keys, mark only the entries they name.
+have since been removed. With keys, mark every entry under each key named: one
+for each [resolution](../state.md#dynamic-varstoml-dynamic-variable-cache) cached for it.
 
 A leaf key is its variable name; a remote key is `<remote-id>.<name>` using the
 leaf's `[remotes]` ID, not an inclusion ID. It selects the cache entry
@@ -243,7 +252,7 @@ is reported. Then, on standard error:
 | --- | --- |
 | A named key with an entry, marked now or already | ``marked `email` stale`` |
 | A named key with no entry | ``nothing cached for `email` `` |
-| No keys | ``marked 3 dynamic variables stale``, counting entries already marked |
+| No keys | ``marked 3 dynamic variables stale``, counting keys that hold entries, including keys whose entries were already marked |
 | No keys, empty or missing cache | `nothing to refresh` |
 
 Named keys report once each, in key order: leaf keys by name, then each

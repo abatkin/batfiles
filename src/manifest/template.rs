@@ -51,16 +51,6 @@ impl TemplateString {
         self.parsed.as_ref().ok().and_then(Template::as_literal)
     }
 
-    /// The root names the value's expressions read, such as `env` in `${env.HOME}`, sorted.
-    /// None if it does not parse.
-    pub fn roots(&self) -> BTreeSet<&str> {
-        self.parsed
-            .iter()
-            .flat_map(Template::references)
-            .map(|reference| reference.root())
-            .collect()
-    }
-
     /// The variables the value's expressions read by name, such as `profile` in `${profile}`
     /// and `x` in `${vars.x}`, sorted. `env` and `facts` are not variables. None if it does not
     /// parse.

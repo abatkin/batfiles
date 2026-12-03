@@ -9,14 +9,14 @@ use std::time::Duration;
 use jiff::Timestamp;
 
 use super::cache::{CachedVar, DynamicVarCache, Provenance};
-use super::command::{self, CaptureError, CaptureOutcome};
+use super::command::{self, CaptureError, CaptureOutcome, ResolvedCommand};
 use super::lookup::{self, LookupError};
 use crate::manifest::duration::FriendlyDuration;
 use crate::manifest::item::ItemId;
 use crate::manifest::remote::Tree;
-use crate::manifest::vars::{CommandSource, GithubReleaseSource};
 use crate::output::Reporter;
 use crate::vars::name::VarName;
+use crate::vars::scope::NoValue;
 
 /// `cache`'s default.
 const DEFAULT_CACHE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -27,8 +27,9 @@ const JUST_NOW: &str = "just now";
 /// Resolve one declaration, capturing its value as required by policy and updating `cache`
 /// with a successful capture.
 ///
-/// An entry recorded for a different declaration counts as absent, and one marked stale is
-/// stale at any age. Call `now` once to check cache freshness and again to timestamp a capture.
+/// The entry under the declaration's key whose `from` is this resolution's fingerprint is
+/// its entry; entries recorded for other resolutions count as absent. One marked stale is stale
+/// at any age. Call `now` once to check cache freshness and again to timestamp a capture.
 /// A capture that fails and falls back on a cached value, or on an assumed `false`, warns
 /// through `reporter`; one that leaves no value is silent, and its state carries the reason.
 /// Quiet mode also suppresses child stderr.
@@ -42,19 +43,20 @@ pub(crate) fn resolve(
     let identity = &declaration.identity;
     let kind = declaration.capture.kind();
     let key = identity.cache_key();
-    let cached = cache.entries.get(&key).cloned();
+    let from = declaration.capture.provenance().fingerprint();
+    let entries = cache
+        .entries
+        .get(&key)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let matching = entries.iter().find(|entry| entry.from == from);
     let resolution = |value, state| DynamicVarResolution {
         var: ResolvedDynamicVar { value, kind, state },
         changed: false,
     };
 
-    let provenance = match declaration.capture.provenance() {
-        Ok(provenance) => provenance,
-        // With no host to compare, no entry is this declaration's.
-        Err(error) => return resolution(None, failed(&error)),
-    };
-    let (entry, cached) = match cached {
-        Some(entry) if provenance.owns(entry.from.as_ref()) => {
+    let (entry, cached) = match matching {
+        Some(entry) => {
             let age = age_of(entry.captured_at, judged_at);
             let state = if entry.stale {
                 CacheEntryState::Stale { age, marked: true }
@@ -63,10 +65,10 @@ pub(crate) fn resolve(
             } else {
                 CacheEntryState::Stale { age, marked: false }
             };
-            (state, Some(entry.value))
+            (state, Some(entry.value.clone()))
         }
-        Some(_) => (CacheEntryState::OtherDeclaration, None),
-        None => (CacheEntryState::Absent, None),
+        None if entries.is_empty() => (CacheEntryState::Absent, None),
+        None => (CacheEntryState::OtherDeclaration, None),
     };
 
     if !runs(declaration.policy, entry) {
@@ -84,16 +86,18 @@ pub(crate) fn resolve(
     match declaration.capture.run(reporter.is_quiet()) {
         Outcome::Captured(value) => {
             // Timestamp the capture after it completes; a capture can outlast the cache
-            // duration. The new entry is unmarked.
-            cache.entries.insert(
-                key,
-                CachedVar {
-                    value: value.clone(),
-                    captured_at: now(),
-                    from: Some(provenance),
-                    stale: false,
-                },
-            );
+            // duration. The new entry is unmarked and replaces this resolution's.
+            let captured = CachedVar {
+                value: value.clone(),
+                captured_at: now(),
+                stale: false,
+                from,
+            };
+            let entries = cache.entries.entry(key).or_default();
+            match entries.iter_mut().find(|entry| entry.from == captured.from) {
+                Some(entry) => *entry = captured,
+                None => entries.push(captured),
+            }
             DynamicVarResolution {
                 changed: true,
                 ..resolution(Some(value), DynamicValueState::Refreshed)
@@ -118,18 +122,17 @@ pub(crate) fn resolve(
     }
 }
 
-/// The state of a declaration whose capture failed, or could not be made, with nothing usable
-/// cached.
+/// The state of a declaration whose capture failed with nothing usable cached.
 fn failed(error: &Failure) -> DynamicValueState {
     let reason = match error {
         // A command's failure reads as a clause following `command`.
         Failure::Command(error) => format!("command {error}"),
-        Failure::Lookup(_) | Failure::Host(_) => format!("github-release failed: {error}"),
+        Failure::Lookup(_) => format!("github-release failed: {error}"),
     };
     DynamicValueState::Missing(MissingValueReason::CaptureFailed(reason))
 }
 
-/// One declaration to resolve.
+/// One resolution of a declaration, its fields evaluated.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingDeclaration<'a> {
     pub identity: DynamicVarKey,
@@ -140,18 +143,20 @@ pub(crate) struct PendingDeclaration<'a> {
     pub policy: CachePolicy,
 }
 
-/// How one declaration captures its value.
+/// How one resolution of a declaration captures its value.
 #[derive(Debug, Clone)]
 pub(crate) enum Capture<'a> {
-    /// Run a command in `cwd`, the declaring repository's root.
+    /// Run a resolved command in `cwd`, the declaring repository's root.
     Command {
-        spec: &'a CommandSource,
+        spec: ResolvedCommand,
         cwd: &'a Path,
     },
-    /// Look up a release, asking `host`: the resolved `github-url`, or why it has none.
+    /// Look up `repository`'s latest release, asking `host`: the resolved `github-url` with no
+    /// trailing `/`.
     Lookup {
-        spec: &'a GithubReleaseSource,
-        host: Result<String, String>,
+        repository: String,
+        host: String,
+        timeout: Option<FriendlyDuration>,
     },
 }
 
@@ -164,17 +169,19 @@ impl Capture<'_> {
         }
     }
 
-    /// What an entry captured by this declaration records, or why there is nothing to record.
-    fn provenance(&self) -> Result<Provenance, Failure> {
+    /// What an entry captured by this resolution records.
+    pub fn provenance(&self) -> Provenance {
         match self {
-            Self::Command { spec, .. } => Ok(Provenance::command(spec)),
+            Self::Command { spec, .. } => Provenance::Command {
+                command: spec.command.clone(),
+                capture: spec.capture,
+            },
             Self::Lookup {
-                spec,
-                host: Ok(host),
-            } => Ok(Provenance::release(&spec.repository, host)),
-            Self::Lookup {
-                host: Err(error), ..
-            } => Err(Failure::Host(error.clone())),
+                repository, host, ..
+            } => Provenance::Release {
+                repository: repository.clone(),
+                host: host.clone(),
+            },
         }
     }
 
@@ -187,16 +194,12 @@ impl Capture<'_> {
                 CaptureOutcome::Failed(error) => Outcome::Failed(Failure::Command(error)),
             },
             Self::Lookup {
-                host: Err(error), ..
-            } => Outcome::Failed(Failure::Host(error.clone())),
-            Self::Lookup {
-                spec,
-                host: Ok(host),
+                repository,
+                host,
+                timeout,
             } => {
-                let timeout = spec
-                    .timeout
-                    .map_or(lookup::DEFAULT_TIMEOUT, FriendlyDuration::get);
-                match lookup::lookup(&spec.repository, host, timeout) {
+                let timeout = timeout.map_or(lookup::DEFAULT_TIMEOUT, FriendlyDuration::get);
+                match lookup::lookup(repository, host, timeout) {
                     Ok(tag) => Outcome::Captured(tag),
                     Err(error) => Outcome::Failed(Failure::Lookup(error)),
                 }
@@ -221,8 +224,6 @@ enum Outcome {
 enum Failure {
     Command(CaptureError),
     Lookup(LookupError),
-    /// `github-url` failed to evaluate or resolved to an invalid URL.
-    Host(String),
 }
 
 impl fmt::Display for Failure {
@@ -230,7 +231,6 @@ impl fmt::Display for Failure {
         match self {
             Self::Command(error) => error.fmt(f),
             Self::Lookup(error) => error.fmt(f),
-            Self::Host(error) => f.write_str(error),
         }
     }
 }
@@ -363,6 +363,7 @@ impl DynamicValueState {
             Self::Retained { age } => format!("{kind} failed, {}", ago(*age)),
             Self::Assumed => format!("{kind} could not start"),
             Self::Missing(MissingValueReason::CaptureFailed(reason)) => reason.clone(),
+            Self::Missing(MissingValueReason::FieldFailed(reason)) => reason.to_string(),
             Self::Missing(MissingValueReason::NoCacheEntry) => "not cached".to_owned(),
             Self::Missing(MissingValueReason::OtherDeclaration) => {
                 "cached for a different declaration".to_owned()
@@ -381,9 +382,13 @@ pub(crate) enum MissingValueReason {
     /// A capture failed, or could not be made, and nothing usable was cached: why, naming the
     /// source, such as `command exited with status 3`.
     CaptureFailed(String),
+    /// A field failed to evaluate, or resolved to a value its rule refuses, so there was no
+    /// resolution to capture or to look up: why, naming the field, such as `` command reads
+    /// `vault`: not cached ``.
+    FieldFailed(NoValue),
     /// The never policy found no entry.
     NoCacheEntry,
-    /// The never policy found only an entry another declaration captured.
+    /// The never policy found entries under the key, but none this resolution captured.
     OtherDeclaration,
 }
 
@@ -397,7 +402,7 @@ enum CacheEntryState {
         marked: bool,
     },
     Absent,
-    /// An entry recorded for a different declaration, which counts as absent.
+    /// Only entries recorded for other resolutions, which count as absent.
     OtherDeclaration,
 }
 

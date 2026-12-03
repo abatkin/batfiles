@@ -294,7 +294,10 @@ other = { command = "printf other" }
         let captured = Timestamp::now() - SignedDuration::from_hours(48);
         fs::write(
             cache(tree),
-            format!("[tag]\nvalue = \"{value}\"\ncaptured-at = \"{captured}\"\n"),
+            format!(
+                "[[tag]]\nvalue = \"{value}\"\ncaptured-at = \"{captured}\"\nfrom = {}\n",
+                fingerprint(r#"{ command = "echo ran >> runs; printf v1.2", capture = "stdout" }"#)
+            ),
         )
         .expect("a cache document");
     }

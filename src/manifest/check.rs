@@ -284,16 +284,6 @@ pub(crate) enum ManifestError {
         remote: ItemId,
     },
 
-    /// A `github-url` reading something other than the host namespaces.
-    #[error(
-        "{record}: `github-url` reads `{root}`; `github-url` may read `env` and `facts`, not \
-         variables"
-    )]
-    GithubUrlReadsVariable {
-        record: DeclarationName,
-        root: String,
-    },
-
     /// An `include-remote` `vars` value that does not parse as a template.
     #[error("{record}: `vars` value for `{name}` {source}")]
     OverrideSyntax {
@@ -331,6 +321,8 @@ pub(crate) enum ValueRule {
     /// The `http://` or `https://` base a release path is appended to: it names a host, and
     /// has no credentials, query, or fragment.
     ReleaseHost,
+    /// A GitHub repository as `OWNER/REPO`, spelled as GitHub names them.
+    GithubRepository,
     /// Any text, such as part of a command.
     Text,
 }
@@ -348,6 +340,9 @@ impl ValueRule {
             Self::Destination => check_dest(value),
             Self::Url => check_url(value),
             Self::ReleaseHost => check_release_host(value),
+            Self::GithubRepository if !is_github_repository(value) => {
+                Err(ValueError::NotARepository)
+            }
             Self::GitSource if value.trim().is_empty() => Err(ValueError::GitSourceEmpty),
             Self::GitRef if value.trim().is_empty() => Err(ValueError::GitRefEmpty),
             Self::Digest
@@ -355,7 +350,9 @@ impl ValueRule {
             {
                 Err(ValueError::DigestNotSha256)
             }
-            Self::GitSource | Self::GitRef | Self::Digest | Self::Text => Ok(()),
+            Self::GitSource | Self::GitRef | Self::Digest | Self::GithubRepository | Self::Text => {
+                Ok(())
+            }
         }
     }
 }
@@ -399,6 +396,28 @@ pub(crate) enum ValueError {
 
     #[error("is empty; a ref names a branch, tag, or commit to follow")]
     GitRefEmpty,
+
+    #[error(
+        "is not a repository as `OWNER/REPO`, such as `junegunn/fzf`: an owner of ASCII \
+         letters, digits, and `-`, and a repository of those, `_`, and `.`, with no scheme, \
+         host, or `.git` suffix"
+    )]
+    NotARepository,
+}
+
+/// Whether `value` names a GitHub repository as `OWNER/REPO`.
+fn is_github_repository(value: &str) -> bool {
+    let owner_char = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let repo_char = |c: char| owner_char(c) || c == '_' || c == '.';
+    value.split_once('/').is_some_and(|(owner, repo)| {
+        !owner.is_empty()
+            && owner.chars().all(owner_char)
+            && !repo.is_empty()
+            && repo.chars().all(repo_char)
+            && repo != "."
+            && repo != ".."
+            && !repo.ends_with(".git")
+    })
 }
 
 /// A literal value as a diagnostic shows it after its field name: nothing if it is blank.
@@ -834,36 +853,35 @@ fn is_host(host: &str) -> bool {
     }
 }
 
-/// Check a `[vars]` entry: a static value parses as a template; a `github-url` parses, reads
-/// only `env` and `facts`, and, if it is literal, is an http(s) URL.
+/// Check a `[vars]` entry: every template in it parses, and each literal one satisfies its
+/// field's rule. A templated field is checked when it is evaluated.
 pub(super) fn check_var(spec: &VarSpec, record: &DeclarationName) -> Result<(), ManifestError> {
-    let release = match spec {
+    let source = match spec {
         VarSpec::Static(value) => return check_template(value, "value", ValueRule::Text, record),
-        VarSpec::Dynamic(DynamicVarSpec {
-            source: DynamicSource::GithubRelease(release),
-            ..
-        }) => release,
-        VarSpec::Dynamic(_) => return Ok(()),
+        VarSpec::Dynamic(DynamicVarSpec { source, .. }) => source,
     };
-    let Some(url) = &release.github_url else {
-        return Ok(());
-    };
-    check_template(url, "github-url", ValueRule::ReleaseHost, record)?;
-    match url
-        .roots()
-        .into_iter()
-        .find(|root| !HOST_NAMESPACES.contains(root))
-    {
-        Some(root) => Err(ManifestError::GithubUrlReadsVariable {
-            record: record.clone(),
-            root: root.to_owned(),
-        }),
-        None => Ok(()),
+    match source {
+        DynamicSource::Command(command) => command
+            .command
+            .parts()
+            .iter()
+            .try_for_each(|part| check_template(part, "command", ValueRule::Text, record)),
+        DynamicSource::GithubRelease(release) => {
+            check_template(
+                &release.repository,
+                "github-release",
+                ValueRule::GithubRepository,
+                record,
+            )?;
+            check_optional_template(
+                release.github_url.as_ref(),
+                "github-url",
+                ValueRule::ReleaseHost,
+                record,
+            )
+        }
     }
 }
-
-/// The namespaces that exist before any variable resolves.
-const HOST_NAMESPACES: [&str; 2] = ["env", "facts"];
 
 /// Validate an optional archive-root path or the `*` automatic-root selector.
 pub(super) fn check_archive_root(

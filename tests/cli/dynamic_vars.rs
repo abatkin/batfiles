@@ -27,6 +27,9 @@ when = "profile == 'work'"
 /// A declaration that records its run and prints `work`.
 const COUNTED: &str = r#"{ command = "echo ran >> runs; printf work" }"#;
 
+/// The resolution of [`COUNTED`], whose fingerprint its entry records.
+const COUNTED_FROM: &str = r#"{ command = "echo ran >> runs; printf work", capture = "stdout" }"#;
+
 /// How many times the leaf's commands ran.
 fn runs(tree: &Tree) -> usize {
     fs::read_to_string(tree.path("repo/runs"))
@@ -42,12 +45,16 @@ fn cache_document(tree: &Tree) -> String {
     fs::read_to_string(cache(tree)).expect("dynamic-vars.toml should exist")
 }
 
-/// Put one leaf entry in the cache, captured `ago` before now.
-fn seed(tree: &Tree, name: &str, value: &str, ago: SignedDuration) {
+/// Put one entry for `profile` in the cache, captured `ago` before now by the resolved
+/// declaration `from`.
+fn seed(tree: &Tree, from: &str, value: &str, ago: SignedDuration) {
     let captured = Timestamp::now() - ago;
     fs::write(
         cache(tree),
-        format!("[{name}]\nvalue = \"{value}\"\ncaptured-at = \"{captured}\"\n"),
+        format!(
+            "[[profile]]\nvalue = \"{value}\"\ncaptured-at = \"{captured}\"\nfrom = {}\n",
+            fingerprint(from)
+        ),
     )
     .expect("a cache document");
 }
@@ -84,7 +91,7 @@ fn a_fresh_value_is_reused_and_a_stale_one_is_captured_again() {
     assert_eq!(runs(&tree), 1, "a fresh value ran again");
     assert!(stderr.contains("(batfiles.toml, cached"), "{stderr}");
 
-    seed(&tree, "profile", "old", two_days());
+    seed(&tree, COUNTED_FROM, "old", two_days());
     sync(&tree, &[]);
     assert_eq!(runs(&tree), 2, "a stale value was not captured again");
     assert!(cache_document(&tree).contains("value = \"work\""));
@@ -117,7 +124,12 @@ fn refresh_vars_runs_a_command_whose_value_is_fresh() {
 #[test]
 fn a_failed_refresh_keeps_the_cached_value_and_says_so() {
     let tree = declaring(r#"{ command = "exit 3" }"#);
-    seed(&tree, "profile", "work", two_days());
+    seed(
+        &tree,
+        r#"{ command = "exit 3", capture = "stdout" }"#,
+        "work",
+        two_days(),
+    );
     let stderr = sync(&tree, &["-vv"]);
     assert!(tree.home("work").is_dir(), "{stderr}");
     assert!(
@@ -280,6 +292,57 @@ fn a_malformed_cache_fails_the_run_and_is_left_alone() {
 }
 
 #[test]
+fn the_cache_is_readable_only_by_its_owner_even_replacing_a_readable_one() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tree =
+        declaring(r#"{ command = ["printf", "%s", "${env.BATFILES_TEST_TOKEN}"], cache = "0s" }"#);
+    let mode = || {
+        fs::metadata(cache(&tree))
+            .expect("the cache")
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    let sync_with_token = || {
+        tree.batfiles()
+            .arg("sync")
+            .env("BATFILES_TEST_TOKEN", "sekrit")
+            .assert()
+            .success();
+    };
+    sync_with_token();
+    assert!(cache_document(&tree).contains("sekrit"));
+    assert_eq!(mode(), 0o600);
+
+    fs::set_permissions(cache(&tree), fs::Permissions::from_mode(0o644)).expect("made readable");
+    sync_with_token();
+    assert_eq!(mode(), 0o600);
+}
+
+#[test]
+fn two_entries_for_one_resolution_are_a_malformed_cache() {
+    let tree = declaring(COUNTED);
+    let captured = Timestamp::now() - SignedDuration::from_hours(1);
+    let entry = |value: &str| {
+        format!(
+            "[[profile]]\nvalue = \"{value}\"\ncaptured-at = \"{captured}\"\nfrom = {}\n",
+            fingerprint(COUNTED_FROM)
+        )
+    };
+    let document = format!("{}\n{}", entry("old"), entry("work"));
+    fs::write(cache(&tree), &document).expect("a cache document");
+    let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+    let stderr = stderr_of(&assertion);
+    assert!(
+        stderr.contains("`profile` holds two entries with the same `from`"),
+        "{stderr}"
+    );
+    assert_eq!(runs(&tree), 0);
+    assert_eq!(cache_document(&tree), document);
+}
+
+#[test]
 fn the_cache_follows_the_selected_cache_root() {
     let tree = declaring(COUNTED);
     let elsewhere = tree.path("elsewhere");
@@ -297,25 +360,19 @@ fn the_cache_follows_the_selected_cache_root() {
 
 /// Put `profile`'s entry in the cache, captured an hour ago by the command declaration `from`.
 fn seed_from(tree: &Tree, value: &str, from: &str) {
-    let captured = Timestamp::now() - SignedDuration::from_hours(1);
-    fs::write(
-        cache(tree),
-        format!("[profile]\nvalue = \"{value}\"\ncaptured-at = \"{captured}\"\nfrom = {from}\n"),
-    )
-    .expect("a cache document");
+    seed(tree, from, value, SignedDuration::from_hours(1));
 }
 
 #[test]
-fn a_capture_records_the_declaration_that_made_it() {
+fn a_capture_records_a_fingerprint_of_the_declaration_that_made_it() {
     let tree = declaring(COUNTED);
     sync(&tree, &[]);
     let document = cache_document(&tree);
     assert!(
-        document.contains(
-            r#"from = { command = "echo ran >> runs; printf work", capture = "stdout" }"#
-        ),
+        document.contains(&format!("from = {}", fingerprint(COUNTED_FROM))),
         "{document}"
     );
+    assert!(!document.contains("echo ran"), "{document}");
 }
 
 #[test]
@@ -350,33 +407,40 @@ fn a_failed_capture_never_falls_back_on_another_commands_value() {
 }
 
 #[test]
-fn an_incomplete_or_mixed_record_is_a_malformed_cache_and_is_left_alone() {
-    for from in [
-        "{}",
-        r#"{ command = "echo ran >> runs; printf work" }"#,
-        r#"{ command = "echo ran >> runs; printf work", capture = "stdout", github-release = "o/r" }"#,
-    ] {
+fn a_from_that_is_not_a_fingerprint_is_a_malformed_cache_and_is_left_alone() {
+    let captured = Timestamp::now() - SignedDuration::from_hours(1);
+    let digest = fingerprint(COUNTED_FROM).to_uppercase();
+    for from in [COUNTED_FROM, "\"0123abcd\"", digest.as_str()] {
         let tree = declaring(COUNTED);
-        seed_from(&tree, "lab", from);
-        let before = cache_document(&tree);
+        let document =
+            format!("[[profile]]\nvalue = \"lab\"\ncaptured-at = \"{captured}\"\nfrom = {from}\n");
+        fs::write(cache(&tree), &document).expect("a cache document");
         let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
         let stderr = stderr_of(&assertion);
-        assert!(
-            stderr.contains("`from` must hold `command` and `capture`, or `github-release` and"),
-            "{from}: {stderr}"
-        );
+        assert!(stderr.contains("dynamic-vars.toml"), "{from}: {stderr}");
         assert_eq!(runs(&tree), 0, "{from}");
-        assert_eq!(cache_document(&tree), before, "{from}");
+        assert_eq!(cache_document(&tree), document, "{from}");
     }
 }
 
 #[test]
-fn an_entry_recording_no_declaration_serves_a_command() {
-    let tree = declaring(COUNTED);
-    seed(&tree, "profile", "work", SignedDuration::from_hours(1));
-    sync(&tree, &[]);
-    assert_eq!(runs(&tree), 0);
-    assert!(tree.home("work").is_dir());
+fn an_entry_recording_no_declaration_or_in_the_old_format_is_a_malformed_cache() {
+    let captured = Timestamp::now() - SignedDuration::from_hours(1);
+    for document in [
+        format!("[[profile]]\nvalue = \"work\"\ncaptured-at = \"{captured}\"\n"),
+        format!(
+            "[profile]\nvalue = \"work\"\ncaptured-at = \"{captured}\"\nfrom = {}\n",
+            fingerprint(COUNTED_FROM)
+        ),
+    ] {
+        let tree = declaring(COUNTED);
+        fs::write(cache(&tree), &document).expect("a cache document");
+        let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+        let stderr = stderr_of(&assertion);
+        assert!(stderr.contains("dynamic-vars.toml"), "{document}: {stderr}");
+        assert_eq!(runs(&tree), 0, "{document}");
+        assert_eq!(cache_document(&tree), document);
+    }
 }
 
 #[test]
@@ -573,7 +637,7 @@ fn no_refresh_runs_nothing_and_reports_what_the_cache_holds() {
     );
     assert!(!cache(&tree).exists());
 
-    seed(&tree, "profile", "old", two_days());
+    seed(&tree, COUNTED_FROM, "old", two_days());
     let before = cache_document(&tree);
     assert_eq!(
         list(&tree, &["--no-refresh"]),
@@ -766,23 +830,45 @@ fn a_remote_declaration_reading_a_leaf_value_that_reads_it_has_the_leafs_failure
 }
 
 #[test]
-fn a_cycle_in_an_inclusion_fails_before_its_commands_run_and_keeps_the_leaf_capture() {
-    let (_origin, tree) = including_with("", "a = \"${b}\"\nb = \"${a}\"");
-    let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
-    let stderr = stderr_of(&assertion);
+fn a_remote_declaration_whose_field_reads_a_leaf_value_that_reads_it_has_no_value() {
+    let (_origin, tree) = including_with(
+        "b = \"${a}\"",
+        "a = { command = [\"printf\", \"%s\", \"${b}\"] }",
+    );
+    let stderr = sync(&tree, &["-vv"]);
+    assert!(tree.home("team").is_dir(), "{stderr}");
     assert!(
         stderr.contains(
-            "include-remote action 2 of remote `corporate`: variables refer to each other in a \
-             cycle: a -> b -> a;"
+            "a    = no value (batfiles.toml of include-remote action 2 of remote \
+             `corporate`, command reads `b`: `a` is not declared)"
         ),
         "{stderr}"
     );
-    assert!(!tree.home("first").exists(), "{stderr}");
-    let runs = fs::read_to_string(tree.path("repo/runs")).unwrap_or_default();
-    assert_eq!(runs, "ran\n", "{stderr}");
-    let document = cache_document(&tree);
-    assert!(document.contains("[profile]"), "{document}");
-    assert!(!document.contains("remote:corporate.team"), "{document}");
+}
+
+#[test]
+fn a_cycle_in_an_inclusion_fails_before_its_commands_run_and_keeps_the_leaf_capture() {
+    for remote_vars in [
+        "a = \"${b}\"\nb = \"${a}\"",
+        "a = { command = [\"printf\", \"%s\", \"${b}\"] }\nb = \"${a}\"",
+    ] {
+        let (_origin, tree) = including_with("", remote_vars);
+        let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+        let stderr = stderr_of(&assertion);
+        assert!(
+            stderr.contains(
+                "include-remote action 2 of remote `corporate`: variables refer to each other \
+                 in a cycle: a -> b -> a;"
+            ),
+            "{remote_vars}: {stderr}"
+        );
+        assert!(!tree.home("first").exists(), "{stderr}");
+        let runs = fs::read_to_string(tree.path("repo/runs")).unwrap_or_default();
+        assert_eq!(runs, "ran\n", "{remote_vars}: {stderr}");
+        let document = cache_document(&tree);
+        assert!(document.contains("[[profile]]"), "{document}");
+        assert!(!document.contains("remote:corporate.team"), "{document}");
+    }
 }
 
 #[test]

@@ -149,7 +149,16 @@ inclusion opens, and the result is bound in the inclusion. So
 [variables for one inclusion](actions/include-remote.md#variables-for-one-inclusion).
 
 A dynamic declaration, a command or a `github-release` lookup, belongs to its
-declaring manifest's layer. A remote command that is not
+declaring manifest's layer, and its [fields](repoformat.md#templated-fields)
+follow the same scope rule as a template. A leaf declaration resolves once, in
+the leaf scope, and every inclusion keeps its result, even one that overrides a
+variable a field reads: a leaf `repo_mail` reading `${dotdir}` runs once, with
+the leaf's `dotdir`. A remote's declaration resolves in each inclusion's scope,
+reading that inclusion's overrides, and runs in the remote's materialization.
+A leaf field reading a name only the remote declares sees it as undeclared, as
+a leaf template does: a bare `${dotdir}` leaves the declaration with no value,
+and it never runs, while `${vars.dotdir}` reads as empty and the command runs
+with an empty argument. A remote command that is not
 [allowed](repoformat.md#git) declares nothing; a remote's lookups need no
 permission. A declaration producing no value still overrides lower layers and
 has [no value](repoformat.md#variables-with-no-value). A higher layer is how one
@@ -166,14 +175,18 @@ These rules also govern a [`run` action's](actions/run.md#how-the-command-runs)
 command, except where its page says otherwise.
 
 Dynamic commands run as the invoking user without a sandbox, in real and dry
-runs. They inherit batfiles' environment; resolved variables are not exported.
-Their working directory is the declaring repository's root: the leaf or remote
-materialization.
+runs. They inherit batfiles' environment; resolved variables are not exported,
+though a field can write one into the command. Their working directory is the
+declaring repository's root: the leaf or remote materialization.
+
+The command and each list element are
+[templates](repoformat.md#templated-fields), resolved before it runs; the
+resolved text is what launches.
 
 | Declaration | Launch |
 | --- | --- |
 | String | `sh -c` on Unix; on Windows, `cmd /S /C` with the string quoted, so `cmd` reads it as written |
-| List of strings | Direct program and arguments, without a shell |
+| List of strings | Direct program and arguments, without a shell; each resolved element is one argument |
 
 A relative program with a directory part, such as `./bin/setup`, is found from
 the working directory. A bare name, such as `git`, is looked up on `PATH` as
@@ -217,7 +230,7 @@ GET <github-url>/OWNER/REPO/releases/latest
 
 `<github-url>` is the declaration's resolved
 [`github-url`](repoformat.md#the-github-url-field), `https://github.com` by
-default. The request follows the shared
+default, and `OWNER/REPO` its resolved `github-release`. The request follows the shared
 [transfer's](repoformat.md#the-transfer-both-fetching-actions-share) proxy and
 TLS trust rules, and sends no credentials, so it sees only public repositories;
 a `github-url` holding any is refused rather than sent. It runs no code, and
@@ -242,9 +255,11 @@ the `Location` is not checked against the host or repository asked.
 | An empty tag, or one that is not UTF-8 | The tag is unusable |
 
 A renamed repository's redirect is not followed: the manifest should name its
-current home. A `github-url` that fails to evaluate or resolves to an invalid
-URL also fails the lookup. Reasons are ASCII, and quote server-supplied text
-only when it is printable ASCII. [Cache rules](state.md#freshness-and-refresh-behavior)
+current home. A field that fails to evaluate or resolves to an invalid value
+makes no lookup at all, and the variable has
+[no value](repoformat.md#templated-fields). Reasons are ASCII. They may quote
+the resolved repository and the transport's error, which can hold the URL
+asked, and quote server-supplied text only when it is printable ASCII. [Cache rules](state.md#freshness-and-refresh-behavior)
 define what a failed lookup falls back on.
 
 `timeout`, ten seconds by default, bounds the whole lookup rather than each
@@ -278,10 +293,9 @@ separately. A qualified Windows name is tracked in
 ## Host environment
 
 `env` exposes the captured process environment as read-only strings, separate
-from user variables, to [conditions](repoformat.md#conditions),
-[templates](repoformat.md#templates), and a `github-release` declaration's
-[`github-url`](repoformat.md#the-github-url-field) (in an included manifest,
-only with
+from user variables, to [conditions](repoformat.md#conditions) and
+[templates](repoformat.md#templates), including a dynamic declaration's
+[fields](repoformat.md#templated-fields) (in an included manifest, only with
 [permission](actions/include-remote.md#templates-and-the-host-environment)).
 An unset key is the empty string. Use member syntax for
 identifier-compatible names or index syntax with any expression that evaluates

@@ -43,6 +43,8 @@ mod conflicts;
 #[cfg(unix)]
 mod dry_run;
 #[cfg(unix)]
+mod dynamic_templates;
+#[cfg(unix)]
 mod dynamic_vars;
 #[cfg(unix)]
 mod file_and_archive_remotes;

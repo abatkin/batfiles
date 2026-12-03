@@ -191,8 +191,7 @@ fn leaf_scope(
     reporter: &Reporter,
 ) -> Result<Rc<VarScope>, Error> {
     let manifest = Manifest::load(&roots.manifest_path())?;
-    let dynamic =
-        DynamicVarResolver::new(&roots.machine, policy, &manifest.remotes, host, reporter);
+    let dynamic = DynamicVarResolver::new(&roots.machine, policy, &manifest.remotes, reporter);
     let leaf = dynamic.layer(&manifest.vars, Tree::Leaf, roots.batfiles_repo.clone());
     let scope = VarScope::resolve(leaf, &roots.machine, env, cli, host, reporter)?;
     dynamic.save();

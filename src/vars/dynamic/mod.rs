@@ -7,6 +7,7 @@ mod command;
 mod lookup;
 mod resolve;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -15,11 +16,13 @@ use std::rc::Rc;
 
 use jiff::Timestamp;
 
+use self::cache::Provenance;
 pub(crate) use self::cache::{CachedVar, DynamicVarCache};
+use self::command::ResolvedCommand;
 pub(crate) use self::resolve::{
-    CachePolicy, DynamicValueState, DynamicVarKey, ResolvedDynamicVar, age,
+    CachePolicy, DynamicValueState, DynamicVarKey, MissingValueReason, ResolvedDynamicVar, age,
 };
-use self::resolve::{Capture, MissingValueReason, PendingDeclaration, resolve};
+use self::resolve::{Capture, PendingDeclaration, resolve};
 use crate::error::Error;
 use crate::location::MachineRoots;
 use crate::manifest::check::ValueRule;
@@ -27,18 +30,20 @@ use crate::manifest::condition::{Bindings, HostNamespaces};
 use crate::manifest::item::ItemId;
 use crate::manifest::remote::Remote;
 use crate::manifest::remote::Tree;
-use crate::manifest::template::EnvAccess;
-use crate::manifest::vars::{DynamicSource, DynamicVarSpec, GithubReleaseSource, VarSpec};
-use crate::output::{Reporter, quoted_value};
+use crate::manifest::template::{EnvAccess, TemplateString};
+use crate::manifest::trigger::RunCommand;
+use crate::manifest::vars::{CommandSpec, DynamicSource, DynamicVarSpec, VarSpec};
+use crate::output::Reporter;
 use crate::vars::name::VarName;
-use crate::vars::scope::{VarScope, VarValue};
+use crate::vars::scope::{NoValue, VarScope, VarValue};
 
 /// `github-url`'s default.
 const DEFAULT_GITHUB_URL: &str = "https://github.com";
 
-/// Resolve each dynamic declaration at most once per command, sharing remote results across
-/// inclusions. Scopes share one resolver by handle and resolve a declaration when they look it
-/// up. Load the cache once and save only captured values.
+/// Resolve each resolution of a dynamic declaration at most once per command, sharing it across
+/// inclusions whose fields resolve alike. Scopes share one resolver by handle; each evaluates
+/// its own declarations' fields and hands the resolver the result. Load the cache once and save
+/// only captured values.
 ///
 /// No borrow of the mutable state is held across a read of a variable.
 pub(crate) struct DynamicVarResolver {
@@ -52,10 +57,6 @@ struct Settings {
     policy: CachePolicy,
     /// The remotes whose command declarations may run.
     allowed: BTreeSet<ItemId>,
-    /// The remotes whose `github-url` templates may read `env`.
-    env_templates: BTreeSet<ItemId>,
-    /// The `env` and `facts` a `github-url` reads.
-    host: HostNamespaces,
     reporter: Reporter,
 }
 
@@ -63,7 +64,8 @@ struct Settings {
 #[derive(Default)]
 struct State {
     cache: Option<DynamicVarCache>,
-    resolved: BTreeMap<DynamicVarKey, ResolvedDynamicVar>,
+    /// Each declaration's resolutions so far, by what their fields resolved to.
+    resolved: BTreeMap<DynamicVarKey, Vec<(Provenance, ResolvedDynamicVar)>>,
     /// Whether anything was captured since the last save.
     changed: bool,
     /// Remotes already reported as not allowed to run their commands.
@@ -89,10 +91,106 @@ pub(crate) struct DynamicDeclaration {
 }
 
 impl DynamicDeclaration {
-    /// What the declaration resolves to: captured once per command, then served from the
-    /// resolver's memo.
-    pub fn resolve(&self) -> ResolvedDynamicVar {
-        self.resolver.resolve(self)
+    /// What the declaration resolves to in `scope`, its declaring scope, with the variables its
+    /// fields read directly. Each field is evaluated there against `host`, reading `env` as
+    /// `env` permits, in order: `command` or each of its elements, or `github-release` then
+    /// `github-url`. The first that fails leaves the declaration with no value and no capture.
+    /// Otherwise the resolution is captured once per command, then served from the resolver's
+    /// memo.
+    ///
+    /// Every variable a field reads must already be evaluated in `scope`.
+    pub fn resolve(
+        &self,
+        scope: &Rc<VarScope>,
+        host: &HostNamespaces,
+        env: EnvAccess<'_>,
+    ) -> (ResolvedDynamicVar, BTreeSet<String>) {
+        let mut fields = Fields {
+            scope,
+            host,
+            env,
+            reads: BTreeSet::new(),
+        };
+        let resolved = match self.capture(&mut fields) {
+            Ok(capture) => self.resolver.resolve(self, capture),
+            Err(reason) => ResolvedDynamicVar {
+                value: None,
+                kind: self.kind(),
+                state: DynamicValueState::Missing(MissingValueReason::FieldFailed(reason)),
+            },
+        };
+        (resolved, fields.reads)
+    }
+
+    /// The variables the declaration's fields read by name.
+    pub fn variables(&self) -> BTreeSet<&str> {
+        self.templates()
+            .iter()
+            .flat_map(|template| template.variables())
+            .collect()
+    }
+
+    /// Every template field, in evaluation order.
+    fn templates(&self) -> Vec<&TemplateString> {
+        match &self.spec.source {
+            DynamicSource::Command(command) => command.command.parts().iter().collect(),
+            DynamicSource::GithubRelease(release) => std::iter::once(&release.repository)
+                .chain(&release.github_url)
+                .collect(),
+        }
+    }
+
+    /// The field naming the declaration's source: `command` or `github-release`.
+    fn kind(&self) -> &'static str {
+        match &self.spec.source {
+            DynamicSource::Command(_) => "command",
+            DynamicSource::GithubRelease(_) => "github-release",
+        }
+    }
+
+    /// The capture the declaration's fields resolve to through `fields`, or why the first that
+    /// fails has no value.
+    fn capture(&self, fields: &mut Fields<'_, '_>) -> Result<Capture<'_>, NoValue> {
+        Ok(match &self.spec.source {
+            DynamicSource::Command(source) => {
+                let mut part = |template: &TemplateString| {
+                    fields.evaluate("command", template, ValueRule::Text)
+                };
+                let command = match &source.command {
+                    RunCommand::Shell(line) => CommandSpec::Shell(part(line)?),
+                    RunCommand::Args(args) => {
+                        CommandSpec::Args(args.iter().map(part).collect::<Result<_, _>>()?)
+                    }
+                };
+                Capture::Command {
+                    spec: ResolvedCommand {
+                        command,
+                        capture: source.capture,
+                        command_timeout: source.command_timeout,
+                    },
+                    cwd: &self.source.root,
+                }
+            }
+            DynamicSource::GithubRelease(release) => {
+                let repository = fields.evaluate(
+                    "github-release",
+                    &release.repository,
+                    ValueRule::GithubRepository,
+                )?;
+                let host = match &release.github_url {
+                    Some(url) => {
+                        let url = fields.evaluate("github-url", url, ValueRule::ReleaseHost)?;
+                        url.strip_suffix('/').unwrap_or(&url).to_owned()
+                    }
+                    None => DEFAULT_GITHUB_URL.to_owned(),
+                };
+                Capture::Lookup {
+                    repository,
+                    host,
+                    timeout: release.timeout,
+                }
+            }
+        })
     }
 
     /// Read the cache, once per command, so that a malformed one fails before anything is
@@ -118,6 +216,34 @@ impl fmt::Debug for DynamicDeclaration {
     }
 }
 
+/// What a declaration's fields are evaluated against, and every variable they read so far.
+struct Fields<'a, 'b> {
+    scope: &'a Rc<VarScope>,
+    host: &'a HostNamespaces,
+    env: EnvAccess<'b>,
+    reads: BTreeSet<String>,
+}
+
+impl Fields<'_, '_> {
+    /// `template`, written in `field`, evaluated and checked against `rule`, or the reason the
+    /// declaration has no value, naming `field` and the variables it read directly.
+    fn evaluate(
+        &mut self,
+        field: &'static str,
+        template: &TemplateString,
+        rule: ValueRule,
+    ) -> Result<String, NoValue> {
+        let bindings = Bindings::new(self.scope, self.host);
+        let value = template.evaluate(rule, &bindings, self.env);
+        let reads = bindings.reads();
+        let value = value
+            .map(Cow::into_owned)
+            .map_err(|error| NoValue::field(field, &error, &reads));
+        self.reads.extend(reads);
+        value
+    }
+}
+
 /// Declarations are equal when they are the same manifest's same declaration.
 impl PartialEq for DynamicDeclaration {
     fn eq(&self, other: &Self) -> bool {
@@ -129,29 +255,22 @@ impl Eq for DynamicDeclaration {}
 
 impl DynamicVarResolver {
     /// Create a resolver that treats cache entries by `policy`. The leaf's `remotes` decide which
-    /// remotes may run dynamic commands and which may read `env` in a `github-url`; `host` holds
-    /// what a `github-url` reads.
+    /// remotes may run dynamic commands.
     pub fn new(
         state: &MachineRoots,
         policy: CachePolicy,
         remotes: &BTreeMap<ItemId, Remote>,
-        host: &HostNamespaces,
         reporter: &Reporter,
     ) -> Rc<Self> {
-        let having = |permission: fn(&Remote) -> bool| {
-            remotes
-                .iter()
-                .filter(|(_, remote)| permission(remote))
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
         Rc::new(Self {
             settings: Settings {
                 path: state.dynamic_vars_cache_path(),
                 policy,
-                allowed: having(Remote::allows_dynamic_vars),
-                env_templates: having(Remote::allows_env_templates),
-                host: host.clone(),
+                allowed: remotes
+                    .iter()
+                    .filter(|(_, remote)| remote.allows_dynamic_vars())
+                    .map(|(id, _)| id.clone())
+                    .collect(),
                 reporter: reporter.clone(),
             },
             state: RefCell::default(),
@@ -159,7 +278,7 @@ impl DynamicVarResolver {
     }
 
     /// Build a variable layer from the `[vars]` of the manifest in `tree`, rooted at `root`.
-    /// Dynamic declarations are resolved only when a scope looks them up.
+    /// Dynamic declarations are resolved only when the scope that declares them is primed.
     ///
     /// A remote without permission to run commands does not declare its command declarations,
     /// which are reported at `-v`.
@@ -231,24 +350,30 @@ impl DynamicVarResolver {
         Ok(())
     }
 
-    /// Resolve `declaration` according to policy, once per command. A cache that cannot be
-    /// read leaves the declaration with no value; [`Self::load_cache`] reports it first.
-    fn resolve(&self, declaration: &DynamicDeclaration) -> ResolvedDynamicVar {
+    /// Resolve `declaration`, its fields resolved to `capture`, according to policy, once per
+    /// command for each distinct resolution. A cache that cannot be read leaves the declaration
+    /// with no value; [`Self::load_cache`] reports it first.
+    fn resolve(
+        &self,
+        declaration: &DynamicDeclaration,
+        capture: Capture<'_>,
+    ) -> ResolvedDynamicVar {
         let identity = declaration.identity();
-        if let Some(resolved) = self.state.borrow().resolved.get(&identity) {
-            return resolved.clone();
+        let provenance = capture.provenance();
+        let memoized = self
+            .state
+            .borrow()
+            .resolved
+            .get(&identity)
+            .and_then(|resolutions| {
+                resolutions
+                    .iter()
+                    .find(|(resolved, _)| *resolved == provenance)
+                    .map(|(_, var)| var.clone())
+            });
+        if let Some(resolved) = memoized {
+            return resolved;
         }
-        let source = &declaration.source;
-        let capture = match &declaration.spec.source {
-            DynamicSource::Command(command) => Capture::Command {
-                spec: command,
-                cwd: &source.root,
-            },
-            DynamicSource::GithubRelease(release) => Capture::Lookup {
-                spec: release,
-                host: self.github_url(release, &source.tree),
-            },
-        };
         let pending = PendingDeclaration {
             identity: identity.clone(),
             capture,
@@ -276,39 +401,12 @@ impl DynamicVarResolver {
         };
         let resolution = resolve(&pending, cache, Timestamp::now, &self.settings.reporter);
         state.changed |= resolution.changed;
-        state.resolved.insert(identity, resolution.var.clone());
+        state
+            .resolved
+            .entry(identity)
+            .or_default()
+            .push((provenance, resolution.var.clone()));
         resolution.var
-    }
-
-    /// The host a release declaration in `tree` asks: its `github-url`, evaluated against `env`
-    /// and `facts` alone, with one trailing `/` removed. A failure names the field and its
-    /// template, never the value.
-    fn github_url(
-        &self,
-        release: &GithubReleaseSource,
-        tree: &Tree<ItemId>,
-    ) -> Result<String, String> {
-        let Some(url) = &release.github_url else {
-            return Ok(DEFAULT_GITHUB_URL.to_owned());
-        };
-        let env = match tree {
-            Tree::Remote(remote) if !self.settings.env_templates.contains(remote) => {
-                EnvAccess::DeniedBy(remote)
-            }
-            _ => EnvAccess::Allowed,
-        };
-        // Manifest validation refuses a `github-url` reading any variable, so none are bound.
-        let no_variables = VarScope::empty();
-        let bindings = Bindings::new(&no_variables, &self.settings.host);
-        match url.evaluate(ValueRule::ReleaseHost, &bindings, env) {
-            Ok(resolved) => Ok(resolved.strip_suffix('/').unwrap_or(&resolved).to_owned()),
-            // A template that could hold credentials is not quoted.
-            Err(error) if ValueRule::ReleaseHost.may_show(url.source()) => Err(format!(
-                "`github-url` {} {error}",
-                quoted_value(url.source())
-            )),
-            Err(error) => Err(format!("`github-url` {error}")),
-        }
     }
 
     /// Write the cache if anything was captured since the last save. A cache

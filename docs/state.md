@@ -91,25 +91,32 @@ and of `github-release` lookups alike, for reuse.
 
 Leaf keys are variable names; remote keys are `remote:<remote-id>.<name>`, using
 the leaf's `[remotes]` ID. Any other key makes the document malformed; a valid
-key whose declaration no longer exists does not. All inclusions of a remote share one entry per variable,
-regardless of their IDs or overrides.
+key whose declaration no longer exists does not. Each key holds an array of
+entries, one for each [resolution](repoformat.md#templated-fields) of its
+declaration: a declaration whose fields read variables can resolve differently
+in different inclusions or on different runs.
 
 ```toml
-[fzf_tag]
+[[fzf_tag]]
 value = "v0.75.0"
 captured-at = "2026-11-20T12:00:00Z"
-from = { github-release = "junegunn/fzf", github-url = "https://github.com" }
+from = "47e5688ba9efa1df733f8bd3e498204a6a9e4d2d9670c063bfa306340a8e5030"
 
-[work_email]
+[["remote:work.repo_mail"]]
 value = "me@work.com"
-captured-at = "2026-06-19T12:00:00Z"
-from = { command = ["git", "config", "user.email"], capture = "stdout" }
+captured-at = "2026-11-27T12:00:00Z"
+from = "92555eefc8364efa63808168ba96750b5177792bff58e5944a0e6a399c9a9dcc"
 
-["remote:core.has_op"]
+[["remote:work.repo_mail"]]
+value = "me@home.org"
+captured-at = "2026-11-27T12:00:00Z"
+from = "70174e79429a8183b6ef2d157a4c97698bf209254e3c02e7d28206a07580939e"
+
+[["remote:core.has_op"]]
 value = "true"
 captured-at = "2026-06-19T12:00:00Z"
 stale = true
-from = { command = "command -v op >/dev/null", capture = "status" }
+from = "08668dd4ffb24bf0effb2104ca4327e55e14f0341067e566cfe61c78678873e6"
 ```
 
 | Field | Required | Holds |
@@ -117,28 +124,43 @@ from = { command = "command -v op >/dev/null", capture = "status" }
 | `value` | yes | The captured string |
 | `captured-at` | yes | When it was captured, as an RFC 3339 timestamp string |
 | `stale` | no | `true` once [`vars refresh`](commands/vars.md#vars-refresh) has marked the entry stale; absent means `false`, and `false` is not written |
-| `from` | no | The declaration that captured it, as an inline table of its value-determining fields |
+| `from` | yes | A fingerprint of the resolved declaration that captured it: 64 lowercase hexadecimal digits |
 
-`from` holds a command declaration's `command`, spelled as declared (a string or
-a list), and its `capture`, written even when it is the default; or a
-`github-release` declaration's repository and its resolved `github-url`, with
-no trailing `/`, written even when it is the default, never the template as
-written. `cache`, `timeout`, and `command-timeout` are left out, since they do
-not change the value. A `from` must hold exactly one of those pairs, both
-fields of it, and nothing else. Every capture writes `from`; an entry without
-one was written before entries recorded their declarations, when only commands
-captured, so it serves any command declaration and no `github-release` one.
-Any entry can be marked, with or without `from`. Unknown fields, in an entry
-or in `from`, an incomplete or mixed `from`, a `stale` that is not a boolean,
-and TOML datetime values are invalid.
+`from` is the SHA-256 of the declaration's value-determining fields as they
+resolved: a command declaration's `command`, as a string or a list, and its
+`capture`, the default included; or a `github-release` declaration's repository
+and `github-url`, the default included, with no trailing `/`. `cache`,
+`timeout`, and `command-timeout` do not change the value and are not part of it.
+The file never records a resolved field, so what a field read from a variable
+or the environment, such as a token passed to a status command, is not written
+to it. A cache that lists the same fingerprint twice under one key is invalid:
+each entry belongs to a different resolution. So is any unknown field, a
+`from` that is not a fingerprint, a `stale` that is not a boolean, a TOML
+datetime value, or a key written as a single table, `[name]`, rather than an
+array. A key holding an empty array, `name = []`, holds no entries.
+
+A captured value can still be a credential, such as one read by `op read`, so
+batfiles makes the file readable only by its owner: on Unix, mode `0600`, from
+the moment the replacement is created and whatever the file's mode was before.
+On Windows the file gets its directory's default access. The default cache
+location is under the user's profile, which other users cannot read.
+
+A key keeps at most eight entries in the file: when the cache is written, the
+eight with the newest `captured-at` stay and older ones are dropped. Serving an
+entry does not renew its timestamp. A command still serves every resolution it
+captured, however many, and a resolution dropped from the file captures again on
+a later run; `--no-refresh` finds no value for it.
 
 ### Freshness and refresh behavior
 
-An entry belongs to the declaration its `from` records. One whose `from`
-differs from its declaration's counts as **absent** for freshness, refresh, and
-failure fallback; the next successful capture overwrites it. Editing a
-declaration's command, capture mode, repository, or resolved host therefore
-captures again at once, and never serves the old declaration's value.
+An entry serves the resolution its `from` fingerprints. A declaration resolves
+its [fields](repoformat.md#templated-fields), then looks under its key for the
+entry whose `from` is the resolution's fingerprint; the other entries under the key belong to
+other resolutions and count as **absent** for freshness, refresh, and failure
+fallback. Editing a declaration's command, capture mode, repository, or host,
+or changing a variable one of its fields reads, therefore captures again at
+once, and never serves another resolution's value. The earlier resolution's
+entry stays, and serves it again if the inputs change back.
 
 An entry is fresh while its age is less than the declaration's `cache` duration
 and it is not marked `stale`; otherwise it is stale. A marked entry is stale at
@@ -148,19 +170,22 @@ any age. Future timestamps count as age zero.
 | --- | --- |
 | Action execution, normal `vars list`, or normal `vars eval` | Reuse fresh entries; capture stale or missing declarations |
 | `--refresh-vars` | Capture every evaluated declaration regardless of freshness |
-| `vars list --no-refresh`, `vars eval --no-refresh` | Capture and write nothing; report fresh, stale, marked, or missing values, and entries cached for a different declaration |
-| `vars refresh` | Capture nothing; mark the selected entries stale |
+| `vars list --no-refresh`, `vars eval --no-refresh` | Capture and write nothing; report fresh, stale, marked, or missing values, and keys holding entries only for other resolutions ("cached for a different declaration") |
+| `vars refresh` | Capture nothing; mark every entry under the selected keys stale |
 
-`vars refresh` selects entries by cache key, not by declaration, so the mark
-waits in the cache until a command evaluates the declaration that owns the
+`vars refresh` selects entries by cache key, not by resolution, so the mark
+waits in the cache until a command resolves the declaration that owns the
 entry. It then counts as stale like any other.
 
-A successful capture writes its value, completion timestamp, and `from`, and
-leaves the entry unmarked. A
+A successful capture writes its value, completion timestamp, and `from`,
+replacing the entry of the same resolution or adding one, and leaves it
+unmarked. A
 failed capture, a [command's](environment.md#how-dynamic-commands-are-run) or a
 [lookup's](environment.md#how-github-release-lookups-are-made), retains and
-uses any previous value of the same declaration, fresh or stale, warning with
-its real age, and keeps any mark for a later retry. Without one, the variable has
+uses any previous value of the same resolution, fresh or stale, warning with
+its real age, and keeps any mark for a later retry. The warning names the
+variable, not the resolution, so two resolutions of one declaration that both
+fall back warn alike. Without one, the variable has
 [no value](repoformat.md#variables-with-no-value), and batfiles prints no
 warning of its own: every variable is evaluated, including ones nothing reads,
 such as a macOS-only command on Linux. The reason, such as `command exited with
@@ -168,8 +193,8 @@ status 127`, appears where the variable is read by its bare name, and in
 [`vars list`](commands/vars.md#vars-list) and `-vv`. A command's standard error
 is still [inherited](environment.md#how-dynamic-commands-are-run), so its own
 diagnostic, such as `sh: op: not found`, can still appear unless `--quiet` is
-given. A `github-url` that fails to resolve leaves nothing to match an entry
-against, so the variable always has no value.
+given. A [field](repoformat.md#templated-fields) that fails to resolve leaves
+nothing to match an entry against, so the variable always has no value.
 
 A status command that cannot start is an exception: use `"false"` for this run
 regardless of cached contents, warn, and write nothing. Failure to start a
@@ -188,8 +213,9 @@ read what a declaration resolved to: a value, or no value. Each opened remote de
 declarations always, and its commands if the leaf [allows](repoformat.md#git)
 them. Only the declaration in force is resolved: one that a `vars.toml`,
 `BATFILES_VAR_*`, or `--var` value overrides, or a remote's that a leaf value
-overrides, never runs. Unopened inclusions capture nothing; shared remote
-declarations resolve once per command. `vars list` and `vars eval` resolve only
+overrides, never runs. Unopened inclusions capture nothing. A leaf declaration
+resolves once, in the leaf; a remote's resolves in each inclusion of it, and
+captures once per command for each distinct resolution. `vars list` and `vars eval` resolve only
 the leaf. `vars refresh` evaluates no declaration.
 
 Once an inclusion opens, disables and skips do not change declaration behavior.
@@ -340,7 +366,8 @@ Every mutation of a document batfiles owns is a whole-document rewrite:
 
 1. Build and serialize the complete replacement in memory.
 2. Exclusively create a temporary file in the destination directory, apply
-   existing destination permissions, and write the replacement.
+   existing destination permissions (owner-only for the dynamic-variable
+   cache), and write the replacement.
 3. Atomically rename the temporary file over the destination.
 
 The rename is the commit point. Concurrent readers see either the complete old
@@ -364,6 +391,9 @@ Consequences of this policy:
   keeps the permissions of the document it replaces, and acquires them while the
   temporary file is still empty, so a deliberately restricted document is never
   briefly readable through a world-readable sibling.
+  [`dynamic-vars.toml`](#dynamic-varstoml-dynamic-variable-cache) is the
+  exception: its temporary file is created owner-only on Unix, so a new or
+  replaced cache is never readable by anyone else.
 
 Bookkeeping writes follow this policy in [dry runs](cmdline.md#dry-run-behavior)
 too; the dry-run exceptions for bootstrap and `runs.toml` are described above.

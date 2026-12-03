@@ -123,9 +123,12 @@ Remote command declarations require [`allow-dynamic-vars`](../repoformat.md#git)
 without it they declare nothing. Remote
 [`github-release`](../repoformat.md#github-release-declarations) declarations
 need no permission: a lookup runs no code, so the remote supplies its value as
-it could a static one. Dynamic declarations share one capture and cache entry per
-remote variable across inclusions; see
-[cache evaluation](../state.md#when-declarations-are-evaluated).
+it could a static one. A remote's dynamic declaration resolves in each
+inclusion, its [fields](../repoformat.md#templated-fields) reading that
+inclusion's overrides, so two inclusions overriding `dotdir` differently run
+`git -C ${dotdir} config user.email` once each and cache two entries under the
+remote's key; two whose fields resolve alike share one capture and one entry.
+See [cache evaluation](../state.md#when-declarations-are-evaluated).
 Use `-vv` to inspect [inclusion variable blocks](../commands/vars.md#vars-list).
 
 ## Templates and the host environment
@@ -146,11 +149,20 @@ allow-env-templates = true
 Without it, a lookup in `env` fails the record. The remote's `[vars]` values
 are templates under the same permission: without it, one reading `env` has
 [no value](../repoformat.md#variables-with-no-value), so that `${x}` in a URL
-cannot carry what `x = "${env.TOKEN}"` read. A `github-release` declaration's
-[`github-url`](../repoformat.md#the-github-url-field) is a template too: without
-the permission, reading `env` there fails the lookup, and the variable has no
-value, with no warning until something reads it by its bare name; a literal URL
-works either way.
+cannot carry what `x = "${env.TOKEN}"` read. A dynamic declaration's
+[fields](../repoformat.md#templated-fields) are templates too: without the
+permission, a `command`, `github-release`, or `github-url` reading `env` leaves
+the variable with no value, and nothing runs or is asked, with no warning until
+something reads it by its bare name; a field that reads no `env` works either
+way.
+
+A remote's `[vars]` can read every leaf value its inclusion keeps, and a
+lookup needs no permission, so a remote can write a visible leaf variable into
+`github-release` or `github-url` and send its value to a host the remote
+chooses, as in `github-url = "https://example.com/${email}"`. That includes a
+leaf variable built from `env`: the permission guards what the remote's own
+templates read from `env`, not what the leaf already read. Keep secrets out of
+leaf variables an untrusted remote can see, or out of the leaf altogether.
 
 Conditions and leaf templates need no permission. A leaf `[vars]` value reads
 `env` in the leaf scope, and every inclusion keeps the result, so a leaf

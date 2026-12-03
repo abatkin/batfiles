@@ -16,37 +16,41 @@ mod running {
     use crate::manifest::vars::CommandSpec;
     use tempfile::TempDir;
 
-    fn spec_of(command: CommandSpec, capture: CaptureMode, timeout: Option<&str>) -> CommandSource {
-        CommandSource {
+    fn spec_of(
+        command: CommandSpec,
+        capture: CaptureMode,
+        timeout: Option<&str>,
+    ) -> ResolvedCommand {
+        ResolvedCommand {
             command,
             capture,
             command_timeout: timeout.map(|text| FriendlyDuration::new(text).expect("valid")),
         }
     }
 
-    fn shell(line: &str, capture: CaptureMode) -> CommandSource {
+    fn shell(line: &str, capture: CaptureMode) -> ResolvedCommand {
         spec_of(CommandSpec::Shell(line.to_owned()), capture, None)
     }
 
-    fn args<const N: usize>(args: [&str; N], capture: CaptureMode) -> CommandSource {
+    fn args<const N: usize>(args: [&str; N], capture: CaptureMode) -> ResolvedCommand {
         let args = args.iter().map(|arg| (*arg).to_owned()).collect();
         spec_of(CommandSpec::Args(args), capture, None)
     }
 
     /// Capture a command in a temporary directory with stderr suppressed.
-    fn run(spec: &CommandSource) -> CaptureOutcome {
+    fn run(spec: &ResolvedCommand) -> CaptureOutcome {
         let dir = TempDir::new().expect("temp dir");
         capture(spec, dir.path(), true)
     }
 
-    fn captured(spec: &CommandSource) -> String {
+    fn captured(spec: &ResolvedCommand) -> String {
         match run(spec) {
             CaptureOutcome::Captured(value) => value,
             other => panic!("expected a captured value, got {other:?}"),
         }
     }
 
-    fn failure(spec: &CommandSource) -> CaptureError {
+    fn failure(spec: &ResolvedCommand) -> CaptureError {
         match run(spec) {
             CaptureOutcome::Failed(error) => error,
             other => panic!("expected a failure, got {other:?}"),
@@ -54,7 +58,7 @@ mod running {
     }
 
     /// `dd` copying exactly `bytes` NULs, which trimming leaves alone.
-    fn writes_bytes(bytes: u64, timeout: &str) -> CommandSource {
+    fn writes_bytes(bytes: u64, timeout: &str) -> ResolvedCommand {
         spec_of(
             CommandSpec::Args(vec![
                 "dd".to_owned(),

@@ -43,22 +43,21 @@ fn cache_document(tree: &Tree) -> String {
     fs::read_to_string(cache(tree)).expect("dynamic-vars.toml should exist")
 }
 
-/// Put `tag`'s entry in the cache, captured `ago` before now, with `from` written as given:
-/// an inline table, or nothing.
-fn seed(tree: &Tree, value: &str, ago: SignedDuration, from: Option<&str>) {
+/// Put `tag`'s entry in the cache, captured `ago` before now by the resolution `from`.
+fn seed(tree: &Tree, value: &str, ago: SignedDuration, from: &str) {
     let captured = Timestamp::now() - ago;
-    let from = from
-        .map(|from| format!("from = {from}\n"))
-        .unwrap_or_default();
     fs::create_dir_all(tree.path("cache")).expect("the cache root");
     fs::write(
         cache(tree),
-        format!("[tag]\nvalue = \"{value}\"\ncaptured-at = \"{captured}\"\n{from}"),
+        format!(
+            "[[tag]]\nvalue = \"{value}\"\ncaptured-at = \"{captured}\"\nfrom = {}\n",
+            fingerprint(from)
+        ),
     )
     .expect("a cache document");
 }
 
-/// The `from` a lookup of `o/r` on `host` records.
+/// The resolution of a lookup of `o/r` on `host`.
 fn from_release(host: &str) -> String {
     format!("{{ github-release = \"o/r\", github-url = \"{host}\" }}")
 }
@@ -105,7 +104,10 @@ fn the_value_is_the_tag_the_latest_release_redirects_to() {
         assert_eq!(server.requests(), 1);
         let document = cache_document(&tree);
         assert!(
-            document.contains(&format!("from = {}", from_release(server.address()))),
+            document.contains(&format!(
+                "from = {}",
+                fingerprint(&from_release(server.address()))
+            )),
             "{document}"
         );
     }
@@ -124,7 +126,7 @@ fn an_absolute_location_and_a_trailing_slash_on_the_host_are_understood() {
     let (stdout, _) = list(&tree, &[]);
     assert_eq!(stdout, "tag = \"v3\" (batfiles.toml, github-release)\n");
     assert!(
-        cache_document(&tree).contains(&from_release(server.address())),
+        cache_document(&tree).contains(&fingerprint(&from_release(server.address()))),
         "the trailing `/` was recorded"
     );
 }
@@ -144,22 +146,12 @@ fn a_fresh_tag_is_reused_and_a_stale_one_is_looked_up_again() {
     sync(&tree, &["--refresh-vars"]);
     assert_eq!(server.requests(), 2, "--refresh-vars made no lookup");
 
-    seed(
-        &tree,
-        "v0",
-        two_days(),
-        Some(&from_release(server.address())),
-    );
+    seed(&tree, "v0", two_days(), &from_release(server.address()));
     sync(&tree, &[]);
     assert_eq!(server.requests(), 3, "a stale tag was not looked up again");
     assert!(cache_document(&tree).contains("value = \"v1\""));
 
-    seed(
-        &tree,
-        "v0",
-        two_days(),
-        Some(&from_release(server.address())),
-    );
+    seed(&tree, "v0", two_days(), &from_release(server.address()));
     let (stdout, _) = list(&tree, &["--no-refresh"]);
     assert_eq!(server.requests(), 3, "--no-refresh made a lookup");
     assert_eq!(
@@ -257,7 +249,7 @@ fn a_failed_lookup_with_nothing_cached_has_no_value_and_the_listing_says_why() {
 fn a_failed_lookup_keeps_a_cached_tag_and_says_so() {
     for (name, _server, host, reason, timeout) in failures() {
         let tree = declaring(&host, &format!("timeout = \"{timeout}\""));
-        seed(&tree, "v0", two_days(), Some(&from_release(&host)));
+        seed(&tree, "v0", two_days(), &from_release(&host));
         let (stdout, stderr) = list(&tree, &[]);
         assert_eq!(
             stdout, "tag = \"v0\" (batfiles.toml, github-release failed, cached 2d ago)\n",
@@ -277,7 +269,7 @@ fn a_failed_lookup_keeps_a_cached_tag_and_says_so() {
 }
 
 #[test]
-fn a_github_url_that_resolves_to_no_url_reads_as_empty_whatever_is_cached() {
+fn a_github_url_that_resolves_to_no_url_has_no_value_whatever_is_cached() {
     let server = releasing("v1");
     let not_a_url = "resolves to a value that is not an http:// or https:// URL";
     for (value, reason) in [
@@ -319,7 +311,7 @@ fn a_github_url_that_resolves_to_no_url_reads_as_empty_whatever_is_cached() {
         // An entry recording the very host resolved, as if an earlier version had cached it.
         let tree = declaring("${env.BATFILES_TEST_GHE}", "");
         let from = from_release(value.as_deref().unwrap_or_default());
-        seed(&tree, "v0", an_hour(), Some(&from));
+        seed(&tree, "v0", an_hour(), &from);
         let seeded = cache_document(&tree);
         for args in [&[][..], &["--no-refresh"][..]] {
             let mut command = tree.batfiles();
@@ -332,10 +324,7 @@ fn a_github_url_that_resolves_to_no_url_reads_as_empty_whatever_is_cached() {
             let (stdout, stderr) = (stdout_of(&assertion), stderr_of(&assertion));
             assert_eq!(
                 stdout,
-                format!(
-                    "tag = no value (batfiles.toml, github-release failed: `github-url` \
-                     \"${{env.BATFILES_TEST_GHE}}\" {reason})\n"
-                ),
+                format!("tag = no value (batfiles.toml, github-url {reason})\n"),
                 "{value:?}: {stderr}"
             );
             assert!(!stderr.contains("warning"), "{value:?}: {stderr}");
@@ -362,8 +351,8 @@ fn a_github_url_template_holding_credentials_is_never_quoted() {
     let output = format!("{}{}", stdout_of(&assertion), stderr_of(&assertion));
     assert!(
         output.contains(
-            "tag = no value (batfiles.toml, github-release failed: `github-url` resolves to a \
-             value that contains credentials before `@`; a release lookup sends none)"
+            "tag = no value (batfiles.toml, github-url resolves to a value that contains \
+             credentials before `@`; a release lookup sends none)"
         ),
         "{output}"
     );
@@ -420,21 +409,122 @@ internal = {{ github-release = "o/r", github-url = "{}" }}
     assert_eq!((public.requests(), enterprise.requests()), (1, 1));
 }
 
+/// A leaf whose `tag` is the latest release of `${fork}/r` on `${host}`, with `vars` beside it.
+fn templated(vars: &str) -> Tree {
+    let tree = Tree::new();
+    tree.write_manifest(&format!(
+        "[vars]\n{vars}\ntag = {{ github-release = \"${{fork}}/r\", github-url = \"${{host}}\" }}\n"
+    ));
+    tree
+}
+
 #[test]
-fn a_github_url_may_not_read_variables() {
-    for (url, root) in [("${base}", "base"), ("${vars.base}/x", "vars")] {
-        let stderr = rejected(&format!(
-            "[vars]\nbase = \"https://ghe.example\"\n\n[vars.tag]\ngithub-release = \"o/r\"\n\
-             github-url = \"{url}\"\n"
-        ));
-        assert!(
-            stderr.contains(&format!(
-                "variable `tag`: `github-url` reads `{root}`; `github-url` may read `env` and \
-                 `facts`, not variables"
-            )),
-            "{stderr}"
-        );
-    }
+fn a_repository_and_host_read_variables_and_each_resolution_keeps_its_entry() {
+    let server = Server::serving(vec![
+        (LATEST.to_owned(), found("/o/r/releases/tag/v1")),
+        (
+            "/p/r/releases/latest".to_owned(),
+            found("/p/r/releases/tag/v2"),
+        ),
+    ]);
+    let vars = |fork: &str| format!("fork = \"{fork}\"\nhost = \"{}/\"", server.address());
+    let tree = templated(&vars("o"));
+    let (stdout, stderr) = list(&tree, &[]);
+    assert_eq!(
+        stdout,
+        format!(
+            "fork = \"o\" (batfiles.toml)\nhost = \"{}/\" (batfiles.toml)\n\
+             tag  = \"v1\" (batfiles.toml, github-release)\n",
+            server.address()
+        ),
+        "{stderr}"
+    );
+
+    // Switching to a fork looks it up and keeps the original's entry beside the fork's.
+    let tree_manifest = fs::read_to_string(tree.manifest()).expect("the manifest");
+    tree.write_manifest(&tree_manifest.replace("fork = \"o\"", "fork = \"p\""));
+    let (stdout, _) = list(&tree, &[]);
+    assert!(
+        stdout.ends_with("tag  = \"v2\" (batfiles.toml, github-release)\n"),
+        "{stdout}"
+    );
+    assert_eq!(server.requests(), 2);
+    let document = cache_document(&tree);
+    assert_eq!(document.matches("[[tag]]").count(), 2, "{document}");
+    assert!(
+        document.contains(&fingerprint(&format!(
+            "{{ github-release = \"p/r\", github-url = \"{}\" }}",
+            server.address()
+        ))),
+        "{document}"
+    );
+    assert!(
+        document.contains(&fingerprint(&from_release(server.address()))),
+        "{document}"
+    );
+
+    // Switching back is served from the original's entry.
+    tree.write_manifest(&tree_manifest);
+    let (stdout, _) = list(&tree, &[]);
+    assert!(
+        stdout.ends_with("tag  = \"v1\" (batfiles.toml, cached just now)\n"),
+        "{stdout}"
+    );
+    assert_eq!(server.requests(), 2);
+}
+
+#[test]
+fn a_templated_repository_that_is_not_one_has_no_value_and_says_why_without_it() {
+    let server = releasing("v1");
+    let tree = templated(&format!(
+        "fork = \"sekrit.git/x\"\nhost = \"{}\"",
+        server.address()
+    ));
+    let (stdout, _) = list(&tree, &[]);
+    assert!(
+        stdout.ends_with(
+            "tag  = no value (batfiles.toml, github-release resolves to a value that is not a \
+             repository as `OWNER/REPO`, such as `junegunn/fzf`: an owner of ASCII letters, \
+             digits, and `-`, and a repository of those, `_`, and `.`, with no scheme, host, or \
+             `.git` suffix (reads `fork`))\n"
+        ),
+        "{stdout}"
+    );
+    let assertion = tree
+        .batfiles()
+        .args(["vars", "eval", "${tag}"])
+        .assert()
+        .failure()
+        .code(1);
+    let stderr = stderr_of(&assertion);
+    assert!(
+        stderr.contains("`tag` has no value (github-release resolves to a value that is not"),
+        "{stderr}"
+    );
+    assert!(
+        !stdout.contains("sekrit/") && !stderr.contains("sekrit"),
+        "{stderr}"
+    );
+    assert_eq!(server.requests(), 0);
+    assert!(!cache(&tree).exists());
+}
+
+#[test]
+fn a_host_built_from_a_literal_that_makes_no_url_names_what_it_read_not_the_url() {
+    let tree = templated("fork = \"o\"\nhost = \"sekrit.example\"");
+    let (stdout, _) = list(&tree, &[]);
+    assert!(
+        stdout.ends_with(
+            "tag  = no value (batfiles.toml, github-url resolves to a value that is not an \
+             http:// or https:// URL (reads `host`))\n"
+        ),
+        "{stdout}"
+    );
+    assert_eq!(
+        stdout.matches("sekrit").count(),
+        1,
+        "only `host`'s own line: {stdout}"
+    );
 }
 
 #[test]
@@ -580,12 +670,12 @@ fn a_tag_another_declaration_cached_is_looked_up_again() {
             &tree,
             "v0",
             an_hour(),
-            Some(&from.replace("{host}", server.address())),
+            &from.replace("{host}", server.address()),
         );
         let (stdout, _) = list(&tree, &[]);
         assert_eq!(stdout, "tag = \"v1\" (batfiles.toml, github-release)\n");
         assert_eq!(server.requests(), before + 1, "{from}");
-        assert!(cache_document(&tree).contains(&from_release(server.address())));
+        assert!(cache_document(&tree).contains(&fingerprint(&from_release(server.address()))));
     }
 }
 
@@ -593,12 +683,7 @@ fn a_tag_another_declaration_cached_is_looked_up_again() {
 fn a_failed_lookup_never_falls_back_on_another_declarations_tag() {
     let server = Server::new(&[]);
     let tree = declaring(server.address(), "");
-    seed(
-        &tree,
-        "v0",
-        an_hour(),
-        Some(&from_release("http://old.example")),
-    );
+    seed(&tree, "v0", an_hour(), &from_release("http://old.example"));
     let (stdout, stderr) = list(&tree, &[]);
     assert_eq!(
         stdout,
@@ -609,30 +694,10 @@ fn a_failed_lookup_never_falls_back_on_another_declarations_tag() {
 }
 
 #[test]
-fn an_entry_recording_no_declaration_was_a_commands_and_is_looked_up_again() {
-    let server = releasing("v1");
-    let tree = declaring(server.address(), "");
-    seed(&tree, "v0", an_hour(), None);
-    let (stdout, _) = list(&tree, &["--no-refresh"]);
-    assert_eq!(
-        stdout,
-        "tag = no value (batfiles.toml, cached for a different declaration)\n"
-    );
-    let (stdout, _) = list(&tree, &[]);
-    assert_eq!(stdout, "tag = \"v1\" (batfiles.toml, github-release)\n");
-    assert_eq!(server.requests(), 1);
-}
-
-#[test]
 fn no_refresh_reports_an_entry_another_declaration_cached() {
     let server = releasing("v1");
     let tree = declaring(server.address(), "");
-    seed(
-        &tree,
-        "v0",
-        an_hour(),
-        Some(&from_release("http://old.example")),
-    );
+    seed(&tree, "v0", an_hour(), &from_release("http://old.example"));
     let (stdout, _) = list(&tree, &["--no-refresh"]);
     assert_eq!(
         stdout,
@@ -722,10 +787,7 @@ fn an_included_github_url_reads_env_only_if_the_leaf_allows_it() {
         // Nothing warns about the capture; the condition that reads `tag` says why.
         assert!(!stderr.contains("could not be refreshed"), "{stderr}");
         assert_eq!(
-            stderr.contains(
-                "`tag` has no value (github-release failed: `github-url` \
-                 \"${env.BATFILES_TEST_GHE}\" cannot be evaluated"
-            ),
+            stderr.contains("`tag` has no value (github-url cannot be evaluated"),
             !allowed,
             "{stderr}"
         );

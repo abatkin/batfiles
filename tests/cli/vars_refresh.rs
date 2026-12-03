@@ -16,29 +16,48 @@ fn cache_document(tree: &Tree) -> String {
     fs::read_to_string(cache(tree)).expect("dynamic-vars.toml should exist")
 }
 
-/// One entry, captured `ago`, recording no declaration, so that any command declaration owns it.
-fn entry(key: &str, value: &str, ago: SignedDuration) -> String {
+/// The resolution of [`declaring`]'s `email`.
+const EMAIL: &str =
+    r#"{ command = "echo ran >> runs; test -f ok || exit 3; printf new", capture = "stdout" }"#;
+
+/// One entry under `key`, captured `ago` by the resolution `from`.
+fn entry_from(key: &str, value: &str, ago: SignedDuration, from: &str) -> String {
     let captured = Timestamp::now() - ago;
-    format!("[{key}]\nvalue = \"{value}\"\ncaptured-at = \"{captured}\"\n")
+    format!(
+        "[[{key}]]\nvalue = \"{value}\"\ncaptured-at = \"{captured}\"\nfrom = {}\n",
+        fingerprint(from)
+    )
 }
 
-/// The leaf entries `email` and `shell` and the remote entry `corporate.team`, with no
-/// repository at all.
+/// One entry under `key`, captured `ago` by [`declaring`]'s `email`.
+fn entry(key: &str, value: &str, ago: SignedDuration) -> String {
+    entry_from(key, value, ago, EMAIL)
+}
+
+/// Two leaf entries under `email`, one under `shell`, and the remote entry `corporate.team`,
+/// with no repository at all.
 fn seeded() -> Tree {
     let tree = Tree::roots();
-    let from = r#"from = { command = "printf platform", capture = "stdout" }"#;
+    let hour = SignedDuration::from_hours(1);
     fs::write(
         cache(&tree),
-        format!(
-            "{}\n{}\n{}{from}\n",
-            entry("email", "me@example.com", SignedDuration::from_hours(1)),
-            entry("shell", "zsh", SignedDuration::from_hours(1)),
-            entry(
+        [
+            entry("email", "me@example.com", hour),
+            entry_from(
+                "email",
+                "me@work.com",
+                hour,
+                r#"{ command = "printf me@work.com", capture = "stdout" }"#,
+            ),
+            entry("shell", "zsh", hour),
+            entry_from(
                 "\"remote:corporate.team\"",
                 "platform",
-                SignedDuration::from_hours(1)
+                hour,
+                r#"{ command = "printf platform", capture = "stdout" }"#,
             ),
-        ),
+        ]
+        .join("\n"),
     )
     .expect("a cache document");
     tree
@@ -87,30 +106,32 @@ fn named_keys_mark_only_their_entries_and_a_miss_is_reported_not_refused() {
         "marked `email` stale\nnothing cached for `nope`\nmarked `corporate.team` stale\n"
     );
     let document = cache_document(&tree);
-    assert!(marked(&document, "[email]"), "{document}");
-    assert!(!marked(&document, "[shell]"), "{document}");
+    assert!(marked(&document, "[[email]]"), "{document}");
+    assert!(!marked(&document, "[[shell]]"), "{document}");
     assert!(
-        marked(&document, "[\"remote:corporate.team\"]"),
+        marked(&document, "[[\"remote:corporate.team\"]]"),
         "{document}"
     );
+    assert_eq!(document.matches("stale = true").count(), 3, "{document}");
     assert!(
         document.contains("value = \"me@example.com\""),
         "{document}"
     );
     assert!(
-        document.contains(
-            "stale = true\nfrom = { command = \"printf platform\", capture = \"stdout\" }\n"
-        ),
+        document.contains(&format!(
+            "stale = true\nfrom = {}\n",
+            fingerprint(r#"{ command = "printf platform", capture = "stdout" }"#)
+        )),
         "the record was not kept:\n{document}"
     );
 }
 
 #[test]
-fn no_keys_mark_every_entry_and_count_them() {
+fn no_keys_mark_every_entry_and_count_keys() {
     let tree = seeded();
     assert_eq!(refresh(&tree, &[]), "marked 3 dynamic variables stale\n");
     let document = cache_document(&tree);
-    assert_eq!(document.matches("stale = true").count(), 3, "{document}");
+    assert_eq!(document.matches("stale = true").count(), 4, "{document}");
 
     // Already-marked entries still count.
     assert_eq!(refresh(&tree, &[]), "marked 3 dynamic variables stale\n");
@@ -125,11 +146,20 @@ fn one_entry_is_counted_in_the_singular() {
 }
 
 #[test]
+fn a_key_holding_no_entries_is_neither_counted_nor_marked() {
+    let tree = Tree::roots();
+    fs::write(cache(&tree), "tag = []\n").expect("a cache");
+    assert_eq!(refresh(&tree, &[]), "nothing to refresh\n");
+    assert_eq!(refresh(&tree, &["tag"]), "nothing cached for `tag`\n");
+    assert_eq!(cache_document(&tree), "tag = []\n");
+}
+
+#[test]
 fn quiet_leaves_out_every_report() {
     let tree = seeded();
     assert_eq!(refresh(&tree, &["--quiet"]), "");
     assert_eq!(refresh(&tree, &["--quiet", "email", "nope"]), "");
-    assert_eq!(cache_document(&tree).matches("stale = true").count(), 3);
+    assert_eq!(cache_document(&tree).matches("stale = true").count(), 4);
 }
 
 #[test]
@@ -276,7 +306,7 @@ fn a_mark_runs_nothing_and_the_next_listing_captures_whatever_the_age() {
     let (stdout, _) = list(&tree, &[]);
     assert_eq!(stdout, "email = \"new\" (batfiles.toml, command)\n");
     assert_eq!(runs(&tree), 2);
-    assert!(!marked(&cache_document(&tree), "[email]"));
+    assert!(!marked(&cache_document(&tree), "[[email]]"));
 }
 
 #[test]
@@ -335,12 +365,12 @@ fn a_failed_capture_falls_back_and_keeps_the_mark_until_one_succeeds() {
         ),
         "{stderr}"
     );
-    assert!(marked(&cache_document(&tree), "[email]"));
+    assert!(marked(&cache_document(&tree), "[[email]]"));
 
     tree.repo_file("ok", "");
     let (stdout, _) = list(&tree, &[]);
     assert_eq!(stdout, "email = \"new\" (batfiles.toml, command)\n");
-    assert!(!marked(&cache_document(&tree), "[email]"));
+    assert!(!marked(&cache_document(&tree), "[[email]]"));
 
     // However long the listing waits, the value comes from the cache.
     let (stdout, _) = list(&tree, &[]);

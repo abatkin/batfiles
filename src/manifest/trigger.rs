@@ -11,9 +11,9 @@ use super::duration::FriendlyDuration;
 use crate::manifest::item::ItemId;
 use crate::manifest::template::TemplateString;
 
-/// A `run` action's command: a shell command line, or a program and its arguments run without
-/// a shell. Every part is a template.
-#[derive(Debug, Clone)]
+/// A `run` action's or command declaration's command: a shell command line, or a program and its
+/// arguments run without a shell. Every part is a template.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RunCommand {
     Shell(TemplateString),
     /// Never empty: rejected as the document is read.

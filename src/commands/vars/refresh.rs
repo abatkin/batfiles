@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::output::Reporter;
 use crate::vars::dynamic::{CachedVar, DynamicVarCache, DynamicVarKey};
 
-/// Mark the cache entries `keys` name stale, or every entry if `keys` is empty.
+/// Mark every cache entry under the keys `keys` name stale, or every entry if `keys` is empty.
 ///
 /// Reads only the machine cache, under the run lock, held from load through replacement. A
 /// missing cache is empty and stays missing; a malformed one fails and is left alone. The cache
@@ -27,18 +27,22 @@ pub(crate) fn run(keys: &[DynamicVarKey], session: &Session<'_>) -> Result<(), E
         entry.stale = true;
     };
     let outcome = if named.is_empty() {
-        cache.entries.values_mut().for_each(&mut mark);
-        Outcome::All(cache.entries.len())
+        cache.entries.values_mut().flatten().for_each(&mut mark);
+        Outcome::All(
+            cache
+                .entries
+                .values()
+                .filter(|list| !list.is_empty())
+                .count(),
+        )
     } else {
         Outcome::Named(
             named
                 .into_iter()
                 .map(|key| {
-                    let entry = cache.entries.get_mut(&key.cache_key());
-                    let matched = entry.is_some();
-                    if let Some(entry) = entry {
-                        mark(entry);
-                    }
+                    let entries = cache.entries.get_mut(&key.cache_key());
+                    let matched = entries.as_ref().is_some_and(|entries| !entries.is_empty());
+                    entries.into_iter().flatten().for_each(&mut mark);
                     (key, matched)
                 })
                 .collect(),
@@ -54,7 +58,7 @@ pub(crate) fn run(keys: &[DynamicVarKey], session: &Session<'_>) -> Result<(), E
 
 /// What a refresh matched.
 enum Outcome<'a> {
-    /// Every entry: how many there were.
+    /// Every entry: how many keys held them.
     All(usize),
     /// Each distinct key named, in key order, and whether it had an entry.
     Named(Vec<(&'a DynamicVarKey, bool)>),

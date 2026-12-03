@@ -510,6 +510,84 @@ fn a_release_host_is_a_base_the_release_path_can_be_appended_to() {
 }
 
 #[test]
+fn a_repository_is_owner_slash_repo_as_github_spells_them() {
+    for accepted in ["a/b", "Jun-egunn/fzf", "o/re_po.rs", "o/..x", "0/-"] {
+        assert!(
+            ValueRule::GithubRepository.check(accepted).is_ok(),
+            "`{accepted}` was refused"
+        );
+    }
+    for refused in [
+        "",
+        "a",
+        "a/",
+        "/b",
+        "a/b/c",
+        "a_b/c",
+        "a.b/c",
+        "a/.",
+        "a/..",
+        "a/b.git",
+        "https://github.com/a/b",
+        "a/b c",
+        "a/\u{e9}",
+    ] {
+        assert!(
+            matches!(
+                ValueRule::GithubRepository.check(refused),
+                Err(ValueError::NotARepository)
+            ),
+            "`{refused}` was accepted"
+        );
+    }
+}
+
+#[test]
+fn a_declaration_checks_each_literal_field_and_names_the_one_that_fails() {
+    let var = |document: &str| -> VarSpec {
+        let mut vars: BTreeMap<VarName, VarSpec> =
+            toml::from_str(&format!("v = {document}\n")).expect("a declaration");
+        vars.remove("v").expect("declared")
+    };
+    let name = DeclarationName::Var(VarName::try_from("v".to_owned()).expect("valid name"));
+    let refused = |document: &str| {
+        check_var(&var(document), &name)
+            .expect_err(document)
+            .to_string()
+    };
+    assert!(
+        refused(r#"{ github-release = "a/b.git" }"#).starts_with(
+            "variable `v`: github-release `a/b.git` is not a repository as `OWNER/REPO`"
+        ),
+        "{}",
+        refused(r#"{ github-release = "a/b.git" }"#)
+    );
+    assert!(
+        refused(r#"{ command = ["git", "${"] }"#).starts_with("variable `v`: command "),
+        "{}",
+        refused(r#"{ command = ["git", "${"] }"#)
+    );
+    assert!(
+        refused(r#"{ github-release = "${fork" }"#).starts_with("variable `v`: github-release "),
+        "{}",
+        refused(r#"{ github-release = "${fork" }"#)
+    );
+    assert!(
+        refused(r#"{ github-release = "o/r", github-url = "ftp://${host" }"#)
+            .starts_with("variable `v`: github-url "),
+        "{}",
+        refused(r#"{ github-release = "o/r", github-url = "ftp://${host" }"#)
+    );
+    for accepted in [
+        r#"{ github-release = "${fork}/fzf", github-url = "https://ghe.${domain}" }"#,
+        r#"{ command = ["git", "-C", "${dotdir}"] }"#,
+        r#"{ command = "op vault get ${vault}" }"#,
+    ] {
+        assert!(check_var(&var(accepted), &name).is_ok(), "{accepted}");
+    }
+}
+
+#[test]
 fn an_archive_root_names_a_prefix_or_asks_for_the_only_one() {
     for accepted in [
         None,

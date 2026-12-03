@@ -1,7 +1,7 @@
 use super::*;
 
-fn repository() -> GithubRepository {
-    GithubRepository::try_from("o/r".to_owned()).expect("valid repository")
+fn repository() -> String {
+    "o/r".to_owned()
 }
 
 fn answered(status: u16, location: Option<&str>) -> Result<String, LookupError> {

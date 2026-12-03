@@ -42,6 +42,16 @@ unsafe FFI boundary, plus validation on a suitably configured Windows machine.
 Weigh a second fact against changing the existing one: manifests comparing the
 short name would otherwise break.
 
+## Owner-only dynamic cache on Windows
+
+The [dynamic-variable cache](../state.md#dynamic-varstoml-dynamic-variable-cache)
+is owner-only on Unix but gets its directory's default access on Windows, so a
+captured credential in a cache directory that other accounts can read is
+readable by them. Giving the replacement a protected DACL that grants only the
+current user, set before anything is written, needs a Windows API dependency
+and an unsafe FFI boundary, plus validation on a real Windows machine: CI only
+lints the Windows target.
+
 ## Git command-local overrides
 
 Review support for `GIT_CONFIG_COUNT` values such as one-off proxy or header
@@ -68,25 +78,6 @@ earlier actions have written. Every variable is settled when its scope is
 built, so the fields could be resolved during preparation instead, failing
 before any action writes. A `run` action's fields, evaluated only when its
 trigger fires, need deciding.
-
-## Templated dynamic-variable declarations
-
-A dynamic declaration's `command` (the string, or each list element) could be a
-template, and a `github-url` could read variables, not just `env` and `facts`;
-perhaps `github-release` too.
-
-- Record the resolved command in a cache entry's `from`, as the resolved
-  `github-url` is recorded today, so a change of value captures again.
-- Remote entries are shared across inclusions (`remote:<id>.<name>`), and a
-  shared remote declaration resolves once per command. A remote declaration
-  reading inclusion-scoped variables would resolve differently in two
-  inclusions, which would overwrite each other's entry and capture on every
-  run. Remote entries would need keying per inclusion or per resolved
-  declaration, with a matching change to the
-  [cache schema](../state.md#dynamic-varstoml-dynamic-variable-cache).
-- A variable interpolated into a shell `command` string has the same
-  injection exposure as one in a `run` action's command; document it the same
-  way.
 
 ## Per-inclusion variable listings
 

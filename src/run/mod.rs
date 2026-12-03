@@ -432,7 +432,6 @@ fn run_pipeline(
         &invocation.roots.machine,
         policy,
         &manifest.remotes,
-        &host,
         reporter,
     );
     let leaf = dynamic.layer(
