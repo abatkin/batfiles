@@ -983,7 +983,8 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 [[package]]
 name = "simple-expressions"
 version = "0.7.0"
-source = "git+https://github.com/abatkin/expressions-rs?branch=integration-0.7.0#d2dc32c36b46a16008346e4f97ecfb908249b030"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2058a71b9eb93afcff9f50730c3cbf20a682415cdc25a3d8e1b11198f11d708"
 dependencies = [
  "thiserror",
  "unicode-width",
