@@ -815,9 +815,10 @@ Templates are parsed when the manifest loads, so a syntax error is a load error
 naming the record and field.
 Each is evaluated once, including in dry runs:
 
-- a `[vars]` value when its [scope](environment.md#variable-precedence) is
-  built: the leaf's when a command starts, before remotes are materialized, and
-  an inclusion's when it opens, as described below;
+- a `[vars]` value when the [scope](environment.md#variable-precedence) of
+  the manifest declaring it is built: the leaf's once, when a command starts,
+  before remotes are materialized, and an included remote's when each
+  inclusion of it opens, as described below;
 - an `include-remote` `vars` value when its inclusion opens, in the leaf's
   scope; see
   [variables for one inclusion](actions/include-remote.md#variables-for-one-inclusion);
@@ -840,13 +841,16 @@ which matters only to what reads it.
 
 A `[vars]` value reads the **final** value of each variable it names, after
 [precedence](environment.md#variable-precedence), and a value a higher layer
-overrides is never evaluated: with `--var b=x`, `b = "${a}"` does not run. Each
-[scope](environment.md#variable-precedence) evaluates separately, so inside an
-inclusion that overrides `profile`, the leaf's `email = "me@${profile}"` reads
-the override. A value is evaluated at most once per scope.
+overrides is never evaluated: with `--var b=x`, `b = "${a}"` does not run. A
+value is evaluated in the scope where it is declared, against that scope's
+values. An inclusion's scope keeps every leaf value the leaf scope worked out, so
+inside an inclusion that overrides `profile`, the leaf's
+`email = "me@${profile}"` keeps the leaf's value while the remote's
+`label = "team-${profile}"` reads the override; see
+[variable precedence](environment.md#variable-precedence).
 
-Within a scope, each value is evaluated after every variable its text names,
-wherever either is declared. Batfiles takes the scope's variables in name
+Within a scope, each value is evaluated after every variable its text names.
+Batfiles takes the scope's variables in name
 order; for each not yet evaluated, it first evaluates, the same way, each
 variable its value names, in name order, and then the value itself. With
 `a = "${z}"`, `y = "1"`, and `z = "2"`, the order is `z`, `a`, `y`. The order
@@ -864,13 +868,18 @@ error: variables refer to each other in a cycle: path -> path; a variable's valu
 
 Only the values in force count: `a = "${false && b}"` with `b = "${a}"` is a
 cycle, and so is `a = "${b}"` with `b = "${a}"`, unless `--var b=x` overrides
-`b`. An inclusion's scope can hold a cycle the leaf's does not, through the
-included manifest's variables and the leaf's (remote `a = "${b}"`, leaf
-`b = "${vars.a}"`); its error starts with the inclusion's label:
+`b`. An included manifest's own variables can refer to each other in a cycle in
+its inclusion's scope (remote `a = "${b}"` and `b = "${a}"`); its error starts
+with the inclusion's label:
 
 ```text
 error: include-remote `corp`: variables refer to each other in a cycle: a -> b -> a; ...
 ```
+
+A remote's value that reads a leaf value is not a cycle even if the leaf value
+names the remote's variable: with remote `a = "${b}"` and leaf `b = "${a}"`,
+the leaf's `b` has no value (`` `a` is not declared ``), and so does the
+remote's `a`, which reads it.
 
 A cycle stops its scope before any of its
 [dynamic variables](#dynamic-variables) is captured. Values the leaf or an

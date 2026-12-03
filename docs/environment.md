@@ -112,9 +112,9 @@ Precedence picks one declaration for each name before any value is computed. A
 manifest's `[vars]` values and an inclusion's `vars` overrides are
 [templates](repoformat.md#variables); `vars.toml`, `BATFILES_VAR_*`, and `--var`
 values are literal text. A template reads the final values of the variables it
-names, and one a higher layer overrides is never evaluated. Each scope below
-works out all its variables separately, against its own values, when it is
-built; see [when a template is evaluated](repoformat.md#when-a-template-is-evaluated).
+names, and one a higher layer overrides is never evaluated. A variable is
+resolved once, in the scope where it is declared, when that scope is built; see
+[when a template is evaluated](repoformat.md#when-a-template-is-evaluated).
 
 | Scope | Decides | Layers used |
 | --- | --- | --- |
@@ -123,10 +123,29 @@ built; see [when a template is evaluated](repoformat.md#when-a-template-is-evalu
 
 Each opened inclusion has a separate scope, even when two include the same
 remote. Its values never affect the leaf, another inclusion, or its own gate.
-A leaf template read in an inclusion scope reads that inclusion's values. The
-inclusion's `vars` overrides are the exception: they are evaluated once, in the
-leaf scope, when the inclusion opens, so `profile = "${profile}-corp"` extends
-the leaf's `profile`; see
+The inclusion's scope resolves only its remote's `[vars]` and its own `vars`
+overrides. Every other variable keeps the value the leaf scope gave it, or the
+leaf's reason for having [no value](repoformat.md#variables-with-no-value). For
+example, the leaf declares `profile = "personal"` and
+`email = "me@${profile}"`, and an inclusion sets `vars = { profile = "work" }`:
+
+- a contributed record reads `work` from `${profile}` and `me@personal` from
+  `${email}`;
+- the remote's `label = "team-${profile}"` reads the override and is
+  `team-work`.
+
+A leaf template reads a variable only the remote declares as undeclared, and
+the inclusion keeps that result even where `team` itself has a value. A bare
+`${team}` leaves the leaf's `greeting = "hi-${team}"` with no value, and the
+inclusion keeps that reason (`` `team` is not declared ``); `${vars.team}`
+reads as empty, so the leaf's `label = "team-${vars.team}"` is `team-` in both
+scopes. See [variables with no value](repoformat.md#variables-with-no-value).
+A remote's variable can read a leaf variable that reads a name of its own; it
+then reads the leaf's value or reason, so this is not a cycle.
+
+The inclusion's `vars` overrides are evaluated once, in the leaf scope, when the
+inclusion opens, and the result is bound in the inclusion. So
+`profile = "${profile}-corp"` extends the leaf's `profile`; see
 [variables for one inclusion](actions/include-remote.md#variables-for-one-inclusion).
 
 A dynamic declaration, a command or a `github-release` lookup, belongs to its

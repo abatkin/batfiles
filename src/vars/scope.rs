@@ -2,6 +2,8 @@
 //! and CLI layers. Preserve shadowed declarations for provenance. A manifest's
 //! values are templates or dynamic declarations; a scope resolves every winning
 //! declaration when it is built, each once, after the variables its text names.
+//! An inclusion's scope resolves only its own declarations and takes every other
+//! winner's result from the run's scope.
 //! See [`docs/environment.md`](../../docs/environment.md#variable-precedence).
 
 use std::borrow::Cow;
@@ -78,16 +80,17 @@ pub(crate) enum VarValue {
     /// A literal string: written in a state file, the environment, or on the
     /// command line, or a manifest value with no `${...}` in it.
     Static(String),
-    /// A manifest's `[vars]` value, evaluated in each scope where it wins, or an inclusion's
-    /// `vars` override that a higher layer overrides, never evaluated.
+    /// A manifest's `[vars]` value, evaluated once where it was declared: the leaf's in the
+    /// run's scope, a remote's in its inclusion's. Or an inclusion's `vars` override that a
+    /// higher layer overrides, never evaluated.
     Template(TemplateString),
     /// An inclusion's `vars` override, already evaluated in the leaf's scope.
     Evaluated {
         template: TemplateString,
         result: Resolved,
     },
-    /// A manifest's dynamic declaration, resolved in each scope where it wins. One that
-    /// produces no value still overrides the layers beneath it, and has no value.
+    /// A manifest's dynamic declaration, resolved where it was declared, as a template is. One
+    /// that produces no value still overrides the layers beneath it, and has no value.
     Dynamic(DynamicDeclaration),
 }
 
@@ -263,12 +266,16 @@ struct Evaluation {
 /// may derive their own scopes.
 ///
 /// A scope is [primed](Self::prime) before it is returned, so reading a variable only reads
-/// what priming recorded.
+/// what priming recorded. An inclusion's scope records only the names its own layers win; the
+/// run's scope answers for every other name.
 #[derive(Debug)]
 pub(crate) struct VarScope {
     layers: Vec<Layer>,
-    /// Each declared name's winning declaration, evaluated. Borrowed only between evaluations.
+    /// Each name whose winning declaration this scope evaluates, evaluated. Borrowed only
+    /// between evaluations.
     evaluated: RefCell<BTreeMap<String, Evaluation>>,
+    /// The run's scope, for a scope [derived](Self::with_inclusion) from it.
+    base: Option<Rc<Self>>,
 }
 
 impl VarScope {
@@ -336,6 +343,7 @@ impl VarScope {
         Self {
             layers,
             evaluated: RefCell::default(),
+            base: None,
         }
     }
 
@@ -346,8 +354,12 @@ impl VarScope {
     ///
     /// Each override in force is evaluated now, in this scope, reading `env` and the host
     /// namespaces in `host`; one that fails has no value. One a machine, environment, or
-    /// command-line value overrides is kept unevaluated, for provenance. Fails as priming the
-    /// derived scope does.
+    /// command-line value overrides is kept unevaluated, for provenance.
+    ///
+    /// A name a run-level layer wins keeps this scope's value or reason for having none, read
+    /// from this scope: a leaf template is not evaluated again, even if it reads a name the
+    /// inclusion declares. Priming the derived scope evaluates only the remote's winning
+    /// declarations, and fails as priming does.
     ///
     /// Call on the run's base scope. Each scope contains at most one layer
     /// of each kind.
@@ -390,18 +402,23 @@ impl VarScope {
                 ));
             }
         }
-        let scope = Rc::new(Self::of(layers));
+        let scope = Rc::new(Self {
+            base: Some(Rc::clone(self)),
+            ..Self::of(layers)
+        });
         scope.prime(host)?;
         Ok(scope)
     }
 
-    /// Evaluate every name this scope declares, against `host`, each after the declared names
-    /// its winning declaration reads: each winning template is evaluated and each winning
-    /// dynamic declaration resolved now. Before anything is evaluated, fail with
+    /// Evaluate every name whose winning declaration this scope owns, against `host`, each after
+    /// the declared names that declaration reads: each winning template is evaluated and each
+    /// winning dynamic declaration resolved now. Before anything is evaluated, fail with
     /// [`Error::VariableCycle`] if winning declarations read each other in a cycle, then load
-    /// the dynamic-variable cache if a dynamic declaration wins, and fail if it cannot be read.
+    /// the dynamic-variable cache if a dynamic declaration this scope owns wins, and fail if it
+    /// cannot be read.
     fn prime(self: &Rc<Self>, host: &HostNamespaces) -> Result<(), Error> {
-        let order = self.evaluation_order()?;
+        let mut order = self.evaluation_order()?;
+        order.retain(|name| !self.inherits(name));
         let winning_dynamic = order.iter().find_map(|name| match self.winner(name) {
             Some(VarValue::Dynamic(declaration)) => Some(declaration),
             _ => None,
@@ -472,9 +489,12 @@ impl VarScope {
         Ok(order)
     }
 
-    /// The declared names `name`'s winning declaration reads, in order. Only a template reads
-    /// any.
+    /// The declared names `name`'s winning declaration reads, in order. Only a template this
+    /// scope evaluates reads any; an [inherited](Self::inherits) value is already settled.
     fn dependencies(&self, name: &str) -> BTreeSet<&str> {
+        if self.inherits(name) {
+            return BTreeSet::new();
+        }
         match self.winner(name) {
             Some(VarValue::Template(template)) => template
                 .variables()
@@ -552,46 +572,70 @@ impl VarScope {
             .filter(|layer| layer.origin.inclusion().is_none())
     }
 
+    /// Whether `name`'s winning declaration is a run-level layer's in a scope
+    /// [derived](Self::with_inclusion) for an inclusion, so that the run's scope evaluated it.
+    fn inherits(&self, name: &str) -> bool {
+        self.base.is_some()
+            && self
+                .declaring(name)
+                .next()
+                .is_some_and(|(origin, _)| origin.inclusion().is_none())
+    }
+
+    /// The scope that evaluated `name`'s winning declaration: the run's scope for an
+    /// [inherited](Self::inherits) name, otherwise this one.
+    fn owner(&self, name: &str) -> &Self {
+        match &self.base {
+            Some(base) if self.inherits(name) => base,
+            _ => self,
+        }
+    }
+
+    /// The evaluation of `name` passed to `read`, or `None` for an undeclared name.
+    fn evaluation<R>(&self, name: &str, read: impl FnOnce(&Evaluation) -> R) -> Option<R> {
+        let owner = self.owner(name);
+        let value = owner.evaluated.borrow().get(name).map(read);
+        debug_assert!(
+            value.is_some() || owner.winner(name).is_none(),
+            "`{name}` is declared but was read before it was evaluated"
+        );
+        value
+    }
+
     /// The value of `name` in this scope, or `None` for an undeclared name. A
     /// declaration with no value still overrides lower layers.
     pub fn lookup(&self, name: &str) -> Option<Resolved> {
-        let resolved = self
-            .evaluated
-            .borrow()
-            .get(name)
-            .map(|evaluation| evaluation.resolved.clone());
-        debug_assert!(
-            resolved.is_some() || self.winner(name).is_none(),
-            "`{name}` is declared but was read before it was evaluated"
-        );
-        resolved
+        self.evaluation(name, |evaluation| evaluation.resolved.clone())
     }
 
     /// Why `name` has no value in this scope; `None` if it has one or is undeclared.
     pub fn no_value(&self, name: &str) -> Option<NoValue> {
-        self.evaluated.borrow().get(name)?.resolved.clone().err()
+        self.lookup(name)?.err()
     }
 
     /// Each variable among `reads`, or those they read in turn, whose dynamic declaration the
     /// never policy kept from being captured, with how a listing describes its state. Sorted by
-    /// name.
+    /// name. A name an evaluation read is followed in the scope that evaluated it, so a leaf
+    /// template's reads are the leaf's even in an inclusion's scope.
     pub fn uncaptured_reads(&self, reads: &BTreeSet<String>) -> Vec<(String, String)> {
-        let evaluated = self.evaluated.borrow();
-        let mut seen: BTreeSet<&str> = BTreeSet::new();
-        let mut pending: Vec<&str> = reads.iter().map(String::as_str).collect();
+        let mut seen: BTreeSet<(*const Self, String)> = BTreeSet::new();
+        let mut pending: Vec<(&Self, String)> =
+            reads.iter().map(|name| (self, name.clone())).collect();
         let mut uncaptured = BTreeMap::new();
-        while let Some(name) = pending.pop() {
-            if !seen.insert(name) {
+        while let Some((scope, name)) = pending.pop() {
+            let owner = scope.owner(&name);
+            if !seen.insert((std::ptr::from_ref(owner), name.clone())) {
                 continue;
             }
-            let Some(evaluation) = evaluated.get(name) else {
+            let evaluated = owner.evaluated.borrow();
+            let Some(evaluation) = evaluated.get(&name) else {
                 continue;
             };
-            pending.extend(evaluation.reads.iter().map(String::as_str));
+            pending.extend(evaluation.reads.iter().map(|read| (owner, read.clone())));
             if let Some(resolved) = &evaluation.dynamic
                 && resolved.state.uncaptured()
             {
-                uncaptured.insert(name.to_owned(), resolved.describe());
+                uncaptured.insert(name, resolved.describe());
             }
         }
         uncaptured.into_iter().collect()
@@ -728,12 +772,9 @@ impl VarScope {
     /// output. Return `None` if no layer declares the name.
     fn line(&self, name: &VarName, width: usize) -> Option<String> {
         let name = name.as_str();
-        let resolved = self.lookup(name)?;
-        let dynamic = self
-            .evaluated
-            .borrow()
-            .get(name)
-            .and_then(|evaluation| evaluation.dynamic.clone());
+        let (resolved, dynamic) = self.evaluation(name, |evaluation| {
+            (evaluation.resolved.clone(), evaluation.dynamic.clone())
+        })?;
         let mut declaring = self.declaring(name);
         let (origin, winner) = declaring.next()?;
         let value = match &resolved {

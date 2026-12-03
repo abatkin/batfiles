@@ -326,7 +326,10 @@ one flat scope, in which a name resolves the same way whatever declared it. The 
 seam below is. Each opened inclusion derives its own scope from that one, adding
 its `vars` overrides and the included remote's `[vars]`; the scope is held
 beside the records the inclusion contributed and decides every condition on
-them and resolves their templates. Conditions, templates, and precedence are
+them and resolves their templates. A derived scope keeps an `Rc` of the run's
+scope and evaluates only the names its two added layers win. Every other name
+is inherited: lookup, listings, and dynamic state read the run's memo entry, so
+a leaf value keeps its value or failure and is never evaluated again. Conditions, templates, and precedence are
 specified in [repoformat.md](../repoformat.md#conditions) and
 [environment.md](../environment.md#variable-precedence).
 
@@ -343,7 +346,9 @@ loads the cache if a dynamic declaration wins, so a malformed cache fails the
 command before anything is captured, and evaluates each declaration in that
 order into the scope's memo. One that a higher layer overrides is never
 evaluated, so it never captures. Static values, evaluated inclusion overrides,
-and dynamic declarations have no dependencies.
+inherited names, and dynamic declarations have no dependencies, so a derived
+scope's cycle lies among its remote's declarations alone, and the cache is
+loaded there only if one of those is dynamic.
 
 Lookup only reads the memo: every name a value reads was evaluated before it,
 and after priming every declared name is in it. Nothing nests on the native
@@ -365,7 +370,8 @@ variable; a capture runs with the resolver borrowed, since it reads none. A
 `vars`, as it is read. Each memo entry keeps its evaluation's record. `vars eval
 --no-refresh` evaluates against its own `Bindings` and follows the memo's
 records from that one, visiting each name once, and warns for each uncaptured
-dynamic variable it reaches.
+dynamic variable it reaches. A record is followed in the scope that made it, so
+an inherited entry's reads are the run's names, not the inclusion's.
 
 ## Centralized decisions
 

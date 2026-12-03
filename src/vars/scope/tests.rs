@@ -1,4 +1,5 @@
 use super::*;
+use crate::vars::dynamic::DynamicValueState;
 
 /// Host namespaces with an empty environment.
 fn host() -> HostNamespaces {
@@ -680,15 +681,24 @@ fn an_evaluation_records_the_variables_it_read_by_name() {
 
 #[test]
 fn a_cycle_in_an_inclusion_scope_names_the_inclusion() {
-    let base = templated([("a", "${x}")], []);
-    assert!(base.lookup("a").is_some_and(|it| it.is_err()));
-    let error = cycle(deriving(&base, [("x", "${a}")], []));
+    let base = templated([("leaf", "${a}")], []);
+    let error = cycle(deriving(&base, [("a", "${b}"), ("b", "${a}")], []));
     assert!(
         error.starts_with(&format!(
-            "{CORP}: variables refer to each other in a cycle: a -> x -> a;"
+            "{CORP}: variables refer to each other in a cycle: a -> b -> a;"
         )),
         "{error}"
     );
+}
+
+#[test]
+fn a_remote_declaration_reading_a_leaf_value_that_reads_it_inherits_the_leafs_failure() {
+    let base = templated([("a", "${x}")], []);
+    let scope = deriving(&base, [("x", "${a}"), ("y", "ok")], []).expect("no cycle across scopes");
+    assert_eq!(reason(&base, "a"), "`x` is not declared");
+    assert_eq!(reason(&scope, "a"), "`x` is not declared");
+    assert_eq!(reason(&scope, "x"), "reads `a`: `x` is not declared");
+    assert_eq!(get(&scope, "y").as_deref(), Some("ok"));
 }
 
 #[test]
@@ -734,11 +744,67 @@ fn an_override_is_evaluated_in_the_leaf_scope() {
 }
 
 #[test]
-fn each_scope_evaluates_a_leaf_template_against_its_own_values() {
+fn an_inclusion_inherits_a_leaf_value_and_evaluates_its_remotes_against_its_overrides() {
     let base = templated([("email", "me@${profile}"), ("profile", "personal")], []);
-    let scope = derived(&base, [("profile", "work")]);
+    let scope = derived_from(&base, [("label", "team-${profile}")], [("profile", "work")]);
     assert_eq!(get(&base, "email").as_deref(), Some("me@personal"));
-    assert_eq!(get(&scope, "email").as_deref(), Some("me@work"));
+    assert_eq!(get(&scope, "email").as_deref(), Some("me@personal"));
+    assert_eq!(get(&scope, "profile").as_deref(), Some("work"));
+    assert_eq!(get(&scope, "label").as_deref(), Some("team-work"));
+    assert!(
+        !scope.evaluated.borrow().contains_key("email"),
+        "evaluated again"
+    );
+}
+
+#[test]
+fn an_inherited_value_is_listed_as_the_leaf_evaluated_it() {
+    let base = templated([("email", "me@${profile}"), ("profile", "personal")], []);
+    let scope = derived_from(&base, [("email", "remote")], [("profile", "work")]);
+    assert_eq!(
+        override_lines(&scope),
+        [
+            "email   = \"me@personal\" (batfiles.toml, template \"me@${profile}\"; over \
+             batfiles.toml of include-remote `corp`)",
+            "profile = \"work\" (include-remote `corp`; over batfiles.toml)",
+        ]
+    );
+}
+
+#[test]
+fn a_leaf_template_keeps_the_leafs_failure_where_a_remote_declares_what_it_read() {
+    let base = templated([("greeting", "hi ${team}")], []);
+    let scope = derived_from(&base, [("team", "platform")], []);
+    assert_eq!(get(&scope, "team").as_deref(), Some("platform"));
+    assert_eq!(reason(&scope, "greeting"), "`team` is not declared");
+}
+
+#[test]
+fn an_uncaptured_read_is_followed_in_the_scope_that_read_it() {
+    let base = templated([("email", "me@${profile}"), ("profile", "personal")], []);
+    base.evaluated
+        .borrow_mut()
+        .get_mut("profile")
+        .expect("evaluated")
+        .dynamic = Some(ResolvedDynamicVar {
+        value: None,
+        kind: "command",
+        state: DynamicValueState::Stale {
+            age: std::time::Duration::ZERO,
+            marked: true,
+        },
+    });
+    let scope = derived(&base, [("profile", "work")]);
+    let reads = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+    let uncaptured = scope.uncaptured_reads(&reads(&["email"]));
+    assert_eq!(
+        uncaptured
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["profile"]
+    );
+    assert!(scope.uncaptured_reads(&reads(&["profile"])).is_empty());
 }
 
 #[test]

@@ -99,6 +99,12 @@ An override cannot read the included remote's own `[vars]`. One that cannot be
 evaluated has [no value](../repoformat.md#variables-with-no-value) in the
 inclusion's scope; a value that does not parse is a load error.
 
+An override changes what the remote's `[vars]` and contributed records read,
+not the leaf's other variables: the leaf works those out once, and the inclusion
+keeps them. With leaf `email = "me@${profile}"` and `profile = "personal"`,
+overriding `profile = "work"` leaves `email` as `me@personal` in the inclusion.
+Override `email` too to change it there.
+
 ## Variables an included remote declares
 
 An included manifest may declare its own static or dynamic `[vars]`, using the
@@ -107,7 +113,11 @@ that inclusion's [scope](../environment.md#variable-precedence), so the leaf and
 this machine can override them without knowing they exist. They never decide the
 inclusion's own condition or the remote's, which use the leaf scope. Its string
 values are templates evaluated in the inclusion's scope, so they can read the
-leaf's variables and the inclusion's overrides as well as their own.
+leaf's variables and the inclusion's overrides as well as their own. The leaf's
+values cannot read them: a leaf value reads a variable only the remote declares
+as undeclared, and the inclusion keeps what it gave, whether no value from a
+bare read or an empty string from `vars.<name>`; see
+[scope and precedence](../environment.md#variable-precedence).
 
 Remote command declarations require [`allow-dynamic-vars`](../repoformat.md#git);
 without it they declare nothing. Remote
@@ -142,10 +152,12 @@ the permission, reading `env` there fails the lookup, and the variable has no
 value, with no warning until something reads it by its bare name; a literal URL
 works either way.
 
-Conditions and leaf templates need no permission, and a leaf `[vars]` value may
-read `env` wherever it is evaluated, inside an inclusion included. Any leaf
-variable is visible to every inclusion, so one that reads `env` hands that value
-to every remote. To give one inclusion one environment value without
+Conditions and leaf templates need no permission. A leaf `[vars]` value reads
+`env` in the leaf scope, and every inclusion keeps the result, so a leaf
+variable that reads `env` hands that value to every remote. A remote cannot
+steer that value: its `[vars]` never feed a leaf value, so with leaf
+`url = "https://${host}/?t=${env.TOKEN}"` and no leaf `host`, a remote that
+declares `host` does not choose where the token goes; `url` has no value. To give one inclusion one environment value without
 `allow-env-templates`, pass it through that inclusion's `vars`, which are
 evaluated in the leaf's scope:
 

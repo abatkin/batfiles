@@ -604,8 +604,8 @@ dest = "~/{dest}"
     origin
 }
 
-/// A leaf declaring `leaf_vars`, creating `~/leaf-${email}`, and including `origin` with
-/// `fields` on the inclusion and `permissions` on the remote.
+/// A leaf declaring `leaf_vars` and including `origin` with `fields` on the inclusion and
+/// `permissions` on the remote.
 fn including(origin: &BareRepo, leaf_vars: &str, fields: &str, permissions: &str) -> Tree {
     let tree = Tree::new();
     tree.write_manifest(&format!(
@@ -650,17 +650,70 @@ fn an_override_indexing_vars_by_an_expression_is_refused() {
     assert!(!tree.home("remote").exists(), "{stderr}");
 }
 
+/// A remote declaring `remote_vars` and creating `~/<dest>` for each of `dests`.
+fn remote_creating(remote_vars: &str, dests: &[&str]) -> BareRepo {
+    let actions: String = dests
+        .iter()
+        .map(|dest| format!("\n[[actions]]\ntype = \"create-dir\"\ndest = \"~/{dest}\"\n"))
+        .collect();
+    let origin = BareRepo::new();
+    origin.publish(
+        "batfiles.toml",
+        &format!("[vars]\n{remote_vars}\n{actions}"),
+        "a remote",
+    );
+    origin
+}
+
 #[test]
-fn a_leaf_template_evaluated_in_an_inclusion_reads_its_override() {
-    let origin = remote("", "${email}", "");
+fn an_inclusion_reads_its_override_and_inherits_what_the_leaf_built_from_its_own_value() {
+    let origin = remote_creating(
+        "label = \"team-${profile}\"",
+        &["${profile}", "${email}", "${label}"],
+    );
     let tree = including(
         &origin,
         "email = \"me@${profile}\"\nprofile = \"personal\"",
         "vars = { profile = \"work\" }",
         "",
     );
-    let stderr = sync(&tree, &[]);
-    assert!(tree.home("me@work").is_dir(), "{stderr}");
+    let stderr = sync(&tree, &["-vv"]);
+    assert!(tree.home("work").is_dir(), "{stderr}");
+    assert!(tree.home("me@personal").is_dir(), "{stderr}");
+    assert!(tree.home("team-work").is_dir(), "{stderr}");
+    assert!(!tree.home("me@work").exists(), "{stderr}");
+    assert!(
+        stderr
+            .contains("label   = \"team-work\" (batfiles.toml of include-remote `corp`, template"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_leaf_template_needing_a_remote_name_keeps_its_failure_in_the_inclusion() {
+    let origin = remote_creating(
+        "team = \"platform\"",
+        &["${team}", "${label}", "${greeting}"],
+    );
+    let tree = including(
+        &origin,
+        "greeting = \"hi-${team}\"\nlabel = \"team-${vars.team}\"",
+        "",
+        "",
+    );
+    let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+    let stderr = stderr_of(&assertion);
+    assert!(tree.home("platform").is_dir(), "{stderr}");
+    assert!(tree.home("team-").is_dir(), "{stderr}");
+    assert!(!tree.home("team-platform").exists(), "{stderr}");
+    assert!(!tree.home("hi-platform").exists(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "dest \"~/${greeting}\" cannot be evaluated at character 5: `greeting` has no value \
+             (`team` is not declared)"
+        ),
+        "{stderr}"
+    );
 }
 
 #[test]

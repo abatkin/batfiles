@@ -706,21 +706,23 @@ remote = "broken"
     );
 }
 
-/// A leaf declaring the counted `profile` and `b`, which reads `a`, with one action, then an
-/// inclusion of a remote that declares the counted `team` beside `a`, which reads `b`.
-fn including_a_cycle() -> (BareRepo, Tree) {
+/// A leaf declaring the counted `profile` and `leaf_vars`, with one action, then an inclusion of
+/// a remote that declares the counted `team` beside `remote_vars`.
+fn including_with(leaf_vars: &str, remote_vars: &str) -> (BareRepo, Tree) {
     let origin = BareRepo::new();
     origin.publish(
         "batfiles.toml",
-        r#"[vars]
-team = { command = "echo remote >> ../../runs; printf platform" }
-a = "${b}"
+        &format!(
+            r#"[vars]
+team = {{ command = "echo remote >> ../../runs; printf platform" }}
+{remote_vars}
 
 [[actions]]
 type = "create-dir"
 dest = "~/team"
-"#,
-        "a remote whose variable reads the leaf's, which reads it",
+"#
+        ),
+        "a remote whose variables read each other",
     );
     let tree = Tree::new();
     tree.write_manifest(&format!(
@@ -731,7 +733,7 @@ allow-dynamic-vars = true
 
 [vars]
 profile = {COUNTED}
-b = "${{vars.a}}"
+{leaf_vars}
 
 [[actions]]
 type = "create-dir"
@@ -747,8 +749,25 @@ remote = "corporate"
 }
 
 #[test]
-fn a_cycle_across_a_remote_and_the_leaf_names_the_inclusion_and_keeps_the_leaf_capture() {
-    let (_origin, tree) = including_a_cycle();
+fn a_remote_declaration_reading_a_leaf_value_that_reads_it_has_the_leafs_failure() {
+    let (_origin, tree) = including_with("b = \"${a}\"", "a = \"${b}\"");
+    let stderr = sync(&tree, &["-vv"]);
+    assert!(tree.home("first").is_dir(), "{stderr}");
+    assert!(tree.home("team").is_dir(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "a    = no value (batfiles.toml of include-remote action 2 of remote \
+             `corporate`, template \"${b}\", reads `b`: `a` is not declared)"
+        ),
+        "{stderr}"
+    );
+    let runs = fs::read_to_string(tree.path("repo/runs")).unwrap_or_default();
+    assert_eq!(runs, "ran\nremote\n", "{stderr}");
+}
+
+#[test]
+fn a_cycle_in_an_inclusion_fails_before_its_commands_run_and_keeps_the_leaf_capture() {
+    let (_origin, tree) = including_with("", "a = \"${b}\"\nb = \"${a}\"");
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
     let stderr = stderr_of(&assertion);
     assert!(
