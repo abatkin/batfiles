@@ -161,6 +161,45 @@ fn a_template_that_does_not_parse_fails_before_the_manifest_is_read() {
 }
 
 #[test]
+fn vars_that_names_no_variable_is_refused_before_the_manifest_is_read() {
+    let tree = leaf("this is not a manifest");
+    for (template, quoted, position) in [
+        ("${vars[which]}", "vars", "character 3"),
+        ("x${vars[0]}", "vars[0]", "character 4"),
+        ("${[vars][0].b}", "vars", "character 4"),
+        ("${(vars)[0]}", "(vars)[0]", "character 4"),
+    ] {
+        let stderr = refused(&tree, &[template, "--no-manifest-vars"]);
+        assert!(
+            stderr.contains(&format!(
+                "vars eval: template {template:?} is not a valid template: `{quoted}` must name \
+                 a variable: write `vars.<name>` or `vars['<name>']`; `vars` cannot be indexed \
+                 by an expression or used as a value at {position}"
+            )),
+            "{template}: {stderr}"
+        );
+        let stderr = refused(&tree, &[template]);
+        assert!(
+            stderr.contains("must name a variable"),
+            "{template}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_quoted_name_after_vars_and_a_computed_env_index_are_read() {
+    let tree = leaf(LEAF);
+    let assertion = tree
+        .batfiles()
+        .args(["vars", "eval", "${vars['profile']}-${env[vars.key]}"])
+        .args(["--var", "key=BATFILES_TEST_EVAL"])
+        .env("BATFILES_TEST_EVAL", "set")
+        .assert()
+        .success();
+    assert_eq!(stdout_of(&assertion), "work-set\n");
+}
+
+#[test]
 fn a_parse_failure_quoting_a_line_break_stays_on_one_line() {
     let tree = leaf(LEAF);
     let stderr = refused(&tree, &["${'a\\\nb'}"]);

@@ -703,7 +703,8 @@ User variables are string-valued bare identifiers. Reserved namespaces
 [`facts`](environment.md#host-facts),
 [`env`](environment.md#host-environment), and `vars` also return
 strings. Use member syntax for identifier-compatible keys (`facts.os`) or
-index syntax for any key (`env["XDG_CURRENT_DESKTOP"]`).
+index syntax for any key (`env["XDG_CURRENT_DESKTOP"]`). `vars` is always
+followed by a name; see [identifiers](#identifiers).
 
 ### Identifiers
 
@@ -721,7 +722,21 @@ when = "vars.work"                # false if undeclared
 when = "vars.work || vars.school"
 ```
 
-All variable names allow member syntax; index syntax is also accepted.
+`vars` must be followed by a variable's name, as `vars.<name>` or with the name
+quoted, `vars['<name>']`, in every condition and template. Anything else after
+`vars` is a load error reported like a syntax error, at the position of `vars`:
+an index computed by an expression or an integer (`vars[which]`, `vars[0]`), or
+`vars` used as a value (`f(vars)`, `[vars][0]`, `vars` alone). The variables a
+value reads must be named in its text, since that decides
+[the order values are evaluated in](#when-a-template-is-evaluated). To choose
+among variables, name each candidate in a dictionary:
+
+```toml
+pick = "${ {'a': vars.opt_a, 'b': vars.opt_b}[which] }"
+```
+
+`env` and `facts` accept any index that evaluates to a string, including a
+computed one (`env[name]`); an integer index fails evaluation.
 [Precedence](environment.md#variable-precedence) chooses each user value.
 
 ### Truthiness
@@ -748,9 +763,9 @@ is skipped, with [a warning](cmdline.md#exclusion-reporting) that permits
 [continuation](cmdline.md#execution-failures). Diagnostics include the condition
 and remedy but never the offending value.
 
-A condition reading variables that
-[refer to each other in a cycle, or nest too deeply](#when-a-template-is-evaluated),
-fails the command instead.
+Variables that
+[refer to each other in a cycle](#when-a-template-is-evaluated) fail the command
+when their scope is built, before any condition reading them is evaluated.
 [Selection](cmdline.md#selection-by-command) determines when action conditions
 are evaluated or waived. Bootstrap conditions are evaluated only when their
 candidates are offered.
@@ -830,24 +845,37 @@ overrides is never evaluated: with `--var b=x`, `b = "${a}"` does not run. Each
 inclusion that overrides `profile`, the leaf's `email = "me@${profile}"` reads
 the override. A value is evaluated at most once per scope.
 
-A value that reads itself, directly or through other variables, fails every
-command whose scope holds it, before any action runs, naming the variables in
-the order they were read:
+Within a scope, each value is evaluated after every variable its text names,
+wherever either is declared. Batfiles takes the scope's variables in name
+order; for each not yet evaluated, it first evaluates, the same way, each
+variable its value names, in name order, and then the value itself. With
+`a = "${z}"`, `y = "1"`, and `z = "2"`, the order is `z`, `a`, `y`. The order
+comes from the text, not from what an evaluation happens to read, so a name in
+an operand that `&&` or `||` would skip still counts. A chain of values may be
+any length.
+
+A value that names itself, directly or through other variables, fails every
+command whose scope holds it, before anything in that scope is evaluated,
+naming the variables in a chain:
 
 ```text
-error: variables refer to each other in a cycle: path -> path; a [vars] value cannot read itself, directly or through other variables
+error: variables refer to each other in a cycle: path -> path; a variable's value cannot read itself, directly or through other variables, even in an operand that && or || would skip
 ```
 
-As a safeguard no real manifest should approach, batfiles also stops a read
-nested more than 100 evaluations deep, such as `v1 = "${v2}"`, `v2 = "${v3}"`,
-and so on, and fails the command the same way:
+Only the values in force count: `a = "${false && b}"` with `b = "${a}"` is a
+cycle, and so is `a = "${b}"` with `b = "${a}"`, unless `--var b=x` overrides
+`b`. An inclusion's scope can hold a cycle the leaf's does not, through the
+included manifest's variables and the leaf's (remote `a = "${b}"`, leaf
+`b = "${vars.a}"`); its error starts with the inclusion's label:
 
 ```text
-error: variables nest too deeply: v1 -> v2 -> ... -> v101; batfiles stops at 100 nested evaluations
+error: include-remote `corp`: variables refer to each other in a cycle: a -> b -> a; ...
 ```
 
-Values captured before a cycle or this safeguard fails the command are still
-[saved](state.md#lifecycle).
+A cycle stops its scope before any of its
+[dynamic variables](#dynamic-variables) is captured. Values the leaf or an
+earlier inclusion captured before a later inclusion's cycle fails the command
+are still [saved](state.md#lifecycle).
 
 ### When a template cannot be used
 

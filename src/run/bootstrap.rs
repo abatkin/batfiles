@@ -109,11 +109,9 @@ impl BootstrapDecisions {
 
         if offered {
             for (kind, name, gate) in entries(candidates) {
-                let exclusion = match gate {
-                    Some(gate) => gate.exclusion(bindings, Some(NOT_DISABLED))?,
-                    None => None,
-                };
-                if let Some(exclusion) = exclusion {
+                if let Some(exclusion) =
+                    gate.and_then(|gate| gate.exclusion(bindings, Some(NOT_DISABLED)))
+                {
                     exclusion.report_heading(reporter, &heading(kind, name));
                     continue;
                 }

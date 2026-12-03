@@ -382,7 +382,7 @@ Condition evaluation failures also warn and skip the affected action or entry
 without making the command fail. The [condition rules](repoformat.md#when-a-condition-cannot-be-evaluated)
 define this fail-closed behavior; [exclusion reporting](#exclusion-reporting)
 defines the action warning format.
-[Variables that refer to each other in a cycle, or nest too deeply](repoformat.md#when-a-template-is-evaluated),
+[Variables that refer to each other in a cycle](repoformat.md#when-a-template-is-evaluated)
 are the exception: they stop the command with status 1 when their scope is
 built, before any action runs, whether or not anything reads them.
 

@@ -18,12 +18,8 @@ fn vars(bindings: &[(&str, &str)]) -> Rc<VarScope> {
             )
         })
         .collect();
-    Rc::new(VarScope::stack(
-        manifest,
-        BTreeMap::new(),
-        BTreeMap::new(),
-        &[],
-    ))
+    VarScope::layered(manifest, BTreeMap::new(), BTreeMap::new(), &[], &host(&[]))
+        .expect("literal values prime")
 }
 
 fn host(environment: &[(&str, &str)]) -> HostNamespaces {
@@ -259,4 +255,41 @@ fn a_literal_is_returned_without_evaluation_or_checks() {
         resolved("~/$${env.HOME}", EnvAccess::DeniedBy(&remote)).expect("it resolves"),
         "~/${env.HOME}"
     );
+}
+
+#[test]
+fn the_variables_a_template_reads_are_named_by_its_text() {
+    let value = template("${a}${vars.b}${vars['c'].length}${(vars).d[k]}${env.HOME}${facts.os}");
+    assert_eq!(
+        value.variables().into_iter().collect::<Vec<_>>(),
+        ["a", "b", "c", "d", "k"]
+    );
+}
+
+#[test]
+fn vars_not_followed_by_a_name_does_not_parse() {
+    for (source, quoted, position) in [
+        ("${vars[which]}", "vars", "character 3"),
+        ("${vars[-1]}", "vars[-1]", "character 3"),
+        ("${(vars)[0]}", "(vars)[0]", "character 4"),
+        (
+            "${(\n vars\n)[0]}",
+            "(\\n vars\\n)[0]",
+            "line 2, character 2",
+        ),
+        ("${f(vars)}", "vars", "character 5"),
+        (
+            "a\nb ${ (vars)['x'] + vars }",
+            "vars",
+            "line 2, character 20",
+        ),
+    ] {
+        let value = TemplateString::from(source.to_owned());
+        let error = value.syntax().expect_err("refused").to_string();
+        assert!(
+            error.contains(&format!("`{quoted}` must name a variable"))
+                && error.ends_with(&format!(" at {position}")),
+            "{source:?}: {error}"
+        );
+    }
 }

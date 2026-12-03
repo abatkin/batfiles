@@ -125,8 +125,8 @@ work    = no value (batfiles.toml, template "${nope}", `nope` is not declared)
 
 An inclusion's override shows the same way under its block. A listing or `-vv`,
 like any other command, fails on
-[variables that refer to each other in a cycle, or nest too deeply](../repoformat.md#when-a-template-is-evaluated),
-even when nothing reads them.
+[variables that refer to each other in a cycle](../repoformat.md#when-a-template-is-evaluated),
+even when nothing reads them, and prints none of that scope's variables.
 
 `command` and `github-release` mean captured now; cache ages use the largest
 whole unit. Under `--no-refresh`, stale entries say `stale, cached 2d ago`,
@@ -200,12 +200,14 @@ A stale value is still used; otherwise the variable has
 [no value](../repoformat.md#variables-with-no-value). The warning is printed
 whether or not the template can then be evaluated.
 
-A template that does not parse fails before anything else is read. One that
-cannot be evaluated exits 1 with the reason a template field would give, naming
+A template that does not parse fails before anything else is read, and so does
+one that reads [`vars` without a name](../repoformat.md#identifiers), such as
+`${vars[which]}`. One that cannot be evaluated exits 1 with the reason a template field would give, naming
 variables but never values, and prints nothing on standard output. So does a
 leaf whose
-[variables refer to each other in a cycle, or nest too deeply](../repoformat.md#when-a-template-is-evaluated),
-whether or not the template reads them.
+[variables refer to each other in a cycle](../repoformat.md#when-a-template-is-evaluated),
+whether or not the template reads them, before any dynamic variable is
+captured.
 
 ## `vars refresh`
 

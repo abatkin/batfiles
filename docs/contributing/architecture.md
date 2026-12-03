@@ -176,9 +176,9 @@ Code names follow these terms beside the user-facing ones:
 A run proceeds in this order:
 
 1. Load the leaf manifest, capture host inputs, and build the leaf's scope,
-   which works out every variable in force — running the leaf's dynamic
-   variables — then save what was captured, and only then fail on a cycle or
-   over-deep read.
+   which fails on a cycle before anything is evaluated, then works out every
+   variable in force — running the leaf's dynamic variables — and save what was
+   captured.
 2. For `clone` and `sync --bootstrap`, [adopt](../state.md#bootstrap-adoption)
    the bootstrap policy, which writes `disabled.toml` before it is read, or
    under `--dry-run` hands the run the lists it would have written.
@@ -331,16 +331,26 @@ specified in [repoformat.md](../repoformat.md#conditions) and
 [environment.md](../environment.md#variable-precedence).
 
 A manifest's layer holds its templates and its dynamic declarations, both
-unevaluated. A scope is primed when it is built: it looks up every name it
-declares, so that execution only reads settled values. Lookup is lazy and
-memoized per scope, which is what puts dependencies in order, with no
-topological sort. A dynamic declaration in force resolves through the same
-lookup as a template, under the same chain of evaluations in progress, so it
-counts toward cycles and the nesting guard. One that a higher layer overrides is
-never looked up, so it never captures. Priming loads the cache first if any
-dynamic declaration wins, so a malformed cache fails the command before
-anything is captured; it records a cycle or over-deep read without returning
-it, so each caller saves the resolver before it calls `check_reads`.
+unevaluated. A scope is primed before its constructor returns it, so execution
+only reads settled values. Priming orders the declarations in force by what
+their text names: each winning template's `references()` give its
+dependencies, `vars.<name>` and `vars['<name>']` by the name, `env` and `facts`
+none, and any other root itself. Parsing refuses any other read of `vars`, so
+the list is complete. A loop-based depth-first search over the names in order,
+visiting dependencies in order, gives the evaluation order as its post-order,
+or a cycle as the search's path, before anything is evaluated. Priming then
+loads the cache if a dynamic declaration wins, so a malformed cache fails the
+command before anything is captured, and evaluates each declaration in that
+order into the scope's memo. One that a higher layer overrides is never
+evaluated, so it never captures. Static values, evaluated inclusion overrides,
+and dynamic declarations have no dependencies.
+
+Lookup only reads the memo: every name a value reads was evaluated before it,
+and after priming every declared name is in it. Nothing nests on the native
+stack, however long a chain, and an expression's own depth costs none either,
+so the command runs on the platform's main thread. The memo sits in a
+`RefCell`, since the `vars` namespace closure owns an `Rc` of the scope; it is
+borrowed only between evaluations.
 
 One `DynamicVarResolver` per command owns the cache, and memoizes each
 declaration's result by its key, so a leaf declaration resolves once however
@@ -351,23 +361,11 @@ must be `'static`: it owns its settings, including cloned `HostNamespaces` and
 variable; a capture runs with the resolver borrowed, since it reads none. A
 `github-url` evaluates against `env` and `facts` alone.
 
-Each memo entry records the variables its evaluation read itself. `vars eval
---no-refresh` follows those records from its template's reads, visiting each
-name once, and warns for each uncaptured dynamic variable it reaches. The
-records are for that warning only.
-
-A read nested inside another evaluation recurses: the evaluator's lookup
-evaluates the variable it reads, inside the evaluator that asked for it, and so
-on down a chain. Each evaluator uses a fixed amount of native stack however
-deeply its expression nests, so the stack a chain needs grows with the number of
-evaluations in progress alone. A scope stops at 100 nested evaluations. At that
-limit, a debug build uses between 1 and 2 MiB and a release build under 1 MiB.
-`main` runs the command on a thread with a 128 MiB stack, whatever the platform
-gives the main thread (1 MiB on Windows); the stack is reserved, not committed,
-so a command touches only what it uses. A scope records a
-cycle or an over-deep read rather than returning it, since the expression
-evaluator's lookups cannot fail; every condition and template field checks the
-scope afterwards and fails the command.
+`Bindings` records each variable read through it, by bare name or through
+`vars`, as it is read. Each memo entry keeps its evaluation's record. `vars eval
+--no-refresh` evaluates against its own `Bindings` and follows the memo's
+records from that one, visiting each name once, and warns for each uncaptured
+dynamic variable it reaches.
 
 ## Centralized decisions
 

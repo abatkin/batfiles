@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use super::*;
 use crate::manifest::condition::HostNamespaces;
 use crate::output::Verbosity;
@@ -97,7 +95,9 @@ fn decided_with(
     vars: &[(&str, &str)],
     waivers: TargetWaivers,
 ) -> Option<Exclusion> {
-    let variables = Rc::new(VarScope::stack(
+    let empty = Environment::from_pairs(std::iter::empty::<(&str, &str)>());
+    let host = HostNamespaces::capture(&empty);
+    let variables = VarScope::layered(
         vars.iter()
             .map(|(name, value)| {
                 (
@@ -109,13 +109,11 @@ fn decided_with(
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
-    ));
-    let empty = Environment::from_pairs(std::iter::empty::<(&str, &str)>());
-    let host = HostNamespaces::capture(&empty);
+        &host,
+    )
+    .expect("literal values prime");
     let bindings = Bindings::new(&variables, &host);
-    selection
-        .decide(record.subject(), &bindings, waivers, Some(NOT_INSTALLED))
-        .expect("no cycle")
+    selection.decide(record.subject(), &bindings, waivers, Some(NOT_INSTALLED))
 }
 
 /// Return the reason for a [`Deliberate`](Exclusion::Deliberate) exclusion; panic on
@@ -621,7 +619,9 @@ fn entry_disposition(
         group_address: None,
         gate: Some(Gate::When(&condition)),
     };
-    let variables = Rc::new(VarScope::stack(
+    let empty = Environment::from_pairs(std::iter::empty::<(&str, &str)>());
+    let host = HostNamespaces::capture(&empty);
+    let variables = VarScope::layered(
         BTreeMap::from([(
             VarName::try_from("work".to_owned()).expect("valid name"),
             crate::vars::scope::VarValue::Static("false".to_owned()),
@@ -629,12 +629,10 @@ fn entry_disposition(
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
-    ));
-    let empty = Environment::from_pairs(std::iter::empty::<(&str, &str)>());
-    let host = HostNamespaces::capture(&empty);
-    selection
-        .entry_disposition(entry, list, &Bindings::new(&variables, &host))
-        .expect("no cycle")
+        &host,
+    )
+    .expect("literal values prime");
+    selection.entry_disposition(entry, list, &Bindings::new(&variables, &host))
 }
 
 fn reason_of(disposition: Disposition) -> Option<String> {

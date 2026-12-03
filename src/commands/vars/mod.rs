@@ -175,12 +175,13 @@ fn list_leaf(
     reporter: &Reporter,
 ) -> Result<(), Error> {
     let host = HostNamespaces::capture(env);
-    leaf_scope(roots, env, &[], policy, &host, reporter)?.list(&host, reporter)
+    leaf_scope(roots, env, &[], policy, &host, reporter)?.list(reporter);
+    Ok(())
 }
 
 /// The leaf's scope, with `cli` as its `--var` layer. Resolve the manifest's winning dynamic
-/// declarations using `policy` and save captured values to the cache, then fail on a cycle or
-/// excessive nesting; the caller holds the run lock unless `policy` captures nothing.
+/// declarations using `policy` and save captured values to the cache; the caller holds the run
+/// lock unless `policy` captures nothing. A cycle fails before anything is captured.
 fn leaf_scope(
     roots: &Roots,
     env: &Environment,
@@ -195,7 +196,6 @@ fn leaf_scope(
     let leaf = dynamic.layer(&manifest.vars, Tree::Leaf, roots.batfiles_repo.clone());
     let scope = VarScope::resolve(leaf, &roots.machine, env, cli, host, reporter)?;
     dynamic.save();
-    scope.check_reads()?;
     Ok(scope)
 }
 
@@ -203,8 +203,9 @@ fn leaf_scope(
 /// variable environment layer.
 fn list_machine(state: &MachineRoots, env: &Environment, reporter: &Reporter) -> Result<(), Error> {
     let machine = MachineVars::load(&state.machine_vars_path())?;
-    let scope = VarScope::stack(BTreeMap::new(), machine.values, BTreeMap::new(), &[]);
-    Rc::new(scope).list(&HostNamespaces::capture(env), reporter)
+    let host = HostNamespaces::capture(env);
+    VarScope::layered(BTreeMap::new(), machine.values, BTreeMap::new(), &[], &host)?.list(reporter);
+    Ok(())
 }
 
 #[cfg(test)]

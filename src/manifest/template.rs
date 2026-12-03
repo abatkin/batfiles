@@ -19,7 +19,7 @@ use simple_expressions::types::value::Value;
 
 use crate::error::Error;
 use crate::manifest::check::{ValueError, ValueRule};
-use crate::manifest::condition::{Bindings, COERCIONS, EvalError, Position, SyntaxError};
+use crate::manifest::condition::{self, Bindings, COERCIONS, EvalError, Position, SyntaxError};
 use crate::manifest::item::ItemId;
 
 /// The reserved namespace of host environment variables.
@@ -61,6 +61,17 @@ impl TemplateString {
             .collect()
     }
 
+    /// The variables the value's expressions read by name, such as `profile` in `${profile}`
+    /// and `x` in `${vars.x}`, sorted. `env` and `facts` are not variables. None if it does not
+    /// parse.
+    pub fn variables(&self) -> BTreeSet<&str> {
+        self.parsed
+            .iter()
+            .flat_map(Template::references)
+            .filter_map(|reference| condition::variable(&reference))
+            .collect()
+    }
+
     /// The value, evaluated against `bindings` with `env` as `env` permits, and checked
     /// against `rule`. A literal value was checked when its manifest loaded and is returned as
     /// is.
@@ -97,8 +108,12 @@ impl TemplateString {
 
 impl From<String> for TemplateString {
     fn from(source: String) -> Self {
-        let parsed =
-            Template::parse(&source).map_err(|error| SyntaxError::new("template", &source, &error));
+        let parsed = Template::parse(&source)
+            .map_err(|error| SyntaxError::new("template", &source, &error))
+            .and_then(|template| {
+                condition::check_vars("template", &source, template.references())?;
+                Ok(template)
+            });
         Self { source, parsed }
     }
 }
@@ -240,22 +255,21 @@ impl<'a, 'b> Resolver<'a, 'b> {
     }
 
     /// `value`, written in `field`, evaluated and checked against `rule`. Failures are
-    /// [`Error::Template`], or [`Error::VariableCycle`] or [`Error::VariableDepth`] when the
-    /// variables it reads refer to each other in a cycle or nest too deeply.
+    /// [`Error::Template`].
     pub fn field<'t>(
         &self,
         field: &'static str,
         value: &'t TemplateString,
         rule: ValueRule,
     ) -> Result<Cow<'t, str>, Error> {
-        let resolved = value.resolve(rule, &self.scope);
-        self.scope.bindings.check_reads()?;
-        resolved.map_err(|source| Error::Template {
-            record: self.record.to_owned(),
-            field,
-            template: value.source().to_owned(),
-            source: Box::new(source),
-        })
+        value
+            .resolve(rule, &self.scope)
+            .map_err(|source| Error::Template {
+                record: self.record.to_owned(),
+                field,
+                template: value.source().to_owned(),
+                source: Box::new(source),
+            })
     }
 
     /// [`Self::field`] for a field that may be absent.

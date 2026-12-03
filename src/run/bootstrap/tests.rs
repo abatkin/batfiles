@@ -3,7 +3,6 @@ use crate::manifest::condition::HostNamespaces;
 use crate::output::Verbosity;
 use crate::vars::scope::VarScope;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 /// Create a reporter that suppresses informational output.
 fn quiet() -> Reporter {
@@ -96,13 +95,9 @@ fn adopt_in(
             )
         })
         .collect();
-    let variables = Rc::new(VarScope::stack(
-        values,
-        BTreeMap::new(),
-        BTreeMap::new(),
-        &[],
-    ));
     let host = HostNamespaces::capture(&env([]));
+    let variables = VarScope::layered(values, BTreeMap::new(), BTreeMap::new(), &[], &host)
+        .expect("literal values prime");
     let roots = machine(dir);
     let adopted = bootstrap
         .adopt(

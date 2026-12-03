@@ -448,10 +448,9 @@ fn run_pipeline(
         &host,
         reporter,
     )?;
-    // Save leaf captures even if a later phase fails, including the cycle check.
+    // Save leaf captures even if a later phase fails.
     dynamic.save();
-    scope.check_reads()?;
-    scope.report(&host, reporter)?;
+    scope.report(reporter);
     let bindings = Bindings::new(&scope, &host);
 
     // Bootstrap defaults come only from the leaf manifest.
@@ -475,7 +474,7 @@ fn run_pipeline(
         reporter,
     );
 
-    let excluded_remotes = remotes::excluded(&manifest.remotes, &bindings)?;
+    let excluded_remotes = remotes::excluded(&manifest.remotes, &bindings);
     let context = RunContext::new(
         invocation.roots,
         invocation.mode,

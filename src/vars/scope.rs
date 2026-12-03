@@ -1,7 +1,7 @@
 //! Resolve variable values and origins from manifest, machine, environment,
 //! and CLI layers. Preserve shadowed declarations for provenance. A manifest's
 //! values are templates or dynamic declarations; a scope resolves every winning
-//! declaration when it is built, each once, in the order lookups reach them.
+//! declaration when it is built, each once, after the variables its text names.
 //! See [`docs/environment.md`](../../docs/environment.md#variable-precedence).
 
 use std::borrow::Cow;
@@ -25,10 +25,6 @@ use crate::vars::name::VarName;
 
 /// Verbosity level for variable-value reports (`-vv`).
 const DETAIL: u8 = 2;
-
-/// The most evaluations, of templates and dynamic declarations, that may be in progress inside
-/// each other: a guard against overflowing the stack, not a rule about chain length.
-pub(crate) const MAX_DEPTH: usize = 100;
 
 /// How a report names a manifest's `[vars]`. An included manifest's also names
 /// its inclusion.
@@ -82,15 +78,15 @@ pub(crate) enum VarValue {
     /// A literal string: written in a state file, the environment, or on the
     /// command line, or a manifest value with no `${...}` in it.
     Static(String),
-    /// A manifest's `[vars]` value, evaluated in the scope that first reads it, or an
-    /// inclusion's `vars` override that a higher layer overrides, never evaluated.
+    /// A manifest's `[vars]` value, evaluated in each scope where it wins, or an inclusion's
+    /// `vars` override that a higher layer overrides, never evaluated.
     Template(TemplateString),
     /// An inclusion's `vars` override, already evaluated in the leaf's scope.
     Evaluated {
         template: TemplateString,
         result: Resolved,
     },
-    /// A manifest's dynamic declaration, resolved in the scope that first reads it. One that
+    /// A manifest's dynamic declaration, resolved in each scope where it wins. One that
     /// produces no value still overrides the layers beneath it, and has no value.
     Dynamic(DynamicDeclaration),
 }
@@ -116,80 +112,112 @@ impl VarValue {
 /// A declared variable's value, or why it has none.
 pub(crate) type Resolved = Result<String, NoValue>;
 
-/// Why a declared variable has no value. The reason names variables, never values.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Why a declared variable has no value. The reason names variables, never values. Cloning it
+/// is cheap, and a template that has no value because it read a variable with none shares that
+/// variable's reason rather than copying it, so a chain of them takes memory in proportion to
+/// its length. The whole chain is written out only when the reason is displayed.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct NoValue {
-    reason: String,
+    cause: Rc<Cause>,
     /// Whether the reason is already in the listing, as a dynamic declaration's state.
     dynamic: bool,
+}
+
+/// One link of a [`NoValue`] reason: `` reads `y` `` followed by `y`'s own reason, or, at the
+/// end of the chain, the reason itself.
+struct Cause {
+    text: String,
+    next: Option<Rc<Cause>>,
 }
 
 impl NoValue {
     /// A dynamic declaration that produced no value.
     fn dynamic(resolved: &ResolvedDynamicVar) -> Self {
-        Self {
-            reason: resolved.describe(),
-            dynamic: true,
-        }
+        Self::reason(resolved.describe(), true)
     }
 
     /// A template that could not be evaluated.
     fn template(error: &TemplateError) -> Self {
-        let reason = match error {
+        let text = match error {
             TemplateError::Evaluation { error, .. } => match error {
                 EvalError::Undeclared { name } => format!("`{name}` is not declared"),
-                EvalError::NoValue { name, reason } => format!("reads `{name}`: {reason}"),
+                EvalError::NoValue { name, reason } => {
+                    return Self {
+                        cause: Rc::new(Cause {
+                            text: format!("reads `{name}`"),
+                            next: Some(Rc::clone(&reason.cause)),
+                        }),
+                        dynamic: false,
+                    };
+                }
                 other => other.to_string(),
             },
             other => other.to_string(),
         };
+        Self::reason(text, false)
+    }
+
+    /// A reason that is not the reason of another variable.
+    fn reason(text: String, dynamic: bool) -> Self {
         Self {
-            reason,
-            dynamic: false,
+            cause: Rc::new(Cause { text, next: None }),
+            dynamic,
         }
     }
 
-    /// A read its scope recorded as a [`FailedRead`], which makes the command fail.
-    fn failed(read: &FailedRead) -> Self {
-        let reason = match read {
-            FailedRead::Cycle(_) => "its value refers back to itself",
-            FailedRead::TooDeep(_) => "its evaluation nests too deeply",
-        };
-        Self {
-            reason: reason.to_owned(),
-            dynamic: false,
-        }
+    /// Each link of the reason, in order.
+    fn links(&self) -> impl Iterator<Item = &Cause> {
+        std::iter::successors(Some(&*self.cause), |cause| cause.next.as_deref())
     }
 }
 
-/// A read that fails the command, with the names in the order they were read.
-#[derive(Debug, Clone)]
-enum FailedRead {
-    /// A read of a variable already being evaluated; the chain ends with the repeated name.
-    Cycle(Vec<String>),
-    /// A read that would nest more than [`MAX_DEPTH`] evaluations; the chain ends with the
-    /// name that would exceed it.
-    TooDeep(Vec<String>),
-}
-
-impl FailedRead {
-    fn error(&self) -> Error {
-        match self {
-            Self::Cycle(chain) => Error::VariableCycle {
-                chain: chain.join(" -> "),
-            },
-            Self::TooDeep(chain) => Error::VariableDepth {
-                chain: chain.join(" -> "),
-                limit: MAX_DEPTH,
-            },
-        }
-    }
-}
-
-/// The reason alone, such as `command failed` or `` `nope` is not declared ``.
+/// The reason alone, such as `command failed`, `` `nope` is not declared ``, or
+/// `` reads `y`: `nope` is not declared ``.
 impl fmt::Display for NoValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.reason)
+        for (index, cause) in self.links().enumerate() {
+            if index > 0 {
+                f.write_str(": ")?;
+            }
+            f.write_str(&cause.text)?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for NoValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("NoValue").field(&self.to_string()).finish()
+    }
+}
+
+/// Compared link by link, without recursion.
+impl PartialEq for Cause {
+    fn eq(&self, other: &Self) -> bool {
+        let mut ours = std::iter::successors(Some(self), |cause| cause.next.as_deref());
+        let mut theirs = std::iter::successors(Some(other), |cause| cause.next.as_deref());
+        loop {
+            match (ours.next(), theirs.next()) {
+                (Some(ours), Some(theirs)) if ours.text == theirs.text => {}
+                (None, None) => return true,
+                _ => return false,
+            }
+        }
+    }
+}
+
+impl Eq for Cause {}
+
+/// Free a chain no other reason shares without recursion, however long it is.
+impl Drop for Cause {
+    fn drop(&mut self) {
+        let mut next = self.next.take();
+        while let Some(cause) = next {
+            next = match Rc::try_unwrap(cause) {
+                Ok(mut cause) => cause.next.take(),
+                Err(_) => None,
+            };
+        }
     }
 }
 
@@ -230,39 +258,27 @@ struct Evaluation {
     dynamic: Option<ResolvedDynamicVar>,
 }
 
-/// One evaluation in progress, and the variables it has read so far.
-#[derive(Debug)]
-struct Frame {
-    name: String,
-    reads: BTreeSet<String>,
-}
-
 /// Variable layers for one condition scope, stored in increasing precedence
-/// order, and the values read from them so far. A run has its own; inclusions
+/// order, and every declared name's value. A run has its own; inclusions
 /// may derive their own scopes.
 ///
-/// No borrow of the scope's own state is held across an evaluation, which can read variables.
+/// A scope is [primed](Self::prime) before it is returned, so reading a variable only reads
+/// what priming recorded.
 #[derive(Debug)]
 pub(crate) struct VarScope {
     layers: Vec<Layer>,
-    /// Each name read so far, by its winning declaration's evaluation.
+    /// Each declared name's winning declaration, evaluated. Borrowed only between evaluations.
     evaluated: RefCell<BTreeMap<String, Evaluation>>,
-    /// The evaluations in progress, outermost first.
-    active: RefCell<Vec<Frame>>,
-    /// The first read that fails the command.
-    failed: RefCell<Option<FailedRead>>,
 }
 
 impl VarScope {
     /// Read the machine and environment layers and stack them with the leaf's `[vars]`
     /// (`manifest`, as [`layer`](crate::vars::dynamic::DynamicVarResolver::layer) built it) and
-    /// every `--var` (`cli`, in written order), then [prime](Self::prime) the scope against
-    /// `host`.
+    /// every `--var` (`cli`, in written order), as [`layered`](Self::layered) does.
     ///
-    /// An unreadable or malformed `vars.toml` or dynamic-variable cache fails;
-    /// [`env_overrides`] warns about and drops unusable environment names. A cycle or
-    /// excessive nesting does not fail here: the caller saves the resolver, then calls
-    /// [`check_reads`](Self::check_reads).
+    /// An unreadable or malformed `vars.toml` fails, and so does whatever fails
+    /// [`layered`](Self::layered); [`env_overrides`] warns about and drops unusable environment
+    /// names.
     pub fn resolve(
         manifest: BTreeMap<VarName, VarValue>,
         roots: &MachineRoots,
@@ -273,13 +289,35 @@ impl VarScope {
     ) -> Result<Rc<Self>, Error> {
         let machine = MachineVars::load(&roots.machine_vars_path())?;
         let environment = env_overrides::overrides(env, reporter);
-        let scope = Rc::new(Self::stack(manifest, machine.values, environment, cli));
+        Self::layered(manifest, machine.values, environment, cli, host)
+    }
+
+    /// Stack four already-read layers in increasing precedence order, then
+    /// [prime](Self::prime) the scope against `host`. Fails as priming does.
+    pub fn layered(
+        manifest: BTreeMap<VarName, VarValue>,
+        machine: BTreeMap<VarName, String>,
+        environment: BTreeMap<VarName, String>,
+        cli: &[(VarName, String)],
+        host: &HostNamespaces,
+    ) -> Result<Rc<Self>, Error> {
+        let scope = Rc::new(Self::stack(manifest, machine, environment, cli));
         scope.prime(host)?;
         Ok(scope)
     }
 
-    /// Stack four already-read layers in increasing precedence order.
-    pub fn stack(
+    /// A scope that declares nothing.
+    pub fn empty() -> Rc<Self> {
+        Rc::new(Self::stack(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            &[],
+        ))
+    }
+
+    /// Stack four already-read layers in increasing precedence order, unprimed.
+    fn stack(
         manifest: BTreeMap<VarName, VarValue>,
         machine: BTreeMap<VarName, String>,
         environment: BTreeMap<VarName, String>,
@@ -298,8 +336,6 @@ impl VarScope {
         Self {
             layers,
             evaluated: RefCell::default(),
-            active: RefCell::default(),
-            failed: RefCell::default(),
         }
     }
 
@@ -310,10 +346,8 @@ impl VarScope {
     ///
     /// Each override in force is evaluated now, in this scope, reading `env` and the host
     /// namespaces in `host`; one that fails has no value. One a machine, environment, or
-    /// command-line value overrides is kept unevaluated, for provenance. Fails as
-    /// [`check_reads`](Self::check_reads) does for the variables an override reads, and on a
-    /// dynamic-variable cache that cannot be read. A cycle or excessive nesting in the derived
-    /// scope is left for its own [`check_reads`](Self::check_reads).
+    /// command-line value overrides is kept unevaluated, for provenance. Fails as priming the
+    /// derived scope does.
     ///
     /// Call on the run's base scope. Each scope contains at most one layer
     /// of each kind.
@@ -330,17 +364,14 @@ impl VarScope {
             .map(|(name, template)| {
                 let value = match VarValue::written(template) {
                     VarValue::Template(template) if !self.overridden_above_leaf(name) => {
-                        VarValue::Evaluated {
-                            result: self.evaluate(&template, EnvAccess::Allowed, host),
-                            template,
-                        }
+                        let (result, _) = self.evaluate(&template, EnvAccess::Allowed, host);
+                        VarValue::Evaluated { result, template }
                     }
                     unevaluated => unevaluated,
                 };
                 (name.clone(), value)
             })
             .collect();
-        self.check_reads()?;
         let mut layers = vec![Layer {
             origin: Origin::IncludedManifest(label.to_owned()),
             values: remote.clone(),
@@ -364,26 +395,134 @@ impl VarScope {
         Ok(scope)
     }
 
-    /// Look up every name this scope declares, against `host`, so that each winning template is
-    /// evaluated and each winning dynamic declaration resolved now. Before any lookup, load the
-    /// dynamic-variable cache if a dynamic declaration wins, and fail if it cannot be read. A
-    /// cycle or excessive nesting is recorded for [`check_reads`](Self::check_reads), not
-    /// returned.
+    /// Evaluate every name this scope declares, against `host`, each after the declared names
+    /// its winning declaration reads: each winning template is evaluated and each winning
+    /// dynamic declaration resolved now. Before anything is evaluated, fail with
+    /// [`Error::VariableCycle`] if winning declarations read each other in a cycle, then load
+    /// the dynamic-variable cache if a dynamic declaration wins, and fail if it cannot be read.
     fn prime(self: &Rc<Self>, host: &HostNamespaces) -> Result<(), Error> {
-        let names = self.names();
-        let winning_dynamic = names
-            .iter()
-            .find_map(|name| match self.winner(name.as_str()) {
-                Some(VarValue::Dynamic(declaration)) => Some(declaration),
-                _ => None,
-            });
+        let order = self.evaluation_order()?;
+        let winning_dynamic = order.iter().find_map(|name| match self.winner(name) {
+            Some(VarValue::Dynamic(declaration)) => Some(declaration),
+            _ => None,
+        });
         if let Some(declaration) = winning_dynamic {
             declaration.load_cache()?;
         }
-        for name in names {
-            self.lookup(name.as_str(), host);
+        for name in order {
+            let Some((layer, value)) = self.declaring_layers(name).next() else {
+                continue;
+            };
+            let evaluation = self.evaluate_declaration(layer, value, host);
+            self.evaluated
+                .borrow_mut()
+                .insert(name.to_owned(), evaluation);
         }
         Ok(())
+    }
+
+    /// Every declared name, each after the declared names its winning declaration reads: the
+    /// post-order of a depth-first search over the names in order, visiting each name's
+    /// dependencies in order. Fails with [`Error::VariableCycle`], naming the search's path, if
+    /// the declarations read each other in a cycle.
+    fn evaluation_order(&self) -> Result<Vec<&str>, Error> {
+        let names = self.names();
+        let mut done: BTreeSet<&str> = BTreeSet::new();
+        let mut order = Vec::with_capacity(names.len());
+        for root in names {
+            let root = root.as_str();
+            if done.contains(root) {
+                continue;
+            }
+            // The search's path from `root`: each name with the dependencies it has yet to visit.
+            let mut path = vec![(root, self.dependencies(root).into_iter())];
+            let mut on_path = BTreeSet::from([root]);
+            while let Some((name, pending)) = path.last_mut() {
+                let name = *name;
+                match pending.next() {
+                    Some(dependency) if done.contains(dependency) => {}
+                    Some(dependency) if on_path.contains(dependency) => {
+                        let start = path
+                            .iter()
+                            .position(|(on_path, _)| *on_path == dependency)
+                            .unwrap_or_default();
+                        let chain: Vec<&str> = path[start..]
+                            .iter()
+                            .map(|(name, _)| *name)
+                            .chain([dependency])
+                            .collect();
+                        return Err(Error::VariableCycle {
+                            chain: chain.join(" -> "),
+                            inclusion: self.inclusion().map(str::to_owned),
+                        });
+                    }
+                    Some(dependency) => {
+                        on_path.insert(dependency);
+                        path.push((dependency, self.dependencies(dependency).into_iter()));
+                    }
+                    None => {
+                        path.pop();
+                        on_path.remove(name);
+                        done.insert(name);
+                        order.push(name);
+                    }
+                }
+            }
+        }
+        Ok(order)
+    }
+
+    /// The declared names `name`'s winning declaration reads, in order. Only a template reads
+    /// any.
+    fn dependencies(&self, name: &str) -> BTreeSet<&str> {
+        match self.winner(name) {
+            Some(VarValue::Template(template)) => template
+                .variables()
+                .into_iter()
+                .filter(|variable| self.winner(variable).is_some())
+                .collect(),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// The label of the inclusion this scope was [derived](Self::with_inclusion) for, or `None`
+    /// for the run's base scope.
+    fn inclusion(&self) -> Option<&str> {
+        self.derived_layers()
+            .find_map(|layer| layer.origin.inclusion())
+    }
+
+    /// `value`, declared in `layer`, evaluated against this scope and `host`: a template
+    /// reading `env` as `layer` may.
+    fn evaluate_declaration(
+        self: &Rc<Self>,
+        layer: &Layer,
+        value: &VarValue,
+        host: &HostNamespaces,
+    ) -> Evaluation {
+        match value {
+            VarValue::Static(value) => Evaluation::of(Ok(value.clone())),
+            VarValue::Evaluated { result, .. } => Evaluation::of(result.clone()),
+            VarValue::Template(template) => {
+                let (resolved, reads) = self.evaluate(template, layer.env(), host);
+                Evaluation {
+                    resolved,
+                    reads,
+                    dynamic: None,
+                }
+            }
+            VarValue::Dynamic(declaration) => {
+                let resolved = declaration.resolve();
+                Evaluation {
+                    resolved: resolved
+                        .value
+                        .clone()
+                        .ok_or_else(|| NoValue::dynamic(&resolved)),
+                    reads: BTreeSet::new(),
+                    dynamic: Some(resolved),
+                }
+            }
+        }
     }
 
     /// Whether a layer above the leaf's `[vars]`, and so above any inclusion override,
@@ -415,117 +554,22 @@ impl VarScope {
 
     /// The value of `name` in this scope, or `None` for an undeclared name. A
     /// declaration with no value still overrides lower layers.
-    ///
-    /// A template is evaluated, and a dynamic declaration resolved, the first time its name is
-    /// read; the template against this scope and `host`, reading `env` as its declaring manifest
-    /// may. The result is kept for later reads. Reading a name being evaluated, or one that would
-    /// nest more than [`MAX_DEPTH`] evaluations, records a failed read, which
-    /// [`check_reads`](Self::check_reads) then reports, and has no value.
-    pub fn lookup(self: &Rc<Self>, name: &str, host: &HostNamespaces) -> Option<Resolved> {
-        let resolved = match self.memoized(name) {
-            Some(resolved) => resolved,
-            None => {
-                let (layer, value) = self.declaring_layers(name).next()?;
-                let evaluation = match value {
-                    VarValue::Static(value) => Evaluation::of(Ok(value.clone())),
-                    VarValue::Evaluated { result, .. } => Evaluation::of(result.clone()),
-                    VarValue::Template(template) => {
-                        match self.nested(name, || self.evaluate(template, layer.env(), host)) {
-                            Ok((resolved, reads)) => Evaluation {
-                                resolved,
-                                reads,
-                                dynamic: None,
-                            },
-                            Err(no_value) => return Some(Err(no_value)),
-                        }
-                    }
-                    VarValue::Dynamic(declaration) => {
-                        match self.nested(name, || declaration.resolve()) {
-                            Ok((resolved, reads)) => Evaluation {
-                                resolved: resolved
-                                    .value
-                                    .clone()
-                                    .ok_or_else(|| NoValue::dynamic(&resolved)),
-                                reads,
-                                dynamic: Some(resolved),
-                            },
-                            Err(no_value) => return Some(Err(no_value)),
-                        }
-                    }
-                };
-                let resolved = evaluation.resolved.clone();
-                self.evaluated
-                    .borrow_mut()
-                    .insert(name.to_owned(), evaluation);
-                resolved
-            }
-        };
-        if let Some(frame) = self.active.borrow_mut().last_mut() {
-            frame.reads.insert(name.to_owned());
-        }
-        Some(resolved)
-    }
-
-    /// The value already recorded for `name`, if any.
-    fn memoized(&self, name: &str) -> Option<Resolved> {
-        self.evaluated
+    pub fn lookup(&self, name: &str) -> Option<Resolved> {
+        let resolved = self
+            .evaluated
             .borrow()
             .get(name)
-            .map(|evaluation| evaluation.resolved.clone())
+            .map(|evaluation| evaluation.resolved.clone());
+        debug_assert!(
+            resolved.is_some() || self.winner(name).is_none(),
+            "`{name}` is declared but was read before it was evaluated"
+        );
+        resolved
     }
 
-    /// Run `evaluate`, the evaluation of `name`, one level deeper, and return its result with
-    /// the variables it read itself. A read of a name already being evaluated, or one past
-    /// [`MAX_DEPTH`], runs nothing, records the failed read, and has no value.
-    fn nested<T>(
-        &self,
-        name: &str,
-        evaluate: impl FnOnce() -> T,
-    ) -> Result<(T, BTreeSet<String>), NoValue> {
-        {
-            let mut active = self.active.borrow_mut();
-            let names: Vec<&str> = active.iter().map(|frame| frame.name.as_str()).collect();
-            let failed = if let Some(start) = names.iter().position(|active| *active == name) {
-                Some(FailedRead::Cycle(chain(&names[start..], name)))
-            } else if names.len() >= MAX_DEPTH {
-                Some(FailedRead::TooDeep(chain(&names, name)))
-            } else {
-                None
-            };
-            if let Some(failed) = failed {
-                let no_value = NoValue::failed(&failed);
-                self.failed.borrow_mut().get_or_insert(failed);
-                return Err(no_value);
-            }
-            active.push(Frame {
-                name: name.to_owned(),
-                reads: BTreeSet::new(),
-            });
-        }
-        let result = evaluate();
-        let frame = self.active.borrow_mut().pop();
-        Ok((result, frame.map(|frame| frame.reads).unwrap_or_default()))
-    }
-
-    /// Why `name`, already read in this scope, has no value; `None` if it has one, is
-    /// undeclared, or has not been read.
+    /// Why `name` has no value in this scope; `None` if it has one or is undeclared.
     pub fn no_value(&self, name: &str) -> Option<NoValue> {
         self.evaluated.borrow().get(name)?.resolved.clone().err()
-    }
-
-    /// Run `read`, an evaluation of a template that is not itself a declaration, as though it
-    /// were a `[vars]` value named `label`: the variables it reads nest one evaluation deeper,
-    /// toward [`MAX_DEPTH`], and a failed read's chain starts with `label`. `label` must not be
-    /// a variable name, so that no read is taken for a cycle through it. Returns `read`'s result
-    /// with the variables it read itself.
-    pub fn as_value<T>(&self, label: &str, read: impl FnOnce() -> T) -> (T, BTreeSet<String>) {
-        self.active.borrow_mut().push(Frame {
-            name: label.to_owned(),
-            reads: BTreeSet::new(),
-        });
-        let result = read();
-        let frame = self.active.borrow_mut().pop();
-        (result, frame.map(|frame| frame.reads).unwrap_or_default())
     }
 
     /// Each variable among `reads`, or those they read in turn, whose dynamic declaration the
@@ -553,28 +597,20 @@ impl VarScope {
         uncaptured.into_iter().collect()
     }
 
-    /// Fail if any read in this scope found variables that refer to each other in a cycle
-    /// ([`Error::VariableCycle`]) or nest more than [`MAX_DEPTH`] evaluations
-    /// ([`Error::VariableDepth`]).
-    pub fn check_reads(&self) -> Result<(), Error> {
-        match &*self.failed.borrow() {
-            Some(failed) => Err(failed.error()),
-            None => Ok(()),
-        }
-    }
-
-    /// `template`, evaluated against this scope and `host`, reading `env` as `env` permits.
+    /// `template`, evaluated against this scope and `host`, reading `env` as `env` permits, with
+    /// the variables it read.
     fn evaluate(
         self: &Rc<Self>,
         template: &TemplateString,
         env: EnvAccess<'_>,
         host: &HostNamespaces,
-    ) -> Resolved {
+    ) -> (Resolved, BTreeSet<String>) {
         let bindings = Bindings::new(self, host);
-        template
+        let resolved = template
             .evaluate(ValueRule::Text, &bindings, env)
             .map(Cow::into_owned)
-            .map_err(|error| NoValue::template(&error))
+            .map_err(|error| NoValue::template(&error));
+        (resolved, bindings.reads())
     }
 
     /// The declaration of `name` in force, if any.
@@ -608,29 +644,19 @@ impl VarScope {
             .collect()
     }
 
-    /// Report effective values and origins at `-vv`, indented under a heading, evaluating
-    /// templates against `host`. An empty scope produces no output. Values are quoted for
-    /// single-line output. A cycle among the variables shown fails.
-    pub fn report(
-        self: &Rc<Self>,
-        host: &HostNamespaces,
-        reporter: &Reporter,
-    ) -> Result<(), Error> {
-        self.report_lines("variables:", self.names(), host, reporter)
+    /// Report effective values and origins at `-vv`, indented under a heading. An empty scope
+    /// produces no output. Values are quoted for single-line output.
+    pub fn report(&self, reporter: &Reporter) {
+        self.report_lines("variables:", self.names(), reporter);
     }
 
     /// Report at `-vv`, under the inclusion's label, every name its two layers
     /// declare, each with the layer in force; an overridden declaration shows
-    /// as shadowed. Silent for the run's base scope. Fails as [`Self::report`] does.
-    pub fn report_inclusion(
-        self: &Rc<Self>,
-        host: &HostNamespaces,
-        reporter: &Reporter,
-    ) -> Result<(), Error> {
-        let Some((heading, names)) = self.inclusion_block() else {
-            return Ok(());
-        };
-        self.report_lines(&heading, names, host, reporter)
+    /// as shadowed. Silent for the run's base scope.
+    pub fn report_inclusion(&self, reporter: &Reporter) {
+        if let Some((heading, names)) = self.inclusion_block() {
+            self.report_lines(&heading, names, reporter);
+        }
     }
 
     /// The heading and names of the inclusion block, or `None` for the run's
@@ -657,72 +683,52 @@ impl VarScope {
 
     /// One `-vv` block: the heading, then each name's line indented. Silent
     /// when there are no lines or `-vv` is not shown.
-    fn report_lines(
-        self: &Rc<Self>,
-        heading: &str,
-        names: BTreeSet<&VarName>,
-        host: &HostNamespaces,
-        reporter: &Reporter,
-    ) -> Result<(), Error> {
+    fn report_lines(&self, heading: &str, names: BTreeSet<&VarName>, reporter: &Reporter) {
         if !reporter.shows_detail(DETAIL) {
-            return Ok(());
+            return;
         }
-        let lines = self.lines_for(names, host)?;
+        let lines = self.lines_for(names);
         if lines.is_empty() {
-            return Ok(());
+            return;
         }
         reporter.detail(DETAIL, heading);
         for line in lines {
             reporter.detail(DETAIL, &format!("  {line}"));
         }
-        Ok(())
     }
 
-    /// Print effective values and origins to standard output, evaluating templates against
-    /// `host`. An empty scope produces only a status message on standard error. A cycle among
-    /// the variables fails before anything is printed.
-    pub fn list(self: &Rc<Self>, host: &HostNamespaces, reporter: &Reporter) -> Result<(), Error> {
-        let lines = self.lines_for(self.names(), host)?;
+    /// Print effective values and origins to standard output. An empty scope produces only a
+    /// status message on standard error.
+    pub fn list(&self, reporter: &Reporter) {
+        let lines = self.lines_for(self.names());
         if lines.is_empty() {
             reporter.info("no variables are set");
-            return Ok(());
+            return;
         }
         for line in lines {
             reporter.data(&line);
         }
-        Ok(())
     }
 
-    /// One line per name in `names`, aligned to the widest of them. Fails on a cycle.
-    fn lines_for(
-        self: &Rc<Self>,
-        names: BTreeSet<&VarName>,
-        host: &HostNamespaces,
-    ) -> Result<Vec<String>, Error> {
+    /// One line per name in `names`, aligned to the widest of them.
+    fn lines_for(&self, names: BTreeSet<&VarName>) -> Vec<String> {
         let width = names
             .iter()
             .map(|name| name.as_str().len())
             .max()
             .unwrap_or_default();
-        let lines = names
+        names
             .into_iter()
-            .filter_map(|name| self.line(name, width, host))
-            .collect();
-        self.check_reads()?;
-        Ok(lines)
+            .filter_map(|name| self.line(name, width))
+            .collect()
     }
 
     /// Format a variable's effective value, origin, template, dynamic state or reason for
     /// having no value, and shadowed origins. Quote values and templates for single-line
     /// output. Return `None` if no layer declares the name.
-    fn line(
-        self: &Rc<Self>,
-        name: &VarName,
-        width: usize,
-        host: &HostNamespaces,
-    ) -> Option<String> {
+    fn line(&self, name: &VarName, width: usize) -> Option<String> {
         let name = name.as_str();
-        let resolved = self.lookup(name, host)?;
+        let resolved = self.lookup(name)?;
         let dynamic = self
             .evaluated
             .borrow()
@@ -755,16 +761,6 @@ impl VarScope {
             label.join(", ")
         ))
     }
-}
-
-/// `names` read in order, then `next`.
-fn chain(names: &[&str], next: &str) -> Vec<String> {
-    names
-        .iter()
-        .copied()
-        .chain([next])
-        .map(str::to_owned)
-        .collect()
 }
 
 impl Evaluation {

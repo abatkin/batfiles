@@ -8,13 +8,13 @@ fn host() -> HostNamespaces {
 /// The value of `name`, which must not be declared with no value.
 fn get(scope: &Rc<VarScope>, name: &str) -> Option<String> {
     scope
-        .lookup(name, &host())
+        .lookup(name)
         .map(|resolved| resolved.expect("a declared variable should have a value"))
 }
 
 /// Every line a listing of `scope` prints.
 fn lines(scope: &Rc<VarScope>) -> Vec<String> {
-    scope.lines_for(scope.names(), &host()).expect("no cycle")
+    scope.lines_for(scope.names())
 }
 
 fn name(name: &str) -> VarName {
@@ -42,12 +42,14 @@ fn stacked<const A: usize, const B: usize, const C: usize, const D: usize>(
     environment: [(&str, &str); C],
     cli: [(&str, &str); D],
 ) -> Rc<VarScope> {
-    Rc::new(VarScope::stack(
+    VarScope::layered(
         statics(layer(manifest)),
         layer(machine),
         layer(environment),
         &command_line(cli),
-    ))
+        &host(),
+    )
+    .expect("literal values prime")
 }
 
 /// The value in force and where it came from.
@@ -230,18 +232,26 @@ fn derived_from<const M: usize, const N: usize>(
     remote: [(&str, &str); M],
     overrides: [(&str, &str); N],
 ) -> Rc<VarScope> {
+    deriving(base, remote, overrides).expect("no cycle")
+}
+
+/// `base` derived for an inclusion whose remote `[vars]` and `overrides` are templates.
+fn deriving<const M: usize, const N: usize>(
+    base: &Rc<VarScope>,
+    remote: [(&str, &str); M],
+    overrides: [(&str, &str); N],
+) -> Result<Rc<VarScope>, Error> {
     let overrides = overrides
         .into_iter()
         .map(|(key, value)| (name(key), TemplateString::from(value.to_owned())))
         .collect();
-    base.with_inclusion(&statics(layer(remote)), None, &overrides, CORP, &host())
-        .expect("no cycle")
+    base.with_inclusion(&manifest(remote), None, &overrides, CORP, &host())
 }
 
 /// The lines [`VarScope::report_inclusion`] would print.
 fn override_lines(scope: &Rc<VarScope>) -> Vec<String> {
     match scope.inclusion_block() {
-        Some((_, names)) => scope.lines_for(names, &host()).expect("no cycle"),
+        Some((_, names)) => scope.lines_for(names),
         None => Vec::new(),
     }
 }
@@ -482,40 +492,54 @@ fn an_empty_set_has_nothing_to_show() {
     assert!(lines(&stacked([], [], [], [])).is_empty());
 }
 
-/// A leaf scope whose manifest values are `templates` and whose command line sets `cli`.
-fn templated<const A: usize, const B: usize>(
-    templates: [(&str, &str); A],
-    cli: [(&str, &str); B],
-) -> Rc<VarScope> {
-    let manifest = templates
+/// A manifest layer of `templates`.
+fn manifest<const N: usize>(templates: [(&str, &str); N]) -> BTreeMap<VarName, VarValue> {
+    templates
         .into_iter()
         .map(|(key, value)| {
             let template = TemplateString::from(value.to_owned());
             (name(key), VarValue::written(&template))
         })
-        .collect();
-    Rc::new(VarScope::stack(
-        manifest,
+        .collect()
+}
+
+/// A leaf scope whose manifest values are `templates` and whose command line sets `cli`.
+fn templated<const A: usize, const B: usize>(
+    templates: [(&str, &str); A],
+    cli: [(&str, &str); B],
+) -> Rc<VarScope> {
+    priming(templates, cli).expect("no cycle")
+}
+
+/// [`templated`], or why it cannot be primed.
+fn priming<const A: usize, const B: usize>(
+    templates: [(&str, &str); A],
+    cli: [(&str, &str); B],
+) -> Result<Rc<VarScope>, Error> {
+    VarScope::layered(
+        manifest(templates),
         BTreeMap::new(),
         BTreeMap::new(),
         &command_line(cli),
-    ))
+        &host(),
+    )
 }
 
 /// Why `name` has no value, which it must not have.
 fn reason(scope: &Rc<VarScope>, name: &str) -> String {
-    match scope.lookup(name, &host()) {
+    match scope.lookup(name) {
         Some(Err(no_value)) => no_value.to_string(),
         other => panic!("`{name}` should have no value, not {other:?}"),
     }
 }
 
-/// The message of the cycle `scope` found.
-fn cycle(scope: &VarScope) -> String {
-    scope
-        .check_reads()
-        .expect_err("a cycle should have been found")
-        .to_string()
+/// The message of the cycle that kept a scope from being built.
+fn cycle(scope: Result<Rc<VarScope>, Error>) -> String {
+    match scope {
+        Err(error @ Error::VariableCycle { .. }) => error.to_string(),
+        Err(other) => panic!("not a cycle: {other}"),
+        Ok(_) => panic!("a cycle should have been found"),
+    }
 }
 
 #[test]
@@ -540,7 +564,6 @@ fn a_template_reads_the_final_value_of_what_it_names() {
 fn an_overridden_template_is_never_evaluated() {
     let scope = templated([("b", "${a}"), ("a", "${b}")], [("b", "x")]);
     assert_eq!(get(&scope, "a").as_deref(), Some("x"));
-    assert!(scope.check_reads().is_ok());
 }
 
 #[test]
@@ -560,7 +583,6 @@ fn a_literal_value_is_static_and_an_escape_is_applied() {
 fn a_template_naming_an_undeclared_variable_has_no_value() {
     let scope = templated([("x", "${nope}")], []);
     assert_eq!(reason(&scope, "x"), "`nope` is not declared");
-    assert!(scope.check_reads().is_ok());
 }
 
 #[test]
@@ -577,58 +599,104 @@ fn a_vars_lookup_of_a_variable_with_no_value_reads_as_empty() {
 
 #[test]
 fn a_self_reference_is_a_cycle() {
-    let scope = templated([("path", "${path}:x")], []);
-    assert!(scope.lookup("path", &host()).is_some_and(|it| it.is_err()));
+    let error = cycle(priming([("path", "${path}:x")], []));
+    assert!(error.contains("cycle: path -> path;"), "{error}");
+}
+
+#[test]
+fn a_cycle_through_other_variables_names_them_in_the_order_searched() {
+    let error = cycle(priming(
+        [("a", "${b}"), ("b", "${vars.c}"), ("c", "${vars['a']}")],
+        [],
+    ));
+    assert!(error.contains("cycle: a -> b -> c -> a;"), "{error}");
+    assert!(error.starts_with("variables refer"), "{error}");
+}
+
+#[test]
+fn a_cycle_nothing_else_reads_fails_the_scope() {
+    let error = cycle(priming([("a", "${b}"), ("b", "${a}"), ("c", "fine")], []));
+    assert!(error.contains("cycle: a -> b -> a;"), "{error}");
+}
+
+#[test]
+fn a_cycle_through_an_operand_never_evaluated_is_still_a_cycle() {
+    let error = cycle(priming([("a", "${false && b}"), ("b", "${a}")], []));
+    assert!(error.contains("cycle: a -> b -> a;"), "{error}");
     assert!(
-        cycle(&scope).contains("cycle: path -> path;"),
-        "{}",
-        cycle(&scope)
+        error.contains("even in an operand that && or || would skip"),
+        "{error}"
     );
 }
 
 #[test]
-fn a_cycle_through_other_variables_names_them_in_the_order_read() {
-    let scope = templated([("a", "${b}"), ("b", "${vars.c}"), ("c", "${a}")], []);
-    let _ = scope.lookup("a", &host());
+fn a_dependency_is_evaluated_before_what_reads_it_and_otherwise_names_go_in_order() {
+    let scope = templated([("a", "${z}"), ("y", "1"), ("z", "2")], []);
+    assert_eq!(scope.evaluation_order().expect("no cycle"), ["z", "a", "y"]);
+}
+
+#[test]
+fn a_long_chain_resolves_without_nesting() {
+    let length = 1_000;
+    let templates: BTreeMap<VarName, VarValue> = (0..length)
+        .map(|index| {
+            let value = if index + 1 == length {
+                "end".to_owned()
+            } else {
+                format!("${{v{}}}", index + 1)
+            };
+            (
+                name(&format!("v{index}")),
+                VarValue::written(&TemplateString::from(value)),
+            )
+        })
+        .collect();
+    let scope = VarScope::layered(templates, BTreeMap::new(), BTreeMap::new(), &[], &host())
+        .expect("no cycle");
+    assert_eq!(get(&scope, "v0").as_deref(), Some("end"));
+}
+
+#[test]
+fn an_evaluation_records_the_variables_it_read_by_name() {
+    let scope = templated(
+        [
+            (
+                "a",
+                "${b}${vars.c}${vars['d']}${env.HOME}${facts.os}${vars.nope}",
+            ),
+            ("b", "1"),
+            ("c", "2"),
+            ("d", "3"),
+        ],
+        [],
+    );
+    let reads: Vec<String> = scope.evaluated.borrow()["a"]
+        .reads
+        .iter()
+        .cloned()
+        .collect();
+    assert_eq!(reads, ["b", "c", "d", "nope"]);
+}
+
+#[test]
+fn a_cycle_in_an_inclusion_scope_names_the_inclusion() {
+    let base = templated([("a", "${x}")], []);
+    assert!(base.lookup("a").is_some_and(|it| it.is_err()));
+    let error = cycle(deriving(&base, [("x", "${a}")], []));
     assert!(
-        cycle(&scope).contains("cycle: a -> b -> c -> a;"),
-        "{}",
-        cycle(&scope)
+        error.starts_with(&format!(
+            "{CORP}: variables refer to each other in a cycle: a -> x -> a;"
+        )),
+        "{error}"
     );
 }
 
 #[test]
-fn priming_finds_a_cycle_no_other_read_reaches() {
-    let scope = templated([("a", "${b}"), ("b", "${a}"), ("c", "fine")], []);
-    assert_eq!(get(&scope, "c").as_deref(), Some("fine"));
-    assert!(scope.check_reads().is_ok());
-    scope.prime(&host()).expect("no cache to read");
-    assert!(
-        cycle(&scope).contains("cycle: a -> b -> a;"),
-        "{}",
-        cycle(&scope)
-    );
-}
-
-#[test]
-fn an_inclusion_scope_is_primed_when_it_is_built() {
-    let base = templated([("a", "${b}"), ("b", "${a}")], []);
-    let scope = derived(&base, [("c", "fine")]);
-    assert!(base.check_reads().is_ok());
-    assert!(
-        cycle(&scope).contains("cycle: a -> b -> a;"),
-        "{}",
-        cycle(&scope)
-    );
-}
-
-#[test]
-fn a_listing_fails_on_a_cycle() {
-    let scope = templated([("a", "${b}"), ("b", "${a}")], []);
-    let error = scope
-        .lines_for(scope.names(), &host())
-        .expect_err("a cycle");
-    assert!(error.to_string().contains("a -> b -> a"), "{error}");
+fn an_override_breaks_a_cycle_among_a_remotes_variables() {
+    let base = templated([], []);
+    let scope = deriving(&base, [("a", "${b}"), ("b", "${a}")], [("b", "fixed")])
+        .expect("the override wins over the remote's `b`");
+    assert_eq!(get(&scope, "a").as_deref(), Some("fixed"));
 }
 
 #[test]
@@ -674,38 +742,28 @@ fn each_scope_evaluates_a_leaf_template_against_its_own_values() {
 }
 
 #[test]
-fn a_cycle_an_override_reads_fails_the_inclusion() {
-    let base = templated([("a", "${b}"), ("b", "${a}")], []);
-    let overrides = BTreeMap::from([(name("x"), TemplateString::from("${a}".to_owned()))]);
-    let error = base
-        .with_inclusion(&BTreeMap::new(), None, &overrides, CORP, &host())
-        .expect_err("a cycle");
-    assert!(error.to_string().contains("a -> b -> a"), "{error}");
-}
-
-#[test]
 fn an_override_a_higher_layer_overrides_is_never_evaluated() {
-    let base = templated([("a", "${b}"), ("b", "${a}")], [("pick", "valid")]);
-    let overrides = BTreeMap::from([(name("pick"), TemplateString::from("${a}".to_owned()))]);
-    let scope = base
-        .with_inclusion(&BTreeMap::new(), None, &overrides, CORP, &host())
-        .expect("the override is not evaluated");
-    assert!(base.check_reads().is_ok());
+    let base = templated([], [("pick", "valid")]);
+    let scope = derived(&base, [("pick", "${nope}")]);
     assert_eq!(get(&scope, "pick").as_deref(), Some("valid"));
-    // The derived scope's own priming finds the leaf's cycle, so its line is read directly.
+    let unevaluated = scope.layers.iter().any(|layer| {
+        matches!(layer.origin, Origin::InclusionOverrides(_))
+            && matches!(layer.values.get("pick"), Some(VarValue::Template(_)))
+    });
+    assert!(unevaluated, "the overridden override was evaluated");
     assert_eq!(
-        scope.line(&name("pick"), 4, &host()).as_deref(),
-        Some("pick = \"valid\" (--var; over include-remote `corp`)")
+        override_lines(&scope),
+        ["pick = \"valid\" (--var; over include-remote `corp`)"]
     );
 }
 
-/// A leaf whose `v1` reads `v2` and so on, through `templates` templates, ending at a literal,
-/// which nests no evaluation.
-fn chained(templates: usize) -> Rc<VarScope> {
-    let manifest = (1..=templates + 1)
+#[test]
+fn a_chain_of_values_with_none_shares_one_reason_and_writes_it_out_only_when_shown() {
+    let length = 50_000;
+    let templates: BTreeMap<VarName, VarValue> = (0..length)
         .map(|index| {
-            let value = if index > templates {
-                "end".to_owned()
+            let value = if index + 1 == length {
+                "${nope}".to_owned()
             } else {
                 format!("${{v{}}}", index + 1)
             };
@@ -715,42 +773,18 @@ fn chained(templates: usize) -> Rc<VarScope> {
             )
         })
         .collect();
-    Rc::new(VarScope::stack(
-        manifest,
-        BTreeMap::new(),
-        BTreeMap::new(),
-        &[],
-    ))
-}
-
-#[test]
-fn a_read_may_nest_as_many_evaluations_as_the_limit() {
-    let scope = chained(MAX_DEPTH);
-    assert_eq!(get(&scope, "v1").as_deref(), Some("end"));
-    assert!(scope.check_reads().is_ok());
-}
-
-#[test]
-fn a_read_nesting_more_evaluations_than_the_limit_fails() {
-    let scope = chained(MAX_DEPTH + 1);
-    assert!(scope.lookup("v1", &host()).is_some_and(|it| it.is_err()));
-    let error = scope.check_reads().expect_err("too deep").to_string();
+    let scope = VarScope::layered(templates, BTreeMap::new(), BTreeMap::new(), &[], &host())
+        .expect("no cycle");
+    let first = scope.no_value("v0").expect("no value");
+    let second = scope.no_value("v1").expect("no value");
+    let shared = first.cause.next.as_ref().expect("v0 reads v1");
+    assert!(Rc::ptr_eq(shared, &second.cause), "the reason was copied");
+    let reason = first.to_string();
     assert!(
-        error.contains("too deeply: v1 -> v2 -> ")
-            && error.contains(&format!(" -> v{}; ", MAX_DEPTH + 1))
-            && error.contains(&format!("batfiles stops at {MAX_DEPTH} nested evaluations")),
-        "{error}"
+        reason.starts_with("reads `v1`: reads `v2`: ")
+            && reason.ends_with(": `nope` is not declared"),
+        "{}",
+        &reason[..80]
     );
-}
-
-#[test]
-fn an_evaluation_as_a_value_counts_toward_the_limit() {
-    let scope = chained(MAX_DEPTH);
-    let (resolved, _) = scope.as_value("the template", || scope.lookup("v1", &host()));
-    assert!(resolved.is_some_and(|it| it.is_err()));
-    let error = scope.check_reads().expect_err("too deep").to_string();
-    assert!(
-        error.contains("too deeply: the template -> v1 -> "),
-        "{error}"
-    );
+    assert_eq!(reason, first.clone().to_string());
 }

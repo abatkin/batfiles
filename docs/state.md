@@ -181,8 +181,10 @@ A declaration is resolved when its
 [scope](environment.md#variable-precedence) is built, with every other variable
 in it, capturing or serving the cache as the
 [freshness rules](#freshness-and-refresh-behavior) decide: the leaf's when a command starts, before remotes are materialized, and an
-inclusion's when it opens. Templates read what a declaration resolved to: a
-value, or no value. Each opened remote declares its `github-release`
+inclusion's when it opens. Declarations are resolved along with the scope's
+templates, in its
+[evaluation order](repoformat.md#when-a-template-is-evaluated). Templates
+read what a declaration resolved to: a value, or no value. Each opened remote declares its `github-release`
 declarations always, and its commands if the leaf [allows](repoformat.md#git)
 them. Only the declaration in force is resolved: one that a `vars.toml`,
 `BATFILES_VAR_*`, or `--var` value overrides, or a remote's that a leaf value
@@ -204,11 +206,12 @@ same terms.
   untouched. A command whose only dynamic declarations are overridden, such as
   `sync --var tag=pinned`, never reads it. Deleting it is the remedy, and is
   always safe: the next run captures again.
-- The document is [rewritten](#writing) only when something changed. Values a
-  command captured are saved before a
-  [cycle or excessive nesting](repoformat.md#when-a-template-is-evaluated) among
-  its variables fails it, so a retry finds them cached. Whether it reuses them or
-  runs those commands again follows the
+- The document is [rewritten](#writing) only when something changed. A
+  [cycle](repoformat.md#when-a-template-is-evaluated) among a scope's variables
+  fails the command before anything in that scope is captured. Values the leaf
+  or an earlier inclusion captured before a later inclusion's cycle fails the
+  command are still saved, so a retry finds them cached. Whether it reuses them
+  or runs those commands again follows the
   [freshness rules](#freshness-and-refresh-behavior), as for any cached value.
   Saving values a command captured is best effort: a document that cannot be written
   warns rather than fails, and the values captured still decide that run.

@@ -4,8 +4,10 @@
 //! [`HostNamespaces::capture`] and performs no I/O.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Range;
 use std::rc::Rc;
 
 use serde::Deserialize;
@@ -18,12 +20,12 @@ use simple_expressions::types::error::{
 use simple_expressions::types::expression::Expression;
 use simple_expressions::types::object::Object;
 use simple_expressions::types::primitive::Primitive;
+use simple_expressions::types::reference::{Accessor, Reference};
 use simple_expressions::types::value::Value;
 
 use crate::env::Environment;
-use crate::error::Error;
 use crate::output::{Reporter, quoted_value};
-use crate::vars::scope::VarScope;
+use crate::vars::scope::{NoValue, VarScope};
 
 /// The reserved namespace of host facts.
 const FACTS: &str = "facts";
@@ -64,8 +66,47 @@ impl Condition {
 impl From<String> for Condition {
     fn from(source: String) -> Self {
         let parsed = parse_expression(&source)
-            .map_err(|error| SyntaxError::new("condition", &source, &error));
+            .map_err(|error| SyntaxError::new("condition", &source, &error))
+            .and_then(|expression| {
+                check_vars("condition", &source, expression.references())?;
+                Ok(expression)
+            });
         Self { source, parsed }
+    }
+}
+
+/// Refuse the first reference among `references`, found in `source`, a `what`, that reads
+/// `vars` other than as `vars.<name>` or `vars['<name>']`: indexed by an expression or an
+/// integer, or used as a value. Every read of a variable then names it in the text.
+pub(super) fn check_vars<'a>(
+    what: &'static str,
+    source: &str,
+    references: impl IntoIterator<Item = Reference<'a>>,
+) -> Result<(), SyntaxError> {
+    match references
+        .into_iter()
+        .find(|reference| reference.root() == VARS && variable(reference).is_none())
+    {
+        Some(reference) => Err(SyntaxError::unnamed_vars(
+            what,
+            source,
+            reference.span(),
+            reference.root_span().start,
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The variable `reference` reads by name: the name after `vars`, or a bare name. `None` for
+/// `env` and `facts`, and for `vars` not followed by a name, which [`check_vars`] refuses.
+pub(super) fn variable<'a>(reference: &Reference<'a>) -> Option<&'a str> {
+    match reference.root() {
+        ENV | FACTS => None,
+        VARS => match reference.path().first() {
+            Some(Accessor::Member(name) | Accessor::Key(name)) => Some(name),
+            _ => None,
+        },
+        name => Some(name),
     }
 }
 
@@ -94,23 +135,18 @@ impl<'a> Gate<'a> {
     /// Return `None` if the gate admits the record, otherwise its exclusion.
     /// Evaluation failures also exclude the record. `consequence` supplies an optional
     /// description of the skipped work for the failure diagnostic.
-    ///
-    /// Fails, rather than excluding, when the variables the condition reads refer to each other
-    /// in a cycle or nest too deeply.
     pub fn exclusion(
         self,
         bindings: &Bindings<'_>,
         consequence: Option<&str>,
-    ) -> Result<Option<Exclusion>, Error> {
-        let admits = self.admits(bindings);
-        bindings.check_reads()?;
-        Ok(match admits {
+    ) -> Option<Exclusion> {
+        match self.admits(bindings) {
             Ok(true) => None,
             Ok(false) => Some(Exclusion::Deliberate(self.exclusion_reason())),
             Err(error) => Some(Exclusion::EvaluationFailed(
                 self.evaluation_failure_reason(consequence, &error),
             )),
-        })
+        }
     }
 
     /// Evaluate whether the condition admits the record.
@@ -244,6 +280,33 @@ impl fmt::Display for Position {
 }
 
 impl SyntaxError {
+    /// A read of `vars`, written as `span` in `candidate`, a `what`, that does not name a
+    /// variable. The position is that of `vars` itself, which starts at byte `start`.
+    fn unnamed_vars(what: &'static str, candidate: &str, span: Range<usize>, start: usize) -> Self {
+        let before = &candidate[..start];
+        let position = Position {
+            line: before.matches('\n').count() + 1,
+            column: before
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .count()
+                + 1,
+        };
+        let message = format!(
+            "`{}` must name a variable: write `vars.<name>` or `vars['<name>']`; `vars` cannot \
+             be indexed by an expression or used as a value",
+            escape_controls(&candidate[span])
+        );
+        Self {
+            what,
+            candidate: candidate.to_owned(),
+            position: Some(position),
+            message,
+        }
+    }
+
     /// The parse `error` in `candidate`, which was meant to be a `what`.
     pub(super) fn new(what: &'static str, candidate: &str, error: &ExpressionError) -> Self {
         // The parser's message can quote the input, control characters included.
@@ -337,38 +400,43 @@ pub(crate) fn facts() -> BTreeMap<String, String> {
     ])
 }
 
-/// Variable scope and captured host namespaces used to evaluate conditions.
+/// Variable scope and captured host namespaces used to evaluate conditions, and the variables
+/// read through them.
 pub(crate) struct Bindings<'a> {
     scope: Rc<VarScope>,
     /// The captured `facts` and `env` namespaces.
     host: &'a HostNamespaces,
     /// The `vars` namespace, backed by the same scope as bare-identifier lookup.
     vars_namespace: Value,
+    /// Each name read by bare name or through `vars`, shared with the `vars` namespace.
+    reads: Rc<RefCell<BTreeSet<String>>>,
 }
 
 impl<'a> Bindings<'a> {
     /// Bind variables and captured host namespaces for evaluation.
     /// Bare identifiers and the `vars` namespace share the same variable scope.
     pub fn new(scope: &Rc<VarScope>, host: &'a HostNamespaces) -> Self {
+        let reads: Rc<RefCell<BTreeSet<String>>> = Rc::default();
         let vars_scope = Rc::clone(scope);
-        let vars_host = host.clone();
+        let vars_reads = Rc::clone(&reads);
         Self {
             scope: Rc::clone(scope),
             host,
-            vars_namespace: Namespace::fallible(VARS, move |key| {
-                let value = vars_scope.lookup(key, &vars_host);
-                // A failed read is fatal however the variable was read.
-                if let Err(error) = vars_scope.check_reads() {
-                    return Err(ErrorKind::Custom(error.to_string()).into());
-                }
-                Ok(value.and_then(Result::ok).unwrap_or_default())
+            vars_namespace: Namespace::value(VARS, move |key| {
+                vars_reads.borrow_mut().insert(key.to_owned());
+                vars_scope
+                    .lookup(key)
+                    .and_then(Result::ok)
+                    .unwrap_or_default()
             }),
+            reads,
         }
     }
 
-    /// Fail as [`VarScope::check_reads`] does for every read through these bindings.
-    pub fn check_reads(&self) -> Result<(), Error> {
-        self.scope.check_reads()
+    /// Every variable name read through these bindings so far, by bare name or through `vars`,
+    /// declared or not. `facts`, `env`, and `vars` themselves are not variables.
+    pub fn reads(&self) -> BTreeSet<String> {
+        self.reads.borrow().clone()
     }
 
     /// Classify an evaluator error raised against these bindings: a bare name that is declared
@@ -378,7 +446,7 @@ impl<'a> Bindings<'a> {
             ErrorKind::ResolveFailed(name) => match self.scope.no_value(name) {
                 Some(reason) => EvalError::NoValue {
                     name: name.clone(),
-                    reason: reason.to_string(),
+                    reason,
                 },
                 None => EvalError::Undeclared { name: name.clone() },
             },
@@ -397,10 +465,13 @@ impl VariableResolver for Bindings<'_> {
             VARS => Some(self.vars_namespace.clone()),
             // `None` becomes the evaluator's `ResolveFailed`, which [`Bindings::eval_error`]
             // classifies.
-            _ => match self.scope.lookup(name, self.host)? {
-                Ok(value) => Some(string(value)),
-                Err(_) => None,
-            },
+            _ => {
+                self.reads.borrow_mut().insert(name.to_owned());
+                match self.scope.lookup(name)? {
+                    Ok(value) => Some(string(value)),
+                    Err(_) => None,
+                }
+            }
         }
     }
 }
@@ -410,22 +481,11 @@ impl VariableResolver for Bindings<'_> {
 struct Namespace {
     /// The namespace's own name, which is what a type error reports.
     name: &'static str,
-    lookup: NamespaceLookup,
+    lookup: Box<dyn Fn(&str) -> String>,
 }
-
-/// How a [`Namespace`] finds one key's value.
-type NamespaceLookup = Box<dyn Fn(&str) -> ExpressionResult<String>>;
 
 impl Namespace {
     fn value(name: &'static str, lookup: impl Fn(&str) -> String + 'static) -> Value {
-        Self::fallible(name, move |key| Ok(lookup(key)))
-    }
-
-    /// A namespace whose lookup can fail the expression reading it.
-    fn fallible(
-        name: &'static str,
-        lookup: impl Fn(&str) -> ExpressionResult<String> + 'static,
-    ) -> Value {
         Value::Object(Rc::new(Self {
             name,
             lookup: Box::new(lookup),
@@ -440,11 +500,11 @@ impl Object for Namespace {
 
     /// Look up a member, returning an empty string if it is absent.
     fn get_member(&self, name: &str) -> ExpressionResult<Value> {
-        (self.lookup)(name).map(string)
+        Ok(string((self.lookup)(name)))
     }
 
     fn get_key_value(&self, key: &str) -> ExpressionResult<Value> {
-        (self.lookup)(key).map(string)
+        Ok(string((self.lookup)(key)))
     }
 
     // Keep the default `as_bool`: namespace objects must fail boolean conversion.
@@ -535,7 +595,7 @@ pub(crate) enum EvalError {
     Undeclared { name: String },
     /// A bare identifier whose winning declaration has no value, and why: a reason that names
     /// variables, never values.
-    NoValue { name: String, reason: String },
+    NoValue { name: String, reason: NoValue },
     /// The condition's own value is outside the truthiness table.
     NotBoolean,
     /// Any other evaluator error, such as a divide by zero, an index out of

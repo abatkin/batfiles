@@ -512,7 +512,7 @@ dest = "~/made"
 }
 
 #[test]
-fn a_capture_is_saved_before_a_cycle_fails_the_command() {
+fn a_cycle_fails_before_anything_in_its_scope_is_captured() {
     let failing: [&[&str]; 3] = [
         &["sync"],
         &["vars", "list"],
@@ -525,16 +525,17 @@ fn a_capture_is_saved_before_a_cycle_fails_the_command() {
         let stderr = stderr_of(&assertion);
         assert!(stderr.contains("cycle: a -> b -> a;"), "{args:?}: {stderr}");
         assert!(!tree.home("made").exists(), "{args:?}: {stderr}");
+        assert_eq!(runs(&tree), 0, "{args:?}: {stderr}");
+        assert!(!cache(&tree).exists(), "{args:?}: {stderr}");
+
+        counted_beside_a_cycle(&tree, true);
+        let stderr = sync(&tree, &[]);
+        assert!(tree.home("made").is_dir(), "{args:?}: {stderr}");
         assert_eq!(runs(&tree), 1, "{args:?}: {stderr}");
         assert!(
             cache_document(&tree).contains("value = \"work\""),
             "{args:?}"
         );
-
-        counted_beside_a_cycle(&tree, true);
-        let stderr = sync(&tree, &[]);
-        assert!(tree.home("made").is_dir(), "{args:?}: {stderr}");
-        assert_eq!(runs(&tree), 1, "{args:?}: the capture was not kept");
     }
 }
 
@@ -705,29 +706,32 @@ remote = "broken"
     );
 }
 
-/// A leaf with one action, then an inclusion of a remote that declares the counted `team`
-/// beside `a` and `b`, which read each other, and nothing else.
+/// A leaf declaring the counted `profile` and `b`, which reads `a`, with one action, then an
+/// inclusion of a remote that declares the counted `team` beside `a`, which reads `b`.
 fn including_a_cycle() -> (BareRepo, Tree) {
     let origin = BareRepo::new();
     origin.publish(
         "batfiles.toml",
         r#"[vars]
-team = { command = "echo ran >> ../../runs; printf platform" }
+team = { command = "echo remote >> ../../runs; printf platform" }
 a = "${b}"
-b = "${a}"
 
 [[actions]]
 type = "create-dir"
 dest = "~/team"
 "#,
-        "a remote whose variables refer to each other",
+        "a remote whose variable reads the leaf's, which reads it",
     );
     let tree = Tree::new();
-    tree.write_manifest(
+    tree.write_manifest(&format!(
         r#"[remotes.corporate]
 type = "git"
-url = "{origin}"
+url = "{{origin}}"
 allow-dynamic-vars = true
+
+[vars]
+profile = {COUNTED}
+b = "${{vars.a}}"
 
 [[actions]]
 type = "create-dir"
@@ -736,25 +740,30 @@ dest = "~/first"
 [[actions]]
 type = "include-remote"
 remote = "corporate"
-"#,
-    );
+"#
+    ));
     tree.point_at_origin(&origin);
     (origin, tree)
 }
 
 #[test]
-fn a_cycle_in_an_included_manifest_fails_when_it_opens_and_keeps_its_captures() {
+fn a_cycle_across_a_remote_and_the_leaf_names_the_inclusion_and_keeps_the_leaf_capture() {
     let (_origin, tree) = including_a_cycle();
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
     let stderr = stderr_of(&assertion);
-    assert!(stderr.contains("cycle: a -> b -> a;"), "{stderr}");
-    assert!(!tree.home("first").exists(), "{stderr}");
-    assert_eq!(runs(&tree), 1, "{stderr}");
     assert!(
-        cache_document(&tree).contains("[\"remote:corporate.team\"]"),
-        "{}",
-        cache_document(&tree)
+        stderr.contains(
+            "include-remote action 2 of remote `corporate`: variables refer to each other in a \
+             cycle: a -> b -> a;"
+        ),
+        "{stderr}"
     );
+    assert!(!tree.home("first").exists(), "{stderr}");
+    let runs = fs::read_to_string(tree.path("repo/runs")).unwrap_or_default();
+    assert_eq!(runs, "ran\n", "{stderr}");
+    let document = cache_document(&tree);
+    assert!(document.contains("[profile]"), "{document}");
+    assert!(!document.contains("remote:corporate.team"), "{document}");
 }
 
 #[test]

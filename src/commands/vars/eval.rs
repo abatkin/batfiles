@@ -3,7 +3,6 @@
 //! [`docs/commands/vars.md`](../../../docs/commands/vars.md#vars-eval).
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use crate::commands::Session;
 use crate::error::Error;
@@ -20,9 +19,6 @@ use crate::vars::scope::VarScope;
 /// How a failure names what failed.
 const RECORD: &str = "vars eval";
 const FIELD: &str = "template";
-
-/// How a chain of variables read too deeply names the template, which is not a variable name.
-const CHAIN_LABEL: &str = "the template";
 
 /// What `vars eval` was asked to do.
 pub(crate) struct EvalRequest<'a> {
@@ -41,8 +37,7 @@ pub(crate) struct EvalRequest<'a> {
 /// A template that does not parse fails before anything is read. Unless the leaf's `[vars]`
 /// are left out, the leaf's manifest is read and its dynamic variables are resolved as
 /// [`vars list`](super::list) resolves them, under the run lock, held until this returns, when
-/// they may be captured. The template counts toward the nesting limit as a `[vars]` value does.
-/// Each dynamic variable the template reads that `no_refresh` left uncaptured warns, whether or
+/// they may be captured. Each dynamic variable the template reads that `no_refresh` left uncaptured warns, whether or
 /// not the evaluation succeeds. Fails as a template field does when it cannot be evaluated.
 pub(crate) fn run(request: &EvalRequest<'_>, session: &Session<'_>) -> Result<(), Error> {
     let template = TemplateString::from(request.template.to_owned());
@@ -64,12 +59,13 @@ pub(crate) fn run(request: &EvalRequest<'_>, session: &Session<'_>) -> Result<()
         let roots = session.machine_roots()?;
         let machine = MachineVars::load(&roots.machine_vars_path())?;
         let environment = env_overrides::overrides(env, reporter);
-        Rc::new(VarScope::stack(
+        VarScope::layered(
             BTreeMap::new(),
             machine.values,
             environment,
             request.vars,
-        ))
+            &host,
+        )?
     } else {
         let roots = session.repository_roots()?;
         let policy = if request.no_refresh {
@@ -82,15 +78,12 @@ pub(crate) fn run(request: &EvalRequest<'_>, session: &Session<'_>) -> Result<()
     };
 
     let bindings = Bindings::new(&scope, &host);
-    // Evaluated as a `[vars]` value is, so that it nests as deeply as one could.
-    let (value, reads) = scope.as_value(CHAIN_LABEL, || {
-        Resolver::new(RECORD, &bindings, EnvAccess::Allowed).field(
-            FIELD,
-            &template,
-            ValueRule::Text,
-        )
-    });
-    for (name, state) in scope.uncaptured_reads(&reads) {
+    let value = Resolver::new(RECORD, &bindings, EnvAccess::Allowed).field(
+        FIELD,
+        &template,
+        ValueRule::Text,
+    );
+    for (name, state) in scope.uncaptured_reads(&bindings.reads()) {
         reporter.warn(&format!(
             "the template reads `{name}`, which --no-refresh did not capture: {state}"
         ));

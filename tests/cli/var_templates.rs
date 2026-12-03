@@ -1,6 +1,6 @@
 //! CLI tests for [`[vars]` values built from other values](../../docs/repoformat.md#variables):
-//! templates in `[vars]` and in `include-remote` overrides, lazy per-scope evaluation, cycles,
-//! and variables with no value.
+//! templates in `[vars]` and in `include-remote` overrides, per-scope evaluation in dependency
+//! order, cycles, the `vars` naming rule, and variables with no value.
 
 use crate::support::*;
 
@@ -333,8 +333,123 @@ fn a_cycle_nothing_reads_fails_every_command_before_any_action_runs() {
     fails_on_cycle(&tree, &["-vv"], "a -> b -> a");
 }
 
-/// An index is evaluated even when what it indexes cannot be indexed, so the self-reference in
-/// it is read, and found, while `a` resolves.
+#[test]
+fn a_cycle_is_found_through_each_way_of_naming_a_variable() {
+    for (vars, chain) in [
+        ("a = \"${vars.a}\"", "a -> a"),
+        ("a = \"${vars['a']}\"", "a -> a"),
+        (
+            "a = \"${vars['b']}\"\nb = \"${vars.c}\"\nc = \"${a}\"",
+            "a -> b -> c -> a",
+        ),
+    ] {
+        fails_on_cycle(&gated(vars, ""), &[], chain);
+    }
+}
+
+#[test]
+fn a_cycle_through_an_operand_that_is_never_evaluated_fails() {
+    for operand in ["false && b", "true || b"] {
+        let tree = gated(&format!("a = \"${{{operand}}}\"\nb = \"${{a}}\""), "");
+        fails_on_cycle(&tree, &[], "a -> b -> a");
+    }
+}
+
+#[test]
+fn a_value_from_a_higher_layer_breaks_a_cycle() {
+    let tree = gated("a = \"${b}\"\nb = \"${a}\"", "when = \"a == 'x'\"");
+    let stderr = sync(&tree, &["--var", "b=x"]);
+    assert!(tree.home("second").is_dir(), "{stderr}");
+}
+
+// The `vars` rule
+
+/// Run `sync` over `tree` and require a load error quoting `quoted` at `position` in the text
+/// `text`, a `what`.
+fn refuses_vars(tree: &Tree, what: &str, text: &str, quoted: &str, position: &str) {
+    let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+    let stderr = stderr_of(&assertion);
+    let expected = format!(
+        "{text:?} is not a valid {what}: `{quoted}` must name a variable: write `vars.<name>` \
+         or `vars['<name>']`; `vars` cannot be indexed by an expression or used as a value at \
+         {position}"
+    );
+    assert!(stderr.contains(&expected), "no `{expected}` in:\n{stderr}");
+    for dest in ["first", "second", "later"] {
+        assert!(!tree.home(dest).exists(), "`{dest}` ran:\n{stderr}");
+    }
+}
+
+#[test]
+fn vars_indexed_by_an_expression_is_refused_in_a_value_a_condition_and_a_field() {
+    let value = gated("which = \"a\"\npick = \"x${vars[which]}\"", "");
+    refuses_vars(&value, "template", "x${vars[which]}", "vars", "character 4");
+
+    let condition = gated("which = \"a\"", "when = \"vars[which] == ''\"");
+    refuses_vars(
+        &condition,
+        "condition",
+        "vars[which] == ''",
+        "vars",
+        "character 1",
+    );
+
+    let field = leaf(
+        r#"[vars]
+which = "a"
+
+[[actions]]
+type = "create-dir"
+dest = """~/first/${
+  vars[0]}"""
+"#,
+    );
+    refuses_vars(
+        &field,
+        "template",
+        "~/first/${\n  vars[0]}",
+        "vars[0]",
+        "line 2, character 3",
+    );
+}
+
+#[test]
+fn vars_used_as_a_value_is_refused() {
+    for (template, quoted_at) in [
+        ("${[vars][0].b}", "character 4"),
+        ("${ {'k': vars}['k'].b }", "character 10"),
+        ("${vars}", "character 3"),
+    ] {
+        let tree = gated(&format!("pick = {template:?}"), "");
+        refuses_vars(&tree, "template", template, "vars", quoted_at);
+    }
+}
+
+/// The dict-literal rewrite of a computed read: `pick` names every candidate, so each is
+/// evaluated before it, and a quoted name and a computed `env` index still work.
+#[test]
+fn naming_each_candidate_in_a_dictionary_replaces_a_computed_read() {
+    let tree = gated(
+        r#"pick = "${ {'a': vars.opt_a, 'b': vars['opt_b']}[which] }-${env[name]}"
+which = "${vars.zz_which}"
+zz_which = "b"
+opt_a = "first-choice"
+opt_b = "${vars['zz_b']}"
+zz_b = "second-choice"
+name = "BATFILES_TEST_SUFFIX""#,
+        "when = \"pick == 'second-choice-x'\"",
+    );
+    let assertion = tree
+        .batfiles()
+        .arg("sync")
+        .env(SUFFIX, "x")
+        .assert()
+        .success();
+    assert!(tree.home("second").is_dir(), "{}", stderr_of(&assertion));
+}
+
+/// The self-reference in an index is a dependency, found before anything is evaluated, though
+/// what it indexes cannot be indexed.
 #[test]
 fn an_index_into_what_cannot_be_indexed_is_still_read() {
     let tree = leaf("[vars]\na = \"${1[a]}\"\n");
@@ -367,27 +482,21 @@ fn chain_of(templates: usize, calls: usize) -> String {
 /// The most method calls a template's expression may nest, within the parser's limit.
 const DEEPEST_CALLS: usize = 127;
 
-/// Priming evaluates `v1` first, since it sorts first, so the whole chain nests inside it, on
-/// the thread the binary runs the command on. That holds whether each template reads the next
-/// plainly or through an expression nested as deeply as the parser allows.
+/// A chain of 1,000 templates resolves: priming evaluates each after what it reads, so nothing
+/// nests, and the binary runs it on its main thread, however small the platform makes that.
 #[test]
-fn variables_nested_past_the_safeguard_fail_the_command() {
-    for calls in [0, DEEPEST_CALLS] {
-        let within = gated(&chain_of(100, calls), "when = \"v1 == 'end'\"");
-        let stderr = sync(&within, &[]);
-        assert!(within.home("second").is_dir(), "{calls} calls: {stderr}");
+fn a_chain_of_a_thousand_variables_resolves() {
+    let tree = gated(&chain_of(1_000, 0), "when = \"v1 == 'end'\"");
+    let stderr = sync(&tree, &[]);
+    assert!(tree.home("second").is_dir(), "{stderr}");
+}
 
-        let beyond = gated(&chain_of(101, calls), "when = \"v1 == 'end'\"");
-        let chain: Vec<String> = (1..=101).map(|index| format!("v{index}")).collect();
-        fails_reading(
-            &beyond,
-            &[],
-            &format!(
-                "variables nest too deeply: {}; batfiles stops at 100 nested evaluations",
-                chain.join(" -> ")
-            ),
-        );
-    }
+/// A template nested as deeply as the parser allows evaluates on the binary's main thread.
+#[test]
+fn a_template_nested_to_the_parser_limit_resolves() {
+    let tree = gated(&chain_of(1, DEEPEST_CALLS), "when = \"v1 == 'end'\"");
+    let stderr = sync(&tree, &[]);
+    assert!(tree.home("second").is_dir(), "{stderr}");
 }
 
 /// A template nested one level past the parser's limit is refused, so [`DEEPEST_CALLS`] is the
@@ -517,6 +626,28 @@ remote = "corporate"
     ));
     tree.point_at_origin(origin);
     tree
+}
+
+#[test]
+fn an_override_indexing_vars_by_an_expression_is_refused() {
+    let origin = remote("", "remote", "");
+    let tree = including(
+        &origin,
+        "which = \"a\"",
+        "vars = { pick = \"${vars[which]}\" }",
+        "",
+    );
+    let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+    let stderr = stderr_of(&assertion);
+    assert!(
+        stderr.contains(
+            "\"${vars[which]}\" is not a valid template: `vars` must name a variable: write \
+             `vars.<name>` or `vars['<name>']`; `vars` cannot be indexed by an expression or \
+             used as a value at character 3"
+        ),
+        "{stderr}"
+    );
+    assert!(!tree.home("remote").exists(), "{stderr}");
 }
 
 #[test]

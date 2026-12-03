@@ -298,12 +298,7 @@ impl DynamicVarResolver {
             _ => EnvAccess::Allowed,
         };
         // Manifest validation refuses a `github-url` reading any variable, so none are bound.
-        let no_variables = Rc::new(VarScope::stack(
-            BTreeMap::new(),
-            BTreeMap::new(),
-            BTreeMap::new(),
-            &[],
-        ));
+        let no_variables = VarScope::empty();
         let bindings = Bindings::new(&no_variables, &self.settings.host);
         match url.evaluate(ValueRule::ReleaseHost, &bindings, env) {
             Ok(resolved) => Ok(resolved.strip_suffix('/').unwrap_or(&resolved).to_owned()),

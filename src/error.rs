@@ -66,18 +66,19 @@ pub(crate) enum Error {
         source: toml::ser::Error,
     },
 
-    /// Variables whose values read each other. `chain` names them in the order they were
-    /// read, ending with the first repeated, joined by ` -> `.
+    /// Variables whose values read each other. `chain` names them in the order the dependency
+    /// search reached them, ending with the first repeated, joined by ` -> `. `inclusion` labels
+    /// the inclusion whose scope holds the cycle, if it is not the leaf's.
     #[error(
-        "variables refer to each other in a cycle: {chain}; a [vars] value cannot read itself, \
-         directly or through other variables"
+        "{}variables refer to each other in a cycle: {chain}; a variable's value cannot read \
+         itself, directly or through other variables, even in an operand that && or || would \
+         skip",
+        .inclusion.as_deref().map(|label| format!("{label}: ")).unwrap_or_default()
     )]
-    VariableCycle { chain: String },
-
-    /// A read that would nest more than `limit` evaluations inside each other.
-    /// `chain` names the variables in the order they were read, joined by ` -> `.
-    #[error("variables nest too deeply: {chain}; batfiles stops at {limit} nested evaluations")]
-    VariableDepth { chain: String, limit: usize },
+    VariableCycle {
+        chain: String,
+        inclusion: Option<String>,
+    },
 
     /// A template field of a record that has no usable value.
     #[error("{record}: {field} {} {source}", quoted_value(.template))]

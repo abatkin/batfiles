@@ -265,7 +265,8 @@ from user variables, to [conditions](repoformat.md#conditions),
 only with
 [permission](actions/include-remote.md#templates-and-the-host-environment)).
 An unset key is the empty string. Use member syntax for
-identifier-compatible names or index syntax for any name:
+identifier-compatible names or index syntax with any expression that evaluates
+to a string:
 
 ```toml
 when = "env.HOME != ''"

@@ -53,7 +53,7 @@ pub(super) fn assemble(
         }
 
         let Action::IncludeRemote(declaration) = &record.action else {
-            decide(&mut record, target_names_record, None, selection, &bindings)?;
+            decide(&mut record, target_names_record, None, selection, &bindings);
             run_list.top_level.push(TopLevelRecord::Action(record));
             continue;
         };
@@ -64,7 +64,7 @@ pub(super) fn assemble(
         if should_open_inclusion {
             let remote_exclusion = context.excluded_remote(inclusion.remote());
             let exclusion =
-                inclusion.exclusion(record.subject(), selection, &bindings, remote_exclusion)?;
+                inclusion.exclusion(record.subject(), selection, &bindings, remote_exclusion);
             let disposition = Disposition::from_exclusion(exclusion);
             record.disposition = if target_names_record {
                 disposition
@@ -168,7 +168,7 @@ pub(super) fn assemble(
                 filtered_out,
                 selection,
                 &scoped,
-            )?;
+            );
             records.push(contributed);
         }
         run_list.top_level.push(TopLevelRecord::Inclusion {
@@ -208,31 +208,28 @@ fn match_and_record_target(
 ///
 /// `filtered_out` is an inclusion's filters leaving the record out, which nothing waives and
 /// which comes ahead of every other exclusion, so the record's condition is not evaluated.
-///
-/// Fails if the condition reads variables that refer to each other in a cycle.
 fn decide(
     record: &mut RunRecord,
     requested: bool,
     filtered_out: Option<Exclusion>,
     selection: &Selection<'_>,
     bindings: &Bindings<'_>,
-) -> Result<(), Error> {
+) {
     let reached = matches!(record.action, Action::GitCloneList(_))
         && selection.reaches_into_list(record.address.as_ref());
     if !requested && !reached {
-        return Ok(());
+        return;
     }
     record.disposition = match filtered_out {
         Some(exclusion) => Disposition::Excluded(exclusion),
         None if requested => {
-            Disposition::from_exclusion(selection.exclusion(record.subject(), bindings)?)
+            Disposition::from_exclusion(selection.exclusion(record.subject(), bindings))
         }
         None => Disposition::from_exclusion(
-            selection.exclusion_without_waivers(record.subject(), bindings)?,
+            selection.exclusion_without_waivers(record.subject(), bindings),
         )
         .in_part(),
     };
-    Ok(())
 }
 
 /// The scope for one opened inclusion's records: the run's set with the
@@ -241,8 +238,8 @@ fn decide(
 /// when its templates may not read `env`.
 ///
 /// Returns the run's set when both layers are empty; otherwise reports the
-/// derived scope at `-vv`. Fails on a cycle among the derived scope's variables or
-/// those an override reads, and on a dynamic-variable cache that cannot be read.
+/// derived scope at `-vv`. Fails, before anything in the derived scope is evaluated, on a cycle
+/// among its variables and on a dynamic-variable cache that cannot be read.
 fn inclusion_scope(
     remote: &BTreeMap<VarName, VarValue>,
     remote_env: Option<&ItemId>,
@@ -256,8 +253,6 @@ fn inclusion_scope(
         return Ok(Rc::clone(run));
     }
     let scope = run.with_inclusion(remote, remote_env, overrides, label, host)?;
-    // The run saves the resolver after assembly, whether or not this fails.
-    scope.check_reads()?;
-    scope.report_inclusion(host, reporter)?;
+    scope.report_inclusion(reporter);
     Ok(scope)
 }
