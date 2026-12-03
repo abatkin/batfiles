@@ -49,8 +49,7 @@ is owner-only on Unix but gets its directory's default access on Windows, so a
 captured credential in a cache directory that other accounts can read is
 readable by them. Giving the replacement a protected DACL that grants only the
 current user, set before anything is written, needs a Windows API dependency
-and an unsafe FFI boundary, plus validation on a real Windows machine: CI only
-lints the Windows target.
+and an unsafe FFI boundary. CI's Windows test job can check the resulting ACL.
 
 ## Git command-local overrides
 
