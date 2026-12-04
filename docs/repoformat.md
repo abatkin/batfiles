@@ -140,7 +140,7 @@ url = "https://raw.githubusercontent.com/tpope/vim-pathogen/master/autoload/path
 | `url`    | [template string](#templates) |   yes    | An `http://`, `https://`, or [`file://`](#file-urls) URL.       |
 | `sha256` | [template string](#templates) |    no    | 64 hexadecimal digits: the digest the fetched bytes must have.  |
 | `executable` | boolean | no  | Whether the file lands executable. Defaults to `false`.         |
-| `decompress` | boolean | no  | Whether the download is a gzip or bzip2 stream holding the file. Defaults to `false`. |
+| `decompress` | boolean | no  | Whether the download is a compressed stream holding the file, as for [`fetch-file`](actions/fetch-file.md#fetch-file). Defaults to `false`. |
 
 The materialization is the file itself, at `remotes/<id>`, so a
 [repository path](#sources-and-destinations) names it whole, as `@pathogen` or

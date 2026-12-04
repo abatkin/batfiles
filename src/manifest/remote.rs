@@ -167,7 +167,7 @@ pub(crate) struct FileRemote {
     /// Whether the file lands executable.
     #[serde(default)]
     pub executable: bool,
-    /// Whether the download is a gzip or bzip2 stream whose contents are the file.
+    /// Whether the download is a gzip, bzip2, xz, or zstd stream whose contents are the file.
     #[serde(default)]
     pub decompress: bool,
 

@@ -45,7 +45,7 @@ pub(crate) struct FileSource<'a> {
     pub sha256: Option<&'a str>,
     /// Whether the file lands executable.
     pub executable: bool,
-    /// Whether the download is a gzip or bzip2 stream whose contents are the file.
+    /// Whether the download is a gzip, bzip2, xz, or zstd stream whose contents are the file.
     pub decompress: bool,
 }
 

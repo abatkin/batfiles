@@ -37,11 +37,15 @@ sha2 = "0.11"
 # Decoding the path of a `file://` URL.
 percent-encoding = "2"
 
-# Tar, gzip, and bzip2 extraction; extended attributes are not restored. The
-# bzip2 decoder is the pure-Rust `libbz2-rs-sys`, so no target compiles C.
+# Tar extraction, and the gzip, bzip2, xz, and zstd decoders under it;
+# extended attributes are not restored. Every decoder is pure Rust, bzip2's
+# through `libbz2-rs-sys`, so no target compiles C. The xz decoder leaves out
+# the encoder and lzip; the zstd one keeps `hash` to verify frame checksums.
 tar = { version = "0.4", default-features = false }
 flate2 = "1"
 bzip2 = "0.6"
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
+ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"] }
 
 # Zip extraction, through the deflate and bzip2 decoders above. The default
 # features would add encryption and other compression methods, which batfiles
@@ -69,6 +73,9 @@ tempfile = "3"
 
 # Loopback HTTP fixtures.
 tiny_http = "0.12"
+
+# The xz encoder, to build xz fixtures; the zstd encoder comes with `ruzstd`.
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder"] }
 
 # Release binaries, built by `task dist:binary`: smaller and slower to build
 # than `--release`.
