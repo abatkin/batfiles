@@ -28,6 +28,8 @@ installs one whole directory: an occupied `dest`, including one an earlier
 replaces the whole tree. Extraction follows [archive safety](../safety.md#archive-extraction),
 [permissions](../safety.md#installed-permissions), and staged publication.
 
+## Formats
+
 Formats are detected from leading bytes:
 
 | Format | Support |
@@ -35,11 +37,16 @@ Formats are detected from leading bytes:
 | Tar | Plain, gzip, bzip2, xz, or zstd; concatenated compressed streams; V7, ustar, GNU, and pax |
 | Zip | Stored, deflated, or bzip2 entries; no encryption or other compression methods |
 
-Plain tar is recognized by its first header's checksum. Zip must begin with an
-entry or an empty central-directory ending; self-extracting prefixes are not
-supported. Unsupported bodies fail with the detected format, such as 7-zip.
-Zip names use UTF-8 when flagged or valid, otherwise code page 437; backslashes
-in names are refused. Unix modes determine zip symlink and permission metadata.
+Plain tar is recognized by its first header's checksum. A zstd stream must begin
+with a data frame; one that begins with a skippable frame is not recognized. A
+compressed stream is read to its end, so its trailing checksum is verified
+before anything is installed. Zip must begin with an entry or an empty
+central-directory ending; self-extracting prefixes are not supported.
+Unsupported bodies fail with the detected format, such as 7-zip. Zip names use
+UTF-8 when flagged or valid, otherwise code page 437; backslashes in names are
+refused. Unix modes determine zip symlink and permission metadata.
+
+## Selecting entries
 
 `archive-root` strips a prefix. `"*"` requires a single top-level directory and
 strips it; multiple roots fail naming them. An explicit prefix installs only

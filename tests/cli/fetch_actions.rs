@@ -603,6 +603,31 @@ fn a_compressed_stream_of_several_members_is_read_to_the_end() {
     }
 }
 
+/// A compressed stream's trailing checksum or footer, which follows the tar's end marker, is
+/// verified before anything is installed.
+#[test]
+fn a_compressed_tarball_failing_its_trailing_check_installs_nothing() {
+    let members = &[Member::File("bin/tool", 0o755, "run\n")];
+    // How far from the end each stream's trailing check sits: gzip's CRC-32 precedes its
+    // length, zstd's checksum ends its frame, and xz's footer ends its stream.
+    for (stream, from_end) in [(Stream::Gzip, 8), (Stream::Zstd, 1), (Stream::Xz, 1)] {
+        let mut body = compressed_tarball(members, stream);
+        let at = body.len() - from_end;
+        body[at] ^= 0xff;
+        let server = Server::new(&[("/tool.tar.gz", Reply::Bytes(body))]);
+        let tree = one_archive(&server, "");
+
+        let assertion = tree.batfiles().arg("sync").assert().failure();
+
+        assert!(!tree.home(".local/tool").exists(), "{stream:?}");
+        assert!(
+            stderr_of(&assertion).contains("could not be read"),
+            "{stream:?}: {}",
+            stderr_of(&assertion)
+        );
+    }
+}
+
 /// A named `archive-root` installs one directory out of an archive, and nothing
 /// beside it.
 #[test]

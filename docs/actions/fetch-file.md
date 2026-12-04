@@ -27,8 +27,10 @@ requested. On Unix, `executable` installs the file `0755` rather than `0644`.
 
 Without `decompress`, downloaded bytes are installed unchanged, including any
 archive. With it, gzip, bzip2, xz, or zstd compression is detected from the
-leading bytes, including concatenated streams, and the decompressed file is
-installed, as a release publishing `tool-linux.gz` intends:
+leading bytes, as [`fetch-archive` detects it](fetch-archive.md#formats): a
+zstd stream must begin with a data frame. Concatenated streams are read as one,
+and the decompressed file is installed, as a release publishing `tool-linux.gz`
+intends:
 
 ```toml
 [[actions]]
