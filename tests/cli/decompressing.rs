@@ -131,6 +131,46 @@ fn a_compressed_tar_is_refused_for_fetch_archive_to_unpack() {
     }
 }
 
+/// One complete zstd frame holding `content` in a single raw block, with no checksum, its
+/// header declaring `declared` as the content size.
+fn zstd_frame_declaring(content: &[u8], declared: usize) -> Vec<u8> {
+    // Magic; a descriptor with a four-byte content size and a window descriptor; the smallest
+    // window.
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x80, 0x00];
+    frame.extend(u32::try_from(declared).expect("a small size").to_le_bytes());
+    // A raw block, flagged last.
+    let block = u32::try_from(content.len()).expect("a small block") << 3 | 1;
+    frame.extend(&block.to_le_bytes()[..3]);
+    frame.extend(content);
+    frame
+}
+
+#[test]
+fn a_zstd_frame_holding_other_than_its_declared_size_is_refused() {
+    let server = serving(zstd_frame_declaring(TOOL.as_bytes(), TOOL.len()));
+    let tree = decompressing(&server, "");
+    tree.batfiles().arg("sync").assert().success();
+    assert_eq!(
+        fs::read_to_string(tree.home("bin/tool")).expect("the decompressed file"),
+        TOOL
+    );
+
+    for declared in [TOOL.len() + 1, TOOL.len() - 1] {
+        let server = serving(zstd_frame_declaring(TOOL.as_bytes(), declared));
+        let tree = decompressing(&server, "");
+
+        let said = refused(&tree);
+
+        assert!(
+            said.contains(
+                "could not be decompressed: a zstd frame does not hold the content size its \
+                 header declares"
+            ),
+            "{said}"
+        );
+    }
+}
+
 #[test]
 fn a_compressed_stream_cut_short_cannot_be_decompressed() {
     for stream in Stream::ALL {
