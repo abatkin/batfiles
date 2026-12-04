@@ -30,7 +30,8 @@ when its inclusion opens, after the leaf's variables have resolved.
   is left untouched.
 - Unknown record fields, invalid value shapes, and cross-record violations
   such as duplicate IDs are load errors. Action diagnostics use one-based
-  positions in the manifest.
+  positions in the manifest; default-disabled candidates are named by kind and
+  address, such as ``default-disabled group `gui` ``.
 - An empty manifest is valid. Commands that do not read the repository are
   unaffected by its manifest.
 
@@ -46,8 +47,8 @@ All four sections are optional. There is no format-version field.
 [vars]                     # map<variable name, string | dynamic variable>
 
 [default-disabled]         # leaf bootstrap policy
-[[default-disabled.actions]]
-[[default-disabled.groups]]
+actions = []               # list<address | Candidate>
+groups = []                # list<address | Candidate>
 ```
 
 Records are closed: only documented fields and variants are accepted. Keys in
@@ -139,7 +140,7 @@ url = "https://raw.githubusercontent.com/tpope/vim-pathogen/master/autoload/path
 | `url`    | [template string](#templates) |   yes    | An `http://`, `https://`, or [`file://`](#file-urls) URL.       |
 | `sha256` | [template string](#templates) |    no    | 64 hexadecimal digits: the digest the fetched bytes must have.  |
 | `executable` | boolean | no  | Whether the file lands executable. Defaults to `false`.         |
-| `decompress` | boolean | no  | Whether the download is a gzip or bzip2 stream holding the file. Defaults to `false`. |
+| `decompress` | boolean | no  | Whether the download is a compressed stream holding the file, as for [`fetch-file`](actions/fetch-file.md#fetch-file). Defaults to `false`. |
 
 The materialization is the file itself, at `remotes/<id>`, so a
 [repository path](#sources-and-destinations) names it whole, as `@pathogen` or
@@ -471,17 +472,44 @@ email = { command = ["git", "config", "user.email"], cache = "1d" }
 fzf_tag = { github-release = "junegunn/fzf" }
 ```
 
-Variables feed `when`, `unless`, and [templates](#templates). A `[vars]` value
-is not a template, so one variable cannot refer to another; the one exception,
-a `github-release` declaration's [`github-url`](#the-github-url-field), reads
-only `env` and `facts`. Static values must be strings, including empty
-strings: `work = true` and `rank = 3` are load errors. A table must match the
-dynamic-variable schema.
+Variables feed `when`, `unless`, and [templates](#templates). Static values
+must be strings, including empty strings: `work = true` and `rank = 3` are load
+errors. A table must match the dynamic-variable schema.
+
+Every string value is a [template](#templates), so a variable can be built from
+host facts, the environment, dynamic variables, and other variables:
+
+```toml
+[vars]
+email     = "me@${profile}.example.com"
+is_mac    = "${facts.os == 'macos'}"
+fzf_ver   = "${fzf_tag.substring(1)}"
+arch_name = "${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}"
+```
+
+A reference names a variable, not a position: `email` may read `profile`
+wherever either is declared. A value without `${` is plain text, and `$${`
+writes a literal `${`. A value that does not parse is a load error naming the
+variable. Values given by `vars.toml`, `BATFILES_VAR_*`, and `--var` are never
+templates.
+[When a template is evaluated](#when-a-template-is-evaluated) covers when a
+value is computed, what it reads, and what happens when it cannot be.
 
 See [variable precedence](environment.md#variable-precedence) for machine
 values, environment and CLI overrides, and inclusion scopes. Dynamic
-declarations are captured even when no condition uses them; see
+declarations in force are captured even when no condition uses them; see
 [evaluation](state.md#when-declarations-are-evaluated).
+
+### Variables with no value
+
+A declared variable can have **no value**: a template that cannot be evaluated,
+such as one naming an undeclared variable or one that reads a variable with no
+value; or a [dynamic declaration](#dynamic-variables) with nothing captured or
+cached. It still declares the variable and overrides lower layers. Reading it
+as a bare name is an [evaluation failure](#when-a-condition-cannot-be-evaluated);
+reading it as `vars.<name>` gives the empty string, as for an undeclared name.
+[`vars list`](commands/vars.md#vars-list) shows it as `no value` with the
+reason.
 
 ### Dynamic variables
 
@@ -500,10 +528,58 @@ names the conflicting field. A table with neither `command` nor
 [Cache rules](state.md#dynamic-varstoml-dynamic-variable-cache) define reuse,
 refresh, and failure fallback.
 
-A declaration with no captured or cached value still declares the variable;
-it reads as the empty string and overrides lower layers. Consequently `when`
-on it closes but `unless` opens. Use `when` when installation requires a
-successful answer.
+A declaration with no captured or cached value has
+[no value](#variables-with-no-value), with no warning from batfiles: a
+condition reading it by its bare name closes for both `when` and `unless`, and
+says why, such as `command exited with status 127`. A command's own standard
+error still [shows](environment.md#how-dynamic-commands-are-run) unless
+`--quiet` is given.
+
+#### Templated fields
+
+A declaration's source fields are [templates](#templates): `command`, as a
+string or each element of a list, `github-release`, and `github-url`.
+`capture`, `cache`, `command-timeout`, and `timeout` are literal.
+
+```toml
+[vars]
+fork      = "junegunn"
+ghe_host  = "https://ghe.${domain}"
+fzf_tag   = { github-release = "${fork}/fzf" }
+tool_tag  = { github-release = "platform/cli", github-url = "${ghe_host}" }
+repo_mail = { command = ["git", "-C", "${dotdir}", "config", "user.email"] }
+has_vault = { command = ["op", "vault", "get", "${vault}"], capture = "status" }
+```
+
+The fields are evaluated in the scope of the manifest that declares them, like a
+`[vars]` value: after the variables they name, against that scope's values; see
+[when a template is evaluated](#when-a-template-is-evaluated). A leaf
+declaration resolves once, in the leaf, and every inclusion uses its result,
+whatever the inclusion overrides. A remote's declaration resolves in each
+inclusion of the remote, against the values visible there. What the fields
+resolve to decides what runs or is asked, and which
+[cache entry](state.md#dynamic-varstoml-dynamic-variable-cache) holds the
+value: each distinct resolution has its own entry, and equal resolutions share
+one capture per command.
+
+The fields are evaluated in order: `command`, or each of its elements in order;
+`github-release`, then `github-url`. When one fails to evaluate, or resolves to
+a value its field refuses, the declaration has
+[no value](#variables-with-no-value): nothing runs, no lookup is made, no cached
+value is used, and batfiles prints no warning. The reason, shown where the
+variable is read by its bare name and in
+[`vars list`](commands/vars.md#vars-list), starts with the field. A field that
+read a variable with no value gives that variable's reason, such as
+``command reads `vault`: not cached``. Any other failure gives the error and
+the variables the field read itself, such as
+``github-url resolves to a value that is not a valid URL (reads `host`)``,
+naming `host` even when it is a literal. A reason never quotes a field's
+template or what it resolved to.
+
+As in any template, a bare name with no value fails, while `vars.<name>` reads
+it as the empty string, so the field resolves and the command runs with an
+empty argument. A command should read each input it needs by its bare name, so
+that a missing input stops it.
 
 #### Command declarations
 
@@ -523,7 +599,7 @@ command-timeout = "5s"
 
 | Field             | Type                               | Required | Default    | Description                                                                     |
 |-------------------|------------------------------------|:--------:|------------|---------------------------------------------------------------------------------|
-| `command`         | string or non-empty list of strings |   yes    |            | A shell command line, or a program and its arguments run without a shell.       |
+| `command`         | template, or non-empty list of templates |   yes    |            | A shell command line, or a program and its arguments run without a shell.       |
 | `capture`         | `"stdout"` or `"status"`           |    no    | `"stdout"` | The trimmed standard output, or `"true"`/`"false"` from the exit status.        |
 | `command-timeout` | duration                           |    no    | `"5s"`     | How long the command may run before it is killed. Greater than zero.            |
 
@@ -533,6 +609,26 @@ zero timeouts are load errors.
 [Execution](environment.md#how-dynamic-commands-are-run) defines shell selection,
 working directory, streams, limits, and capture semantics. Remote command
 declarations require [`allow-dynamic-vars`](#git).
+
+Each list element is one argument, whatever its value holds. A string command
+hands its resolved text to a shell, so a variable written into it is exposed
+as one in a [`run` action's command](actions/run.md#how-the-command-runs) is:
+a value holding a quote, `;`, or `$(...)` changes what the shell runs. Prefer
+the list form for interpolated values. A value another dynamic variable
+captured is only as trustworthy as its source: a `github-release` tag is
+chosen by the owner of the upstream repository.
+
+In a string command, `${...}` is batfiles' and `$NAME` is the shell's; `$${`
+hands the shell a literal `${`. On Unix:
+
+```toml
+[vars]
+HOME = "/srv/dotfiles"
+seen = { command = "printf '%s %s %s' \"${HOME}\" \"$HOME\" \"$${HOME}\"" }
+```
+
+`${HOME}` is the batfiles variable, `/srv/dotfiles`. The shell receives `$HOME`
+and `${HOME}` and expands both from its own environment.
 
 #### GitHub release declarations
 
@@ -552,14 +648,21 @@ url = "https://github.com/junegunn/fzf/releases/download/${fzf_tag}/fzf-${fzf_ta
 
 | Field            | Type                                      | Required | Default                | Description                                                        |
 |------------------|-------------------------------------------|:--------:|------------------------|--------------------------------------------------------------------|
-| `github-release` | string                                    |   yes    |                        | `OWNER/REPO` whose latest release's tag is the value.              |
-| `github-url`     | [restricted template](#the-github-url-field) |    no    | `"https://github.com"` | The GitHub host to ask, as an `http://` or `https://` URL.         |
+| `github-release` | template                                  |   yes    |                        | `OWNER/REPO` whose latest release's tag is the value.              |
+| `github-url`     | [template](#the-github-url-field)         |    no    | `"https://github.com"` | The GitHub host to ask, as an `http://` or `https://` URL.         |
 | `timeout`        | duration                                  |    no    | `"10s"`                | How long the whole lookup may take. Greater than zero.             |
 
-`OWNER/REPO` is checked as the manifest loads: an owner of ASCII letters,
-digits, and `-`; one `/`; and a repository of those, `_`, and `.`, but not `.`
-or `..`. A scheme, a host, or a `.git` suffix is a load error. It is not a
-template.
+`OWNER/REPO` is an owner of ASCII letters, digits, and `-`; one `/`; and a
+repository of those, `_`, and `.`, but not `.` or `..`. A scheme, a host, or a
+`.git` suffix is refused. A literal is checked as the manifest loads, and a
+templated one each time the declaration resolves, so a variable can switch a
+manifest to a fork:
+
+```toml
+[vars]
+fork = "junegunn"
+fzf_tag = { github-release = "${fork}/fzf" }
+```
 
 The value is the tag exactly as GitHub names it, such as `v0.65.2`, with
 nothing stripped; remove a prefix in the template, as
@@ -596,10 +699,9 @@ github-release = "platform/cli"
 github-url = "${env.GHE_URL}"
 ```
 
-It is a template that reads only `env` and `facts`, which exist before any
-variable resolves. A reference to a variable, bare or through `vars`, is a load
-error: "`github-url` may read `env` and `facts`, not variables". In an included
-manifest, reading `env` needs the remote's
+It is a template like the declaration's other
+[fields](#templated-fields), so it can read variables as well as `env` and
+`facts`. In an included manifest, reading `env` needs the remote's
 [`allow-env-templates`](actions/include-remote.md#templates-and-the-host-environment),
 as any template there does; a literal URL needs nothing.
 
@@ -614,13 +716,13 @@ time the declaration resolves, including under `vars list --no-refresh`, because
 the resolved URL is part of what a cache entry
 [records](state.md#dynamic-varstoml-dynamic-variable-cache).
 
-A `github-url` that fails to evaluate or resolves to an invalid URL fails the
-lookup rather than the run: the variable reads as empty, with a warning, and no
-cached value is used, since there is no URL to match an entry against. An
-unset environment variable is the empty string, so `${env.GHE_URL}` on a
-machine without it warns rather than stopping a `sync`. Errors name the field
-and quote it as written, unless it holds an `@` and so could hold credentials;
-they never quote the resolved value.
+A `github-url` that fails to evaluate or resolves to an invalid URL leaves the
+variable with [no value](#variables-with-no-value), as any failed
+[field](#templated-fields) does, rather than failing the run. An unset
+environment variable is the empty string, so `${env.GHE_URL}` on a machine
+without it leaves the variable with no value rather than stopping a `sync`. A
+load error may quote a literal URL or a template as written, unless it holds an
+`@` and so could hold credentials.
 
 #### Duration values
 
@@ -670,15 +772,16 @@ User variables are string-valued bare identifiers. Reserved namespaces
 [`facts`](environment.md#host-facts),
 [`env`](environment.md#host-environment), and `vars` also return
 strings. Use member syntax for identifier-compatible keys (`facts.os`) or
-index syntax for any key (`env["XDG_CURRENT_DESKTOP"]`).
+index syntax for any key (`env["XDG_CURRENT_DESKTOP"]`). `vars` is always
+followed by a name; see [identifiers](#identifiers).
 
 ### Identifiers
 
-| Lookup | Declared/set | Missing |
-| --- | --- | --- |
-| Bare user variable | Its string value, including empty | Evaluation error |
-| `vars.<name>` | Same user value | Empty string |
-| `facts.<key>`, `env.<key>` | Host value | Empty string |
+| Lookup | Declared/set | [No value](#variables-with-no-value) | Missing |
+| --- | --- | --- | --- |
+| Bare user variable | Its string value, including empty | Evaluation error | Evaluation error |
+| `vars.<name>` | Same user value | Empty string | Empty string |
+| `facts.<key>`, `env.<key>` | Host value | | Empty string |
 
 Use a bare identifier to catch undeclared names, or `vars` for optional ones:
 
@@ -688,7 +791,21 @@ when = "vars.work"                # false if undeclared
 when = "vars.work || vars.school"
 ```
 
-All variable names allow member syntax; index syntax is also accepted.
+`vars` must be followed by a variable's name, as `vars.<name>` or with the name
+quoted, `vars['<name>']`, in every condition and template. Anything else after
+`vars` is a load error reported like a syntax error, at the position of `vars`:
+an index computed by an expression or an integer (`vars[which]`, `vars[0]`), or
+`vars` used as a value (`f(vars)`, `[vars][0]`, `vars` alone). The variables a
+value reads must be named in its text, since that decides
+[the order values are evaluated in](#when-a-template-is-evaluated). To choose
+among variables, name each candidate in a dictionary:
+
+```toml
+pick = "${ {'a': vars.opt_a, 'b': vars.opt_b}[which] }"
+```
+
+`env` and `facts` accept any index that evaluates to a string, including a
+computed one (`env[name]`); an integer index fails evaluation.
 [Precedence](environment.md#variable-precedence) chooses each user value.
 
 ### Truthiness
@@ -708,14 +825,16 @@ Comparison and `+` retain the expression language's rules. For example,
 
 ### When a condition cannot be evaluated
 
-Undeclared bare identifiers, invalid truthiness, arithmetic overflow, and other
-evaluation failures close the gate for **both `when` and `unless`**. The record
+Undeclared bare identifiers, bare identifiers with
+[no value](#variables-with-no-value), invalid truthiness, arithmetic overflow,
+and other evaluation failures close the gate for **both `when` and `unless`**. The record
 is skipped, with [a warning](cmdline.md#exclusion-reporting) that permits
 [continuation](cmdline.md#execution-failures). Diagnostics include the condition
 and remedy but never the offending value.
 
-A failed dynamic declaration with no cached value is still declared and reads
-as the empty string; it does not cause an undeclared-name error.
+Variables that
+[refer to each other in a cycle](#when-a-template-is-evaluated) fail the command
+when their scope is built, before any condition reading them is evaluated.
 [Selection](cmdline.md#selection-by-command) determines when action conditions
 are evaluated or waived. Bootstrap conditions are evaluated only when their
 candidates are offered.
@@ -745,7 +864,9 @@ decompress = true
 | [`symlink`](actions/symlink.md#symlink), [`copy`](actions/copy.md#copy), [`create-dir`](actions/create-dir.md#create-dir) | `dest` |
 | [`symlink-dir`](actions/symlink-dir.md#symlink-dir), [`copy-dir`](actions/copy-dir.md#copy-dir), [`git-clone-list`](actions/git-clone-list.md#git-clone-list) | `dest-dir` |
 | [`run`](actions/run.md#run) | `command`: the shell string, or each list element; `cwd`; each `env` value |
-| [`github-release`](#github-release-declarations) variable | `github-url`, which reads only `env` and `facts` |
+| [`[vars]`](#variables) | Every string value |
+| [`include-remote`](actions/include-remote.md#variables-for-one-inclusion) | Each `vars` value |
+| [Dynamic variable](#templated-fields) | `command`: the shell string, or each list element; `github-release`; `github-url` |
 
 No other field is a template.
 
@@ -754,16 +875,24 @@ No other field is a template.
 A template reads what a [condition](#identifiers) on the same record reads.
 Remotes and leaf actions use the leaf's variables; an
 [inclusion's](actions/include-remote.md#variables-for-one-inclusion) actions use
-the inclusion's. A template in an included manifest reads `env` only with its
-remote's [permission](actions/include-remote.md#templates-and-the-host-environment).
+the inclusion's. A template in an included manifest, including a `[vars]` value
+it declares, reads `env` only with its remote's
+[permission](actions/include-remote.md#templates-and-the-host-environment).
 Each `${...}` must give a string, number, or boolean.
 
 Templates are parsed when the manifest loads, so a syntax error is a load error
 naming the record and field.
-Each is evaluated once, when needed, including in dry runs:
+Each is evaluated once, including in dry runs:
 
-- a `github-url` each time its declaration resolves, against `env` and `facts`
-  alone; see [the field](#the-github-url-field);
+- a `[vars]` value when the [scope](environment.md#variable-precedence) of
+  the manifest declaring it is built: the leaf's once, when a command starts,
+  before remotes are materialized, and an included remote's when each
+  inclusion of it opens, as described below;
+- an `include-remote` `vars` value when its inclusion opens, in the leaf's
+  scope; see
+  [variables for one inclusion](actions/include-remote.md#variables-for-one-inclusion);
+- a [dynamic declaration's](#templated-fields) fields when the scope of the
+  manifest declaring it is built, as a `[vars]` value is;
 - a remote's when `sync` or `clone` [materializes](#materialization) it;
 - an action's when the action is dispatched, including by
   [`apply-action`](commands/apply-action.md#apply-action); a `run` action's only
@@ -773,17 +902,75 @@ Output shows resolved values, except a `run` action's command, which is shown
 as written. A literal value is checked when the manifest
 loads; a templated one is checked by the same rule once it resolves.
 
+Building a scope works out every variable in it, templates and
+[dynamic declarations](#dynamic-variables) alike, whether or not anything reads
+them. Conditions, remotes, and actions then read those finished values. A
+variable that cannot be worked out has [no value](#variables-with-no-value),
+which matters only to what reads it.
+
+A `[vars]` value reads the **final** value of each variable it names, after
+[precedence](environment.md#variable-precedence), and a value a higher layer
+overrides is never evaluated: with `--var b=x`, `b = "${a}"` does not run. A
+value is evaluated in the scope where it is declared, against that scope's
+values. An inclusion's scope keeps every leaf value the leaf scope worked out, so
+inside an inclusion that overrides `profile`, the leaf's
+`email = "me@${profile}"` keeps the leaf's value while the remote's
+`label = "team-${profile}"` reads the override; see
+[variable precedence](environment.md#variable-precedence).
+
+Within a scope, each value is evaluated after every variable its text names.
+A dynamic declaration's text is its [templated fields](#templated-fields), so
+whatever they name, another dynamic variable included, is worked out before the
+declaration captures. Batfiles takes the scope's variables in name
+order; for each not yet evaluated, it first evaluates, the same way, each
+variable its value names, in name order, and then the value itself. With
+`a = "${z}"`, `y = "1"`, and `z = "2"`, the order is `z`, `a`, `y`. The order
+comes from the text, not from what an evaluation happens to read, so a name in
+an operand that `&&` or `||` would skip still counts. A chain of values may be
+any length.
+
+A value that names itself, directly or through other variables, fails every
+command whose scope holds it, before anything in that scope is evaluated,
+naming the variables in a chain:
+
+```text
+error: variables refer to each other in a cycle: path -> path; a variable's value cannot read itself, directly or through other variables, even in an operand that && or || would skip
+```
+
+Only the values in force count: `a = "${false && b}"` with `b = "${a}"` is a
+cycle, and so is `a = "${b}"` with `b = "${a}"`, unless `--var b=x` overrides
+`b`. So is `a = { command = ["printf", "${b}"] }` with `b = "${a}"`. An included manifest's own variables can refer to each other in a cycle in
+its inclusion's scope (remote `a = "${b}"` and `b = "${a}"`); its error starts
+with the inclusion's label:
+
+```text
+error: include-remote `corp`: variables refer to each other in a cycle: a -> b -> a; ...
+```
+
+A remote's value that reads a leaf value is not a cycle even if the leaf value
+names the remote's variable: with remote `a = "${b}"` and leaf `b = "${a}"`,
+the leaf's `b` has no value (`` `a` is not declared ``), and so does the
+remote's `a`, which reads it. A remote declaration whose field reads `b` has no
+value either, and runs nothing.
+
+A cycle stops its scope before any of its
+[dynamic variables](#dynamic-variables) is captured. Values the leaf or an
+earlier inclusion captured before a later inclusion's cycle fails the command
+are still [saved](state.md#lifecycle).
+
 ### When a template cannot be used
 
 A template that fails to evaluate, or resolves to an invalid value, fails its
 record instead of skipping it as a [condition](#when-a-condition-cannot-be-evaluated)
 does: an [execution failure](cmdline.md#execution-failures) for an action, a
-[materialization failure](#materialization) for a remote. A `github-url` is the
-exception: it fails its lookup, and the variable
-[reads as empty](#the-github-url-field).
+[materialization failure](#materialization) for a remote. Reading a variable
+with [no value](#variables-with-no-value) by its bare name is such a failure.
+A variable's own template is the exception: the variable has no value, and only
+what reads it fails. So is a dynamic declaration's field: nothing is captured,
+and the variable [has no value](#templated-fields).
 
 ```text
-error: create-dir action 2: dest "~/${nope}" cannot be evaluated at character 3: `nope` is not declared. ...
+error: create-dir action 2: dest "~/${nope}" cannot be evaluated at character 5: `nope` is not declared. ...
 ```
 
 Errors never show a variable's value or anything computed from it, including
@@ -794,31 +981,46 @@ an invalid resolved value.
 `[default-disabled]` proposes initial disables for a fresh machine:
 
 ```toml
-[[default-disabled.actions]]
-id = "p10k"
+[default-disabled]
+actions = [
+  "p10k",
+  "corp.zshrc",
+  { id = "gui-app", unless = "facts.os == 'macos'" },
+]
+groups = ["gui"]
+```
 
+| Key | Elements |
+| --- | --- |
+| `actions` | Actions or clone-list entries to disable |
+| `groups` | Groups to disable |
+
+Each element is either a bare address, which is an unconditional candidate, or
+a candidate record. Addresses and records mix freely within one list.
+
+### Candidate record
+
+| Field | Type | Required | Description |
+| --- | --- | :---: | --- |
+| `id` | address | yes | Action, clone-list entry, or group to disable, by the list holding the record |
+| `when` / `unless` | condition | no | Offer the candidate only when its gate passes; at most one |
+
+A list may instead be written as an array of tables, one record per table:
+
+```toml
 [[default-disabled.groups]]
-group = "gui"
+id = "gui"
 unless = "facts.os == 'macos'"
 ```
 
-### Action entry
-
-| Field | Type | Required | Description |
-| --- | --- | :---: | --- |
-| `id` | address | yes | Action or clone-list entry to disable |
-| `when` / `unless` | condition | no | Offer the candidate only when its gate passes; at most one |
-
-### Group entry
-
-| Field | Type | Required | Description |
-| --- | --- | :---: | --- |
-| `group` | address | yes | Group to disable |
-| `when` / `unless` | condition | no | Offer the candidate only when its gate passes; at most one |
+The two spellings cannot be combined for one list: declaring both
+`actions = [...]` and `[[default-disabled.actions]]` is a TOML duplicate-key
+error. A long record can use a multi-line inline table.
 
 Records are closed and [address syntax](cmdline.md#addresses) is validated, but
 names are never resolved. Candidates may name included content or actions a
-later repository revision introduces.
+later repository revision introduces. The same address may appear more than
+once, such as with a different condition per operating system.
 
 Only the leaf's candidates are considered, by
 [`clone` or `sync --bootstrap`](commands/clone.md#what-the-bootstrap-decides).

@@ -6,7 +6,6 @@ use std::fmt;
 use std::io;
 use std::time::Duration;
 
-use crate::manifest::vars::GithubRepository;
 use crate::source::fetch::{self, Unfollowed};
 
 /// `timeout`'s default.
@@ -15,10 +14,11 @@ pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 /// What the tag follows in a release page's path.
 const TAG_PATH: &str = "/releases/tag/";
 
-/// Ask `host`, an http(s) URL without a trailing `/`, for `repository`'s latest release, and
+/// Ask `host`, an http(s) URL without a trailing `/`, for `repository`'s latest release, an
+/// `OWNER/REPO` that passed [`ValueRule::GithubRepository`](crate::manifest::check::ValueRule), and
 /// return its tag exactly as GitHub names it. `timeout` bounds the whole request.
 pub(crate) fn lookup(
-    repository: &GithubRepository,
+    repository: &str,
     host: &str,
     timeout: Duration,
 ) -> Result<String, LookupError> {
@@ -40,8 +40,8 @@ fn timed_out(error: &ureq::Error) -> bool {
 }
 
 /// The tag a response names, or why it names none.
-fn tag_of(repository: &GithubRepository, answer: &Unfollowed) -> Result<String, LookupError> {
-    let repository = repository.clone();
+fn tag_of(repository: &str, answer: &Unfollowed) -> Result<String, LookupError> {
+    let repository = repository.to_owned();
     match answer.status {
         404 => Err(LookupError::NoRepository(repository)),
         301 | 302 | 303 | 307 | 308 => {
@@ -96,12 +96,12 @@ pub(crate) enum LookupError {
     /// No complete answer within `timeout`.
     TimedOut(Duration),
     /// Answered 404.
-    NoRepository(GithubRepository),
+    NoRepository(String),
     /// Redirected to the repository's releases list.
-    NoRelease(GithubRepository),
+    NoRelease(String),
     /// Redirected to another repository's latest release; the `Location`, if printable.
     Moved {
-        repository: GithubRepository,
+        repository: String,
         location: Option<String>,
     },
     /// A redirect to neither a release nor a known page; the `Location`, if present and

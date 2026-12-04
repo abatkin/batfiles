@@ -25,12 +25,6 @@ not disable its remote's materialization; the remote's own condition controls it
 Destination conflicts already continue under `--no-overwrite`; see the current
 [execution failure policy](../cmdline.md#execution-failures).
 
-## xz and zstd tar archives
-
-Extend [archive format support](../actions/fetch-archive.md#fetch-archive) to tar.xz and
-tar.zst, which are currently refused by name. Evaluate pure-Rust decoders such
-as `lzma-rust2` and `ruzstd`, and add format detection and extraction coverage.
-
 ## Fully qualified Windows host name
 
 Consider exposing the DNS-qualified Windows host name. The current
@@ -42,6 +36,15 @@ unsafe FFI boundary, plus validation on a suitably configured Windows machine.
 Weigh a second fact against changing the existing one: manifests comparing the
 short name would otherwise break.
 
+## Owner-only dynamic cache on Windows
+
+The [dynamic-variable cache](../state.md#dynamic-varstoml-dynamic-variable-cache)
+is owner-only on Unix but gets its directory's default access on Windows, so a
+captured credential in a cache directory that other accounts can read is
+readable by them. Giving the replacement a protected DACL that grants only the
+current user, set before anything is written, needs a Windows API dependency
+and an unsafe FFI boundary. CI's Windows test job can check the resulting ACL.
+
 ## Git command-local overrides
 
 Review support for `GIT_CONFIG_COUNT` values such as one-off proxy or header
@@ -52,16 +55,22 @@ that policy.
 ## Templates in more fields
 
 [Templates](../repoformat.md#templates) cover destinations, fetch and clone
-sources, refs, and digests. Candidates for more:
+sources, refs, digests, `[vars]` values, and inclusion overrides. Candidates
+for more:
 
-- `[vars]` values, so a variable can be built from others. Needs an evaluation
-  order across layers and inclusion scopes, and cycle detection.
 - Clone-list fields: an entry's repository, `ref`, and `dest-name`. Entries are
   read during preparation, so failures and scope need defining there.
-- `include-remote` variable overrides, resolved in the leaf scope before the
-  inclusion's scope is built.
 - Repository-path `source` and `source-dir`. These are checked against declared
   remotes at load, which a templated remote reference would defer.
+
+## Resolve action fields during preparation
+
+An action's [template fields](../repoformat.md#template-fields) are evaluated
+when it is dispatched, so a broken field template fails its record after
+earlier actions have written. Every variable is settled when its scope is
+built, so the fields could be resolved during preparation instead, failing
+before any action writes. A `run` action's fields, evaluated only when its
+trigger fires, need deciding.
 
 ## Per-inclusion variable listings
 

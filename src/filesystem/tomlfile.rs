@@ -43,6 +43,28 @@ pub(crate) fn write<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(),
 
 /// [`write`] for a document its owner has already rendered as `text`.
 pub(crate) fn write_text(path: &Path, text: &str) -> Result<(), Error> {
+    replace(path, text, Access::Inherited)
+}
+
+/// [`write_text`] for a document only its owner may read: on Unix the replacement is mode
+/// `0600` from the moment it is created, whatever the umask or the permissions of the document
+/// it replaces. Elsewhere it takes its directory's default access, as [`write_text`]'s new
+/// documents do.
+pub(crate) fn write_private_text(path: &Path, text: &str) -> Result<(), Error> {
+    replace(path, text, Access::OwnerOnly)
+}
+
+/// Who may read a replacement document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// The replaced document's permissions, or the umask's for a new one.
+    Inherited,
+    /// Only the owner, on Unix.
+    OwnerOnly,
+}
+
+/// Atomically replace `path` with `text`, readable as `access` says, creating missing parents.
+fn replace(path: &Path, text: &str, access: Access) -> Result<(), Error> {
     let write_error = Error::writing(path);
 
     if let Some(parent) = path
@@ -54,7 +76,7 @@ pub(crate) fn write_text(path: &Path, text: &str) -> Result<(), Error> {
 
     // The temporary file is a sibling so the rename stays within one filesystem.
     let temp = temp_path(path);
-    publish(&temp, path, text.as_bytes()).map_err(write_error)
+    publish(&temp, path, text.as_bytes(), access).map_err(write_error)
 }
 
 /// Remove a document. A missing one is already removed.
@@ -70,8 +92,8 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
 
 /// Write through an exclusively created temporary file and rename it over `dest`.
 /// On failure, remove only the temporary file created by this call.
-fn publish(temp: &Path, dest: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = create_guarded(temp, dest)?;
+fn publish(temp: &Path, dest: &Path, bytes: &[u8], access: Access) -> io::Result<()> {
+    let mut file = create_guarded(temp, dest, access)?;
     let written = file.write_all(bytes);
     drop(file);
     let result = written.and_then(|()| fs::rename(temp, dest));
@@ -81,15 +103,21 @@ fn publish(temp: &Path, dest: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-/// Exclusively create `temp` and apply existing destination permissions before
-/// returning its empty handle. New documents retain the process umask.
+/// Exclusively create `temp` and, for [`Access::Inherited`], apply existing destination
+/// permissions before returning its empty handle; new documents retain the process umask.
+/// [`Access::OwnerOnly`] creates it as `0600` on Unix, narrowed further by the umask.
 /// Permission failures remove the newly created file; occupied paths are untouched.
-fn create_guarded(temp: &Path, dest: &Path) -> io::Result<fs::File> {
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(temp)?;
-    if let Ok(metadata) = fs::metadata(dest)
+fn create_guarded(temp: &Path, dest: &Path, access: Access) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if access == Access::OwnerOnly {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(temp)?;
+    if access == Access::Inherited
+        && let Ok(metadata) = fs::metadata(dest)
         && let Err(error) = file.set_permissions(metadata.permissions())
     {
         drop(file);
@@ -164,6 +192,24 @@ mod tests {
         assert_eq!(leftovers, [OsStr::new("disabled.toml")]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_private_document_is_owner_only_new_or_replacing_a_readable_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("dynamic-vars.toml");
+        let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+
+        write_private_text(&path, "a = 'b'\n").expect("a new private document");
+        assert_eq!(mode(&path), 0o600);
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("made readable");
+        write_private_text(&path, "a = 'c'\n").expect("a replacement");
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(fs::read_to_string(&path).expect("read"), "a = 'c'\n");
+    }
+
     #[test]
     fn a_missing_file_is_reported_as_not_found() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -220,7 +266,8 @@ mod tests {
         fs::write(&dest, "original").expect("destination");
         fs::write(&temp, "someone else's file").expect("occupied temporary path");
 
-        let error = publish(&temp, &dest, b"replacement").expect_err("occupied path");
+        let error =
+            publish(&temp, &dest, b"replacement", Access::Inherited).expect_err("occupied path");
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(
             fs::read_to_string(&temp).expect("temporary file"),
@@ -241,7 +288,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, &temp).expect("symlink");
 
         assert_eq!(
-            publish(&temp, &dest, b"replacement")
+            publish(&temp, &dest, b"replacement", Access::Inherited)
                 .expect_err("symlink")
                 .kind(),
             io::ErrorKind::AlreadyExists
@@ -284,7 +331,7 @@ mod tests {
             fs::set_permissions(&dest, fs::Permissions::from_mode(0o600)).expect("restrict");
 
             let temp = temp_path(&dest);
-            let file = create_guarded(&temp, &dest).expect("create");
+            let file = create_guarded(&temp, &dest, Access::Inherited).expect("create");
 
             assert_eq!(mode_of(&temp), 0o600);
             assert_eq!(file.metadata().expect("metadata").len(), 0);
@@ -298,7 +345,7 @@ mod tests {
 
             let dest = dir.path().join("disabled.toml");
             let temp = temp_path(&dest);
-            create_guarded(&temp, &dest).expect("create");
+            create_guarded(&temp, &dest, Access::Inherited).expect("create");
 
             assert_eq!(mode_of(&temp), mode_of(&reference));
         }

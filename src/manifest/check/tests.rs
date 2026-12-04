@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::manifest::item::ItemKind;
+use crate::manifest::item::{ItemAddress, ItemKind};
 
 /// The record the checks below report against.
 fn record() -> DeclarationName {
@@ -39,10 +39,10 @@ fn every_kind_of_record_is_named_the_way_its_document_names_it() {
     assert_eq!(
         DeclarationName::Candidate {
             kind: ItemKind::Group,
-            number: 1
+            address: ItemAddress::try_from("core.gui".to_owned()).expect("valid address"),
         }
         .to_string(),
-        "default-disabled group 1"
+        "default-disabled group `core.gui`"
     );
     let core = ItemId::try_from("core".to_owned()).expect("valid ID");
     assert_eq!(DeclarationName::Remote(core).to_string(), "remote `core`");
@@ -507,6 +507,84 @@ fn a_release_host_is_a_base_the_release_path_can_be_appended_to() {
     assert!(ValueRule::ReleaseHost.may_show("https://ghe.example"));
     assert!(!ValueRule::ReleaseHost.may_show("htps://me:token@ghe.example"));
     assert!(ValueRule::Url.may_show("https://me@ghe.example"));
+}
+
+#[test]
+fn a_repository_is_owner_slash_repo_as_github_spells_them() {
+    for accepted in ["a/b", "Jun-egunn/fzf", "o/re_po.rs", "o/..x", "0/-"] {
+        assert!(
+            ValueRule::GithubRepository.check(accepted).is_ok(),
+            "`{accepted}` was refused"
+        );
+    }
+    for refused in [
+        "",
+        "a",
+        "a/",
+        "/b",
+        "a/b/c",
+        "a_b/c",
+        "a.b/c",
+        "a/.",
+        "a/..",
+        "a/b.git",
+        "https://github.com/a/b",
+        "a/b c",
+        "a/\u{e9}",
+    ] {
+        assert!(
+            matches!(
+                ValueRule::GithubRepository.check(refused),
+                Err(ValueError::NotARepository)
+            ),
+            "`{refused}` was accepted"
+        );
+    }
+}
+
+#[test]
+fn a_declaration_checks_each_literal_field_and_names_the_one_that_fails() {
+    let var = |document: &str| -> VarSpec {
+        let mut vars: BTreeMap<VarName, VarSpec> =
+            toml::from_str(&format!("v = {document}\n")).expect("a declaration");
+        vars.remove("v").expect("declared")
+    };
+    let name = DeclarationName::Var(VarName::try_from("v".to_owned()).expect("valid name"));
+    let refused = |document: &str| {
+        check_var(&var(document), &name)
+            .expect_err(document)
+            .to_string()
+    };
+    assert!(
+        refused(r#"{ github-release = "a/b.git" }"#).starts_with(
+            "variable `v`: github-release `a/b.git` is not a repository as `OWNER/REPO`"
+        ),
+        "{}",
+        refused(r#"{ github-release = "a/b.git" }"#)
+    );
+    assert!(
+        refused(r#"{ command = ["git", "${"] }"#).starts_with("variable `v`: command "),
+        "{}",
+        refused(r#"{ command = ["git", "${"] }"#)
+    );
+    assert!(
+        refused(r#"{ github-release = "${fork" }"#).starts_with("variable `v`: github-release "),
+        "{}",
+        refused(r#"{ github-release = "${fork" }"#)
+    );
+    assert!(
+        refused(r#"{ github-release = "o/r", github-url = "ftp://${host" }"#)
+            .starts_with("variable `v`: github-url "),
+        "{}",
+        refused(r#"{ github-release = "o/r", github-url = "ftp://${host" }"#)
+    );
+    for accepted in [
+        r#"{ github-release = "${fork}/fzf", github-url = "https://ghe.${domain}" }"#,
+        r#"{ command = ["git", "-C", "${dotdir}"] }"#,
+        r#"{ command = "op vault get ${vault}" }"#,
+    ] {
+        assert!(check_var(&var(accepted), &name).is_ok(), "{accepted}");
+    }
 }
 
 #[test]

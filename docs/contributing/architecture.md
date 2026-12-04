@@ -167,7 +167,7 @@ Code names follow these terms beside the user-facing ones:
 | `run/compose.rs` | What an opened inclusion contributes: its filters' verdicts, dropped nested inclusions, and the warnings composing it gives. |
 | `run/clone_list.rs` | A clone list read for one run, with each entry decided against the selection. |
 | `run/history.rs` | `runs.toml`: reading either layout, the run's generation, recording changes and successes in memory, and saving them once. |
-| `run/inclusion.rs` | An inclusion's identity, whether this machine opens it, and reading its manifest from a materialization. Shared with `vars refresh`. |
+| `run/inclusion.rs` | An inclusion's identity, whether this machine opens it, and reading its manifest from a materialization. |
 | `run/selection.rs` | Targets and exclusions, decided on a record's or a clone-list entry's addresses and condition. |
 | `run/triggers.rs` | Whether a `run` action's trigger fires, comparing an `after` action's last success with its targets' last changes. |
 | `vars/dynamic/` | Capturing dynamic variables, by running their commands or looking up their releases, and their cache. |
@@ -175,8 +175,10 @@ Code names follow these terms beside the user-facing ones:
 
 A run proceeds in this order:
 
-1. Load the leaf manifest, resolve variables — running the leaf's dynamic
-   variables and saving what they captured — and capture host inputs.
+1. Load the leaf manifest, capture host inputs, and build the leaf's scope,
+   which fails on a cycle before anything is evaluated, then works out every
+   variable in force — running the leaf's dynamic variables — and save what was
+   captured.
 2. For `clone` and `sync --bootstrap`, [adopt](../state.md#bootstrap-adoption)
    the bootstrap policy, which writes `disabled.toml` before it is read, or
    under `--dry-run` hands the run the lists it would have written.
@@ -185,8 +187,10 @@ A run proceeds in this order:
 4. For `sync` and `clone`, [materialize](../repoformat.md#materialization) remotes,
    recording each that changes. Apply commands use the trees already present.
 5. Assemble and select, opening only reached, admitted
-   [inclusions](../actions/include-remote.md#include-remote) and resolving each opened
-   remote's dynamic variables, if the leaf allows them.
+   [inclusions](../actions/include-remote.md#include-remote) and building each
+   opened inclusion's scope as it opens, which works out its variables,
+   including the remote's dynamic variables the leaf allows. Captures are saved
+   after assembly, whether or not it failed.
 6. [Prepare](../cmdline.md#clone-list-preparation) every selected clone list,
    and every list the target reaches into for one entry, deciding each entry.
    Then warn about unmatched skips, and fail an apply command whose target
@@ -322,13 +326,61 @@ one flat scope, in which a name resolves the same way whatever declared it. The 
 seam below is. Each opened inclusion derives its own scope from that one, adding
 its `vars` overrides and the included remote's `[vars]`; the scope is held
 beside the records the inclusion contributed and decides every condition on
-them and resolves their templates. Conditions, templates, and precedence are
+them and resolves their templates. A derived scope keeps an `Rc` of the run's
+scope and evaluates only the names its two added layers win. Every other name
+is inherited: lookup, listings, and dynamic state read the run's memo entry, so
+a leaf value keeps its value or failure and is never evaluated again. Conditions, templates, and precedence are
 specified in [repoformat.md](../repoformat.md#conditions) and
-[environment.md](../environment.md#variable-precedence). A manifest's layer holds
-its dynamic variables' resolved values beside its static ones; one
-`DynamicVarResolver` per command resolves each declaration once and owns the
-cache. A `github-url` evaluates against `env` and `facts` alone, before any
-variable exists, so no variable depends on another.
+[environment.md](../environment.md#variable-precedence).
+
+A manifest's layer holds its templates and its dynamic declarations, both
+unevaluated. A scope is primed before its constructor returns it, so execution
+only reads settled values. Priming orders the declarations in force by what
+their text names: each winning template's `references()` give its
+dependencies, and a dynamic declaration's are the union over its field
+templates, `vars.<name>` and `vars['<name>']` by the name, `env` and `facts`
+none, and any other root itself. Parsing refuses any other read of `vars`, so
+the list is complete. A loop-based depth-first search over the names in order,
+visiting dependencies in order, gives the evaluation order as its post-order,
+or a cycle as the search's path, before anything is evaluated. Priming then
+loads the cache if a dynamic declaration wins, so a malformed cache fails the
+command before anything is captured, and evaluates each declaration in that
+order into the scope's memo. One that a higher layer overrides is never
+evaluated, so it never captures. Static values, evaluated inclusion overrides,
+and inherited names have no dependencies, so a derived scope's cycle lies among
+its remote's declarations alone, and the cache is loaded there only if one of
+those is dynamic.
+
+Lookup only reads the memo: every name a value reads was evaluated before it,
+and after priming every declared name is in it. Nothing nests on the native
+stack, however long a chain, and an expression's own depth costs none either,
+so the command runs on the platform's main thread. The memo sits in a
+`RefCell`, since the `vars` namespace closure owns an `Rc` of the scope; it is
+borrowed only between evaluations.
+
+A dynamic declaration resolves in the scope that primes it: each field template
+evaluates there, with the declaring layer's `env` access and its own
+`Bindings`, in field order, with no resolver borrow held. The first failure
+leaves the declaration with no value and no capture. Otherwise the resolved
+fields form its `Provenance`, and only then does the resolver run. One
+`DynamicVarResolver` per command owns the cache, and memoizes each result by
+key and then by `Provenance`, so equal resolutions in different scopes capture
+once. A cache entry records only the `Provenance` fingerprint, never the
+resolved fields. Scopes hold it by `Rc`, since layers are built before the scopes that
+prime them; it owns its settings, including a cloned `Reporter`, outside its one
+`RefCell` of mutable state. Neither the resolver's `RefCell` nor a scope's is
+held borrowed across a call that can read a variable; a capture runs with the
+resolver borrowed, since it reads none. The cache holds every entry in memory
+and drops all but the eight newest per key only as it is written.
+
+`Bindings` records each variable read through it, by bare name or through
+`vars`, as it is read. Each memo entry keeps its evaluation's record; a dynamic
+declaration's is the union of its fields' records, and each field's own record
+names what its failure reason lists. `vars eval
+--no-refresh` evaluates against its own `Bindings` and follows the memo's
+records from that one, visiting each name once, and warns for each uncaptured
+dynamic variable it reaches. A record is followed in the scope that made it, so
+an inherited entry's reads are the run's names, not the inclusion's.
 
 ## Centralized decisions
 
@@ -349,8 +401,6 @@ Keep each of these in one place, without building future abstractions:
    never becomes one: it is the same records, read from more than one file. See
    [Dry-run](#dry-run).
 6. Whether an inclusion is opened, and the reading of its manifest, belong to
-   `run/inclusion.rs`, which the pipeline and `vars refresh` both call,
-   admission first. It takes the anchored repository path rather than a
-   `RunContext`. Composing what an inclusion contributes belongs to
-   `run/compose.rs` alone; refresh
-   folds admitted inclusions by remote instead.
+   `run/inclusion.rs`, which assembly calls, admission first. It takes the
+   anchored repository path rather than a `RunContext`. Composing what an
+   inclusion contributes belongs to `run/compose.rs` alone.

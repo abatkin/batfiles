@@ -389,9 +389,11 @@ update another checkout. Git inherits configuration and credentials subject to
 grant a permission to the repository a Git remote's `url` names, not to whatever is
 checked out at `remotes/<id>`. Before an inclusion of a remote granted any of them
 is used, batfiles compares the `origin` URL recorded in the checkout's own
-`.git` with `url` as it resolves now. `sync`, `clone`, apply commands, and
-`vars refresh` check, dry runs included: reading that configuration is the one
-Git command a dry run runs. A remote granted none of them is not checked.
+`.git` with `url` as it resolves now. `sync`, `clone`, and apply commands
+check, dry runs included: reading that configuration is the one Git command a
+dry run runs. [`vars refresh`](commands/vars.md#vars-refresh) reads only the
+cache, so it opens no checkout and needs no check; the run that captures a
+marked entry again checks as usual. A remote granted none of them is not checked.
 
 - A URL with a scheme, or a `host:path` address, must match exactly.
 - A local path matches once a relative one is resolved against the working

@@ -23,7 +23,9 @@ Global options may appear before or after the command name.
 | [`enable-action`, `disable-action`, `enable-group`, `disable-group`](commands/enable-disable.md#enable-and-disable-actions-or-groups) | Persist machine-local selections |
 | [`vars set`](commands/vars.md#vars-set), [`get`](commands/vars.md#vars-get), [`unset`](commands/vars.md#vars-unset) | Manage machine-local variables |
 | [`vars list`](commands/vars.md#vars-list) | Inspect effective values and origins |
-| [`vars refresh`](commands/vars.md#vars-refresh) | Refresh cached dynamic variables |
+| [`vars refresh`](commands/vars.md#vars-refresh) | Mark cached dynamic variables stale |
+| [`vars eval`](commands/vars.md#vars-eval) | Evaluate a template as a `[vars]` value would be |
+| [`facts list`](commands/facts.md#facts-list) | Print the host facts |
 
 Shared reference: [execution options](#shared-action-execution-options),
 [output](#output-streams), [selection](#selecting-what-a-run-does),
@@ -85,7 +87,7 @@ exclusive, and `--interactive` cannot accompany `--dry-run`.
 
 | Stream | Content | Effect of `--quiet` |
 | --- | --- | --- |
-| Standard output | Requested data: `version`, `vars get`, `vars list`, `update --check`; the standard output of `run` actions' commands | None for requested data; disconnects commands' standard output |
+| Standard output | Requested data: `version`, `vars get`, `vars list`, `vars eval`, `facts list`, `update --check`; the standard output of `run` actions' commands | None for requested data; disconnects commands' standard output |
 | Standard error | Changes, progress, prompts, warnings, errors | Suppresses informational lines; keeps warnings and errors |
 
 Requested data has no labels or color. Errors and warnings raised by batfiles
@@ -380,6 +382,9 @@ Condition evaluation failures also warn and skip the affected action or entry
 without making the command fail. The [condition rules](repoformat.md#when-a-condition-cannot-be-evaluated)
 define this fail-closed behavior; [exclusion reporting](#exclusion-reporting)
 defines the action warning format.
+[Variables that refer to each other in a cycle](repoformat.md#when-a-template-is-evaluated)
+are the exception: they stop the command with status 1 when their scope is
+built, before any action runs, whether or not anything reads them.
 
 ## Exit statuses
 
@@ -390,8 +395,8 @@ defines the action warning format.
 | `2` | Usage error before execution; no files read or written |
 
 Status 1 includes invalid addresses or machine-variable keys, missing or invalid
-documents, unresolved apply targets, missing `vars get` values, refresh failures,
-lock refusal, and installation/update failures. Explicit usage errors, such as
+documents, unresolved apply targets, missing `vars get` values, a `vars refresh`
+cache that cannot be written, lock refusal, and installation/update failures. Explicit usage errors, such as
 invalid `--var` keys or `vars refresh` key syntax, are called out above.
 
 Failures before action execution leave installation destinations untouched,

@@ -34,12 +34,16 @@ mod surface;
 mod templates;
 mod unzipping;
 mod update;
+mod var_templates;
 mod vars;
+mod vars_eval;
 
 #[cfg(unix)]
 mod conflicts;
 #[cfg(unix)]
 mod dry_run;
+#[cfg(unix)]
+mod dynamic_templates;
 #[cfg(unix)]
 mod dynamic_vars;
 #[cfg(unix)]

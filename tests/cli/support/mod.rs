@@ -10,7 +10,7 @@ mod stand_in;
 mod tree;
 
 pub(crate) use archive::{
-    Member, Stream, as_if_made_on_windows, bzipped, bzipped_tarball, gzipped, multi_member_tarball,
+    Member, Stream, as_if_made_on_windows, compressed_tarball, gzipped, multi_member_tarball,
     plain_tarball, tarball, v7_tarball, with_entry_encrypted, with_entry_method, zip_archive,
 };
 #[cfg(unix)]
@@ -100,6 +100,49 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// The cache's `from` for a resolution, as a quoted TOML string: the fingerprint of `fields`, an
+/// inline table holding the resolved `command` and `capture`, or the resolved `github-release`
+/// and `github-url`. See `docs/state.md`.
+pub(crate) fn fingerprint(fields: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+
+    let table: toml::Table = toml::from_str(&format!("from = {fields}")).expect("an inline table");
+    let fields = table["from"].as_table().expect("an inline table");
+    let text = |name: &str| fields[name].as_str().expect("a string").to_owned();
+    let sequence = if fields.contains_key("command") {
+        let mut sequence = vec!["command".to_owned(), text("capture")];
+        match &fields["command"] {
+            toml::Value::String(line) => sequence.extend(["shell".to_owned(), line.clone()]),
+            toml::Value::Array(args) => {
+                sequence.push("args".to_owned());
+                sequence.extend(
+                    args.iter()
+                        .map(|arg| arg.as_str().expect("a string").to_owned()),
+                );
+            }
+            other => panic!("not a command: {other}"),
+        }
+        sequence
+    } else {
+        vec![
+            "github-release".to_owned(),
+            text("github-release"),
+            text("github-url"),
+        ]
+    };
+    let mut hasher = Sha256::new();
+    for field in &sequence {
+        hasher.update((field.len() as u64).to_le_bytes());
+        hasher.update(field.as_bytes());
+    }
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("\"{digest}\"")
 }
 
 pub(crate) fn stderr_of(assertion: &assert_cmd::assert::Assert) -> String {

@@ -6,7 +6,8 @@ use super::compressed::Compression;
 use super::{Archive, ArchiveError, Entry, EntryKind, display};
 use crate::error::Error;
 
-/// Read the tar in `reader`, from its start, handing each entry to `visit`.
+/// Read the tar in `reader`, from its start, handing each entry to `visit`, then read `reader` to
+/// its end.
 pub(super) fn for_each_entry(
     archive: &Archive<'_>,
     compression: Compression,
@@ -29,6 +30,10 @@ pub(super) fn for_each_entry(
             content: &mut entry,
         })?;
     }
+    // The entries end at the tar's end marker; a compressed stream's trailing checksum or footer
+    // follows it, and is verified only once the stream is read to its end.
+    io::copy(&mut tar.into_inner(), &mut io::sink())
+        .map_err(|source| archive.unreadable(source))?;
     Ok(())
 }
 

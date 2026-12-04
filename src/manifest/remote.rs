@@ -21,34 +21,6 @@ pub(crate) enum Tree<Id> {
     Remote(Id),
 }
 
-impl<Id> Tree<Id> {
-    /// The remote's ID, or `None` for the leaf.
-    pub fn remote(&self) -> Option<&Id> {
-        match self {
-            Self::Leaf => None,
-            Self::Remote(id) => Some(id),
-        }
-    }
-
-    /// The same tree, borrowing its ID.
-    pub fn as_ref(&self) -> Tree<&Id> {
-        match self {
-            Self::Leaf => Tree::Leaf,
-            Self::Remote(id) => Tree::Remote(id),
-        }
-    }
-}
-
-impl Tree<&ItemId> {
-    /// The same tree, owning its ID.
-    pub fn cloned(self) -> Tree<ItemId> {
-        match self {
-            Self::Leaf => Tree::Leaf,
-            Self::Remote(id) => Tree::Remote(id.clone()),
-        }
-    }
-}
-
 impl<Id> From<Option<Id>> for Tree<Id> {
     /// `None` is the leaf.
     fn from(remote: Option<Id>) -> Self {
@@ -195,7 +167,7 @@ pub(crate) struct FileRemote {
     /// Whether the file lands executable.
     #[serde(default)]
     pub executable: bool,
-    /// Whether the download is a gzip or bzip2 stream whose contents are the file.
+    /// Whether the download is a gzip, bzip2, xz, or zstd stream whose contents are the file.
     #[serde(default)]
     pub decompress: bool,
 

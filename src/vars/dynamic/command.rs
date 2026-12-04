@@ -10,7 +10,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::manifest::vars::{CaptureMode, CommandSource};
+use crate::manifest::duration::FriendlyDuration;
+use crate::manifest::vars::{CaptureMode, CommandSpec};
 use crate::subprocess::{self, WaitOutcome, stop};
 
 /// `command-timeout`'s default.
@@ -25,11 +26,20 @@ const MAX_OUTPUT: u64 = MIB;
 const TRUE: &str = "true";
 const FALSE: &str = "false";
 
+/// A command declaration with its templates resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedCommand {
+    pub command: CommandSpec,
+    pub capture: CaptureMode,
+    /// Never zero: rejected as the manifest is read.
+    pub command_timeout: Option<FriendlyDuration>,
+}
+
 /// Run `spec`'s command in its declaring repository's root, `cwd`.
 ///
 /// Inherit the process environment and stderr, suppressing stderr when `quiet`. Disconnect
 /// stdin. Limit captured stdout to [`MAX_OUTPUT`] bytes and enforce the declaration's timeout.
-pub(crate) fn capture(spec: &CommandSource, cwd: &Path, quiet: bool) -> CaptureOutcome {
+pub(crate) fn capture(spec: &ResolvedCommand, cwd: &Path, quiet: bool) -> CaptureOutcome {
     let started = Instant::now();
     let timeout = spec
         .command_timeout

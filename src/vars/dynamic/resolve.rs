@@ -1,5 +1,5 @@
-//! Resolve dynamic declarations using cache freshness, provenance, and refresh policy, with
-//! warnings and fallback values on failure. See [cache
+//! Resolve a dynamic declaration using cache freshness, provenance, and refresh policy, with
+//! warnings when a failure falls back on another value. See [cache
 //! behavior](../../../docs/state.md#freshness-and-refresh-behavior).
 
 use std::fmt;
@@ -9,14 +9,14 @@ use std::time::Duration;
 use jiff::Timestamp;
 
 use super::cache::{CachedVar, DynamicVarCache, Provenance};
-use super::command::{self, CaptureError, CaptureOutcome};
+use super::command::{self, CaptureError, CaptureOutcome, ResolvedCommand};
 use super::lookup::{self, LookupError};
 use crate::manifest::duration::FriendlyDuration;
 use crate::manifest::item::ItemId;
 use crate::manifest::remote::Tree;
-use crate::manifest::vars::{CommandSource, GithubReleaseSource};
 use crate::output::Reporter;
 use crate::vars::name::VarName;
+use crate::vars::scope::NoValue;
 
 /// `cache`'s default.
 const DEFAULT_CACHE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -24,111 +24,115 @@ const DEFAULT_CACHE: Duration = Duration::from_secs(24 * 60 * 60);
 /// What an age below a second reads as.
 const JUST_NOW: &str = "just now";
 
-/// Resolve distinct declarations, capturing values as required by policy and updating `cache`
-/// with successful captures.
+/// Resolve one declaration, capturing its value as required by policy and updating `cache`
+/// with a successful capture.
 ///
-/// An entry recorded for a different declaration counts as absent. Call `now` once to check
-/// cache freshness and again for each capture timestamp. Report failures through `reporter`;
-/// quiet mode also suppresses child stderr.
+/// The entry under the declaration's key whose `from` is this resolution's fingerprint is
+/// its entry; entries recorded for other resolutions count as absent. One marked stale is stale
+/// at any age. Call `now` once to check cache freshness and again to timestamp a capture.
+/// A capture that fails and falls back on a cached value, or on an assumed `false`, warns
+/// through `reporter`; one that leaves no value is silent, and its state carries the reason.
+/// Quiet mode also suppresses child stderr.
 pub(crate) fn resolve(
-    declarations: &[PendingDeclaration<'_>],
+    declaration: &PendingDeclaration<'_>,
     cache: &mut DynamicVarCache,
     now: impl Fn() -> Timestamp,
     reporter: &Reporter,
 ) -> DynamicVarResolution {
     let judged_at = now();
-    let mut resolution = DynamicVarResolution::default();
-    for declaration in declarations {
-        let identity = &declaration.identity;
-        let kind = declaration.capture.kind();
-        let key = identity.cache_key();
-        let cached = cache.entries.get(&key).cloned();
+    let identity = &declaration.identity;
+    let kind = declaration.capture.kind();
+    let key = identity.cache_key();
+    let from = declaration.capture.provenance().fingerprint();
+    let entries = cache
+        .entries
+        .get(&key)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let matching = entries.iter().find(|entry| entry.from == from);
+    let resolution = |value, state| DynamicVarResolution {
+        var: ResolvedDynamicVar { value, kind, state },
+        changed: false,
+    };
 
-        // Shadowed listing declarations never run, even under a force policy.
-        if declaration.shadowed {
-            let value = cached.map(|entry| entry.value);
-            resolution.push(identity, kind, value, DynamicValueState::Shadowed);
-            continue;
-        }
-
-        let provenance = match declaration.capture.provenance() {
-            Ok(provenance) => provenance,
-            // With no host to compare, no entry is this declaration's.
-            Err(error) => {
-                reporter.warn(&warning(identity, &error, Fallback::None));
-                let state = DynamicValueState::Missing(MissingValueReason::CaptureFailed);
-                resolution.push(identity, kind, None, state);
-                continue;
-            }
-        };
-        let (entry, cached) = match cached {
-            Some(entry) if provenance.owns(entry.from.as_ref()) => {
-                let age = age_of(entry.captured_at, judged_at);
-                let state = if is_fresh(entry.captured_at, declaration.cache, judged_at) {
-                    CacheEntryState::Fresh(age)
-                } else {
-                    CacheEntryState::Stale(age)
-                };
-                (state, Some(entry.value))
-            }
-            Some(_) => (CacheEntryState::OtherDeclaration, None),
-            None => (CacheEntryState::Absent, None),
-        };
-
-        if !runs(declaration.policy, entry) {
-            let state = match entry {
-                CacheEntryState::Fresh(age) => DynamicValueState::Fresh { age },
-                CacheEntryState::Stale(age) => DynamicValueState::Stale { age },
-                CacheEntryState::Absent => {
-                    DynamicValueState::Missing(MissingValueReason::NoCacheEntry)
-                }
-                CacheEntryState::OtherDeclaration => {
-                    DynamicValueState::Missing(MissingValueReason::OtherDeclaration)
-                }
+    let (entry, cached) = match matching {
+        Some(entry) => {
+            let age = age_of(entry.captured_at, judged_at);
+            let state = if entry.stale {
+                CacheEntryState::Stale { age, marked: true }
+            } else if is_fresh(entry.captured_at, declaration.cache, judged_at) {
+                CacheEntryState::Fresh(age)
+            } else {
+                CacheEntryState::Stale { age, marked: false }
             };
-            resolution.push(identity, kind, cached, state);
-            continue;
+            (state, Some(entry.value.clone()))
         }
+        None if entries.is_empty() => (CacheEntryState::Absent, None),
+        None => (CacheEntryState::OtherDeclaration, None),
+    };
 
-        match declaration.capture.run(reporter.is_quiet()) {
-            Outcome::Captured(value) => {
-                // Timestamp the capture after it completes; a capture can outlast the cache
-                // duration.
-                cache.entries.insert(
-                    key,
-                    CachedVar {
-                        value: value.clone(),
-                        captured_at: now(),
-                        from: Some(provenance),
-                    },
-                );
-                resolution.changed = true;
-                resolution.push(identity, kind, Some(value), DynamicValueState::Refreshed);
+    if !runs(declaration.policy, entry) {
+        let state = match entry {
+            CacheEntryState::Fresh(age) => DynamicValueState::Fresh { age },
+            CacheEntryState::Stale { age, marked } => DynamicValueState::Stale { age, marked },
+            CacheEntryState::Absent => DynamicValueState::Missing(MissingValueReason::NoCacheEntry),
+            CacheEntryState::OtherDeclaration => {
+                DynamicValueState::Missing(MissingValueReason::OtherDeclaration)
             }
-            // A failed status-command launch overrides cached values for this run, without
-            // updating the cache.
-            Outcome::Assumed { value, reason } => {
-                reporter.warn(&warning(identity, &reason, Fallback::Assumed));
-                resolution.push(identity, kind, Some(value), DynamicValueState::Assumed);
-            }
-            Outcome::Failed(error) => match entry {
-                CacheEntryState::Fresh(age) | CacheEntryState::Stale(age) => {
-                    reporter.warn(&warning(identity, &error, Fallback::Cached(age)));
-                    let state = DynamicValueState::Retained { age };
-                    resolution.push(identity, kind, cached, state);
-                }
-                CacheEntryState::Absent | CacheEntryState::OtherDeclaration => {
-                    reporter.warn(&warning(identity, &error, Fallback::None));
-                    let state = DynamicValueState::Missing(MissingValueReason::CaptureFailed);
-                    resolution.push(identity, kind, None, state);
-                }
-            },
-        }
+        };
+        return resolution(cached, state);
     }
-    resolution
+
+    match declaration.capture.run(reporter.is_quiet()) {
+        Outcome::Captured(value) => {
+            // Timestamp the capture after it completes; a capture can outlast the cache
+            // duration. The new entry is unmarked and replaces this resolution's.
+            let captured = CachedVar {
+                value: value.clone(),
+                captured_at: now(),
+                stale: false,
+                from,
+            };
+            let entries = cache.entries.entry(key).or_default();
+            match entries.iter_mut().find(|entry| entry.from == captured.from) {
+                Some(entry) => *entry = captured,
+                None => entries.push(captured),
+            }
+            DynamicVarResolution {
+                changed: true,
+                ..resolution(Some(value), DynamicValueState::Refreshed)
+            }
+        }
+        // A failed status-command launch overrides cached values for this run, without
+        // updating the cache.
+        Outcome::Assumed { value, reason } => {
+            reporter.warn(&warning(identity, &reason, Fallback::Assumed));
+            resolution(Some(value), DynamicValueState::Assumed)
+        }
+        // A failed capture leaves the entry, and any mark, for a later retry.
+        Outcome::Failed(error) => match entry {
+            CacheEntryState::Fresh(age) | CacheEntryState::Stale { age, .. } => {
+                reporter.warn(&warning(identity, &error, Fallback::Cached(age)));
+                resolution(cached, DynamicValueState::Retained { age })
+            }
+            CacheEntryState::Absent | CacheEntryState::OtherDeclaration => {
+                resolution(None, failed(&error))
+            }
+        },
+    }
 }
 
-/// One declaration to resolve.
+/// The state of a declaration whose capture failed with nothing usable cached.
+fn failed(error: &Failure) -> DynamicValueState {
+    let reason = match error {
+        // A command's failure reads as a clause following `command`.
+        Failure::Command(error) => format!("command {error}"),
+        Failure::Lookup(_) => format!("github-release failed: {error}"),
+    };
+    DynamicValueState::Missing(MissingValueReason::CaptureFailed(reason))
+}
+
+/// One resolution of a declaration, its fields evaluated.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingDeclaration<'a> {
     pub identity: DynamicVarKey,
@@ -137,46 +141,47 @@ pub(crate) struct PendingDeclaration<'a> {
     pub cache: Option<FriendlyDuration>,
     /// How this declaration treats its cache entry.
     pub policy: CachePolicy,
-    /// Whether a higher-priority value prevents this declaration from capturing during
-    /// `vars list`.
-    pub shadowed: bool,
 }
 
-/// How one declaration captures its value.
+/// How one resolution of a declaration captures its value.
 #[derive(Debug, Clone)]
 pub(crate) enum Capture<'a> {
-    /// Run a command in `cwd`, the declaring repository's root.
+    /// Run a resolved command in `cwd`, the declaring repository's root.
     Command {
-        spec: &'a CommandSource,
+        spec: ResolvedCommand,
         cwd: &'a Path,
     },
-    /// Look up a release, asking `host`: the resolved `github-url`, or why it has none.
+    /// Look up `repository`'s latest release, asking `host`: the resolved `github-url` with no
+    /// trailing `/`.
     Lookup {
-        spec: &'a GithubReleaseSource,
-        host: Result<String, String>,
+        repository: String,
+        host: String,
+        timeout: Option<FriendlyDuration>,
     },
 }
 
 impl Capture<'_> {
     /// The field naming the source, as listings and messages call it.
-    fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         match self {
             Self::Command { .. } => "command",
             Self::Lookup { .. } => "github-release",
         }
     }
 
-    /// What an entry captured by this declaration records, or why there is nothing to record.
-    fn provenance(&self) -> Result<Provenance, Failure> {
+    /// What an entry captured by this resolution records.
+    pub fn provenance(&self) -> Provenance {
         match self {
-            Self::Command { spec, .. } => Ok(Provenance::command(spec)),
+            Self::Command { spec, .. } => Provenance::Command {
+                command: spec.command.clone(),
+                capture: spec.capture,
+            },
             Self::Lookup {
-                spec,
-                host: Ok(host),
-            } => Ok(Provenance::release(&spec.repository, host)),
-            Self::Lookup {
-                host: Err(error), ..
-            } => Err(Failure::Host(error.clone())),
+                repository, host, ..
+            } => Provenance::Release {
+                repository: repository.clone(),
+                host: host.clone(),
+            },
         }
     }
 
@@ -189,16 +194,12 @@ impl Capture<'_> {
                 CaptureOutcome::Failed(error) => Outcome::Failed(Failure::Command(error)),
             },
             Self::Lookup {
-                host: Err(error), ..
-            } => Outcome::Failed(Failure::Host(error.clone())),
-            Self::Lookup {
-                spec,
-                host: Ok(host),
+                repository,
+                host,
+                timeout,
             } => {
-                let timeout = spec
-                    .timeout
-                    .map_or(lookup::DEFAULT_TIMEOUT, FriendlyDuration::get);
-                match lookup::lookup(&spec.repository, host, timeout) {
+                let timeout = timeout.map_or(lookup::DEFAULT_TIMEOUT, FriendlyDuration::get);
+                match lookup::lookup(repository, host, timeout) {
                     Ok(tag) => Outcome::Captured(tag),
                     Err(error) => Outcome::Failed(Failure::Lookup(error)),
                 }
@@ -223,8 +224,6 @@ enum Outcome {
 enum Failure {
     Command(CaptureError),
     Lookup(LookupError),
-    /// `github-url` failed to evaluate or resolved to an invalid URL.
-    Host(String),
 }
 
 impl fmt::Display for Failure {
@@ -232,7 +231,6 @@ impl fmt::Display for Failure {
         match self {
             Self::Command(error) => error.fmt(f),
             Self::Lookup(error) => error.fmt(f),
-            Self::Host(error) => f.write_str(error),
         }
     }
 }
@@ -253,6 +251,29 @@ impl DynamicVarKey {
             Tree::Remote(remote) => format!("remote:{remote}.{}", self.name),
             Tree::Leaf => self.name.to_string(),
         }
+    }
+
+    /// Read an entry's key in `dynamic-vars.toml`, the inverse of [`Self::cache_key`]. Any
+    /// other spelling fails, naming the key.
+    pub fn from_cache_key(key: &str) -> Result<Self, String> {
+        let parsed = match key.strip_prefix("remote:") {
+            Some(rest) => rest.split_once('.').and_then(|(remote, name)| {
+                Some(Self {
+                    tree: Tree::Remote(ItemId::try_from(remote.to_owned()).ok()?),
+                    name: VarName::try_from(name.to_owned()).ok()?,
+                })
+            }),
+            None => VarName::try_from(key.to_owned()).ok().map(|name| Self {
+                tree: Tree::Leaf,
+                name,
+            }),
+        };
+        parsed.ok_or_else(|| {
+            format!(
+                "`{key}` is not a cache key: a leaf entry's key is a variable name, and a \
+                 remote's is `remote:<remote-id>.<name>`"
+            )
+        })
     }
 }
 
@@ -277,26 +298,12 @@ pub(crate) enum CachePolicy {
     Never,
 }
 
-/// Resolved variables and whether the cache changed.
-#[derive(Debug, Default)]
+/// A resolved declaration and whether the cache changed.
+#[derive(Debug)]
 pub(crate) struct DynamicVarResolution {
-    /// In the order the declarations arrived.
-    pub vars: Vec<(DynamicVarKey, ResolvedDynamicVar)>,
-    /// Whether any cache entry was updated, including captures with unchanged values.
+    pub var: ResolvedDynamicVar,
+    /// Whether the cache entry was updated, including by a capture with an unchanged value.
     pub changed: bool,
-}
-
-impl DynamicVarResolution {
-    fn push(
-        &mut self,
-        identity: &DynamicVarKey,
-        kind: &'static str,
-        value: Option<String>,
-        state: DynamicValueState,
-    ) {
-        self.vars
-            .push((identity.clone(), ResolvedDynamicVar { value, kind, state }));
-    }
 }
 
 /// One declaration's outcome.
@@ -329,13 +336,24 @@ pub(crate) enum DynamicValueState {
     Assumed,
     /// No value.
     Missing(MissingValueReason),
-    /// The never policy over a stale entry.
-    Stale { age: Duration },
-    /// A higher layer wins, so nothing ran.
-    Shadowed,
+    /// The never policy over a stale entry; `marked` when `vars refresh` marked it, whatever
+    /// its age.
+    Stale { age: Duration, marked: bool },
 }
 
 impl DynamicValueState {
+    /// Whether the never policy kept this declaration from being captured: its entry was stale,
+    /// absent, or another declaration's.
+    pub fn uncaptured(&self) -> bool {
+        matches!(
+            self,
+            Self::Stale { .. }
+                | Self::Missing(
+                    MissingValueReason::NoCacheEntry | MissingValueReason::OtherDeclaration
+                )
+        )
+    }
+
     /// How a listing describes the state of a declaration whose source is `kind`, after the
     /// declaration's origin.
     fn describe(&self, kind: &str) -> String {
@@ -344,25 +362,33 @@ impl DynamicValueState {
             Self::Refreshed => kind.to_owned(),
             Self::Retained { age } => format!("{kind} failed, {}", ago(*age)),
             Self::Assumed => format!("{kind} could not start"),
-            Self::Missing(MissingValueReason::CaptureFailed) => format!("{kind} failed"),
+            Self::Missing(MissingValueReason::CaptureFailed(reason)) => reason.clone(),
+            Self::Missing(MissingValueReason::FieldFailed(reason)) => reason.to_string(),
             Self::Missing(MissingValueReason::NoCacheEntry) => "not cached".to_owned(),
             Self::Missing(MissingValueReason::OtherDeclaration) => {
                 "cached for a different declaration".to_owned()
             }
-            Self::Stale { age } => format!("stale, {}", ago(*age)),
-            Self::Shadowed => "not run".to_owned(),
+            Self::Stale { age, marked } => {
+                let marked = if *marked { "marked " } else { "" };
+                format!("{marked}stale, {}", ago(*age))
+            }
         }
     }
 }
 
 /// The ways a declaration ends up with no value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MissingValueReason {
-    /// A capture failed, or could not be made, and nothing usable was cached.
-    CaptureFailed,
+    /// A capture failed, or could not be made, and nothing usable was cached: why, naming the
+    /// source, such as `command exited with status 3`.
+    CaptureFailed(String),
+    /// A field failed to evaluate, or resolved to a value its rule refuses, so there was no
+    /// resolution to capture or to look up: why, naming the field, such as `` command reads
+    /// `vault`: not cached ``.
+    FieldFailed(NoValue),
     /// The never policy found no entry.
     NoCacheEntry,
-    /// The never policy found only an entry another declaration captured.
+    /// The never policy found entries under the key, but none this resolution captured.
     OtherDeclaration,
 }
 
@@ -370,9 +396,13 @@ pub(crate) enum MissingValueReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CacheEntryState {
     Fresh(Duration),
-    Stale(Duration),
+    /// Past its `cache` duration, or `marked` stale by `vars refresh`.
+    Stale {
+        age: Duration,
+        marked: bool,
+    },
     Absent,
-    /// An entry recorded for a different declaration, which counts as absent.
+    /// Only entries recorded for other resolutions, which count as absent.
     OtherDeclaration,
 }
 
@@ -382,7 +412,9 @@ fn runs(policy: CachePolicy, entry: CacheEntryState) -> bool {
         (CachePolicy::Never, _) | (CachePolicy::Auto, CacheEntryState::Fresh(_)) => false,
         (
             CachePolicy::Auto,
-            CacheEntryState::Stale(_) | CacheEntryState::Absent | CacheEntryState::OtherDeclaration,
+            CacheEntryState::Stale { .. }
+            | CacheEntryState::Absent
+            | CacheEntryState::OtherDeclaration,
         )
         | (CachePolicy::Force, _) => true,
     }
@@ -404,7 +436,6 @@ fn is_fresh(captured_at: Timestamp, cache: Option<FriendlyDuration>, now: Timest
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fallback {
     Cached(Duration),
-    None,
     Assumed,
 }
 
@@ -414,10 +445,6 @@ fn warning(identity: &DynamicVarKey, error: &dyn fmt::Display, fallback: Fallbac
         Fallback::Cached(age) => format!(
             "dynamic variable `{identity}` could not be refreshed: {error}; using the value {}",
             ago(age)
-        ),
-        Fallback::None => format!(
-            "dynamic variable `{identity}` could not be refreshed: {error}; \
-             it has no value, and reads as empty"
         ),
         Fallback::Assumed => {
             format!("dynamic variable `{identity}` {error}; assuming `false` for this run")

@@ -176,7 +176,7 @@ fn an_undeclared_variable_fails_its_action() {
     let stderr = failed_at_the_second_action(&second_dest("~/${nope}"));
     assert!(
         stderr.contains(
-            "create-dir action 2: dest \"~/${nope}\" cannot be evaluated at character 3: \
+            "create-dir action 2: dest \"~/${nope}\" cannot be evaluated at character 5: \
              `nope` is not declared"
         ),
         "{stderr}"
@@ -489,7 +489,7 @@ fn a_contributed_template_reads_env_only_if_its_remote_allows_it() {
     );
     assert!(
         stderr.contains("create-dir corp.cache: dest")
-            && stderr.contains("cannot be evaluated at character 10: reads `env`")
+            && stderr.contains("cannot be evaluated at character 12: reads `env`")
             && stderr.contains("`[remotes.corporate]` sets `allow-env-templates = true`"),
         "{stderr}"
     );
@@ -538,7 +538,7 @@ dest = "~/${{'home': 'h', 'work': 'w'}[env.BATFILES_TEST_TEMPLATE_PROFILE]}"
     let stderr = stderr_of(&assertion);
     for expected in [
         "create-dir action 1: dest ",
-        "cannot be evaluated at character 3: \
+        "cannot be evaluated at character 5: \
          a dictionary has no entry for the key looked up in it",
     ] {
         assert!(stderr.contains(expected), "no `{expected}` in:\n{stderr}");

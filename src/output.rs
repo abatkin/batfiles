@@ -127,7 +127,7 @@ impl Verbosity {
 }
 
 /// Writes diagnostics honoring the resolved verbosity and color.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Reporter {
     color: bool,
     verbosity: Verbosity,

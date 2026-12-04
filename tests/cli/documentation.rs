@@ -3,8 +3,8 @@
 use std::fs;
 
 #[cfg(unix)]
-use super::support::{Member, Reply, Server, tarball};
-use super::support::{Tree, backup_of, stderr_of};
+use super::support::{Member, tarball};
+use super::support::{Reply, Server, Tree, backup_of, stderr_of, stdout_of};
 
 /// The document's TOML examples, in order. Tests select them by position, so a guide gaining or
 /// losing an example fails here until its test is reviewed.
@@ -164,7 +164,7 @@ fn the_composition_guide_uses_remote_sources_and_reports_missing_inclusions() {
 #[cfg(unix)]
 #[test]
 fn the_releases_guide_installs_a_tool_and_follows_its_releases() {
-    let guide = toml_blocks(include_str!("../../docs/guides/releases.md"), 2);
+    let guide = toml_blocks(include_str!("../../docs/guides/releases.md"), 3);
     let latest = "/junegunn/fzf/releases/latest";
     let release = |tag: &str| Reply::Redirect {
         status: 302,
@@ -231,9 +231,50 @@ fn the_releases_guide_installs_a_tool_and_follows_its_releases() {
     );
 
     let tree = Tree::new();
-    tree.write_manifest(guide[1]);
+    tree.write_manifest(guide[2]);
     tree.batfiles()
         .args(["sync", "--dry-run"])
         .assert()
         .success();
+}
+
+/// The releases guide's fork: a variable names the repository's owner, and a machine value
+/// switches it.
+#[test]
+fn the_releases_guide_follows_a_fork_named_by_a_variable() {
+    let guide = toml_blocks(include_str!("../../docs/guides/releases.md"), 3);
+    let release = |owner: &str, tag: &str| {
+        (
+            format!("/{owner}/fzf/releases/latest"),
+            Reply::Redirect {
+                status: 302,
+                location: format!("/{owner}/fzf/releases/tag/{tag}"),
+            },
+        )
+    };
+    let server = Server::serving(vec![
+        release("junegunn", "v0.65.2"),
+        release("my-fork", "v0.65.2-fork"),
+    ]);
+    let declaration = "fzf_tag = { github-release = \"${fzf_owner}/fzf\" }";
+    assert!(guide[1].contains(declaration), "{}", guide[1]);
+    let tree = Tree::new();
+    tree.write_manifest(&guide[1].replace(
+        declaration,
+        &format!(
+            "fzf_tag = {{ github-release = \"${{fzf_owner}}/fzf\", github-url = \"{}\" }}",
+            server.address()
+        ),
+    ));
+    let tag = |args: &[&str]| {
+        let assertion = tree
+            .batfiles()
+            .args(["vars", "eval", "${fzf_tag}"])
+            .args(args)
+            .assert()
+            .success();
+        stdout_of(&assertion)
+    };
+    assert_eq!(tag(&[]), "v0.65.2\n");
+    assert_eq!(tag(&["--var", "fzf_owner=my-fork"]), "v0.65.2-fork\n");
 }
