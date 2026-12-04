@@ -185,7 +185,7 @@ fn a_fresh_machine_takes_the_candidates_the_repository_declared() {
         &read([], []),
         &candidates(
             "[[default-disabled.actions]]\nid = \"p10k\"\n\n\
-                 [[default-disabled.groups]]\ngroup = \"gui\"\n",
+                 [[default-disabled.groups]]\nid = \"gui\"\n",
         ),
         &[],
         &dir,

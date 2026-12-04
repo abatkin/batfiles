@@ -35,4 +35,4 @@ id = "gitconfig"
 when = "work"
 
 [[default-disabled.groups]]
-group = "editor"
+id = "editor"

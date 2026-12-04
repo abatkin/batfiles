@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::manifest::item::ItemKind;
+use crate::manifest::item::{ItemAddress, ItemKind};
 
 /// The record the checks below report against.
 fn record() -> DeclarationName {
@@ -39,10 +39,10 @@ fn every_kind_of_record_is_named_the_way_its_document_names_it() {
     assert_eq!(
         DeclarationName::Candidate {
             kind: ItemKind::Group,
-            number: 1
+            address: ItemAddress::try_from("core.gui".to_owned()).expect("valid address"),
         }
         .to_string(),
-        "default-disabled group 1"
+        "default-disabled group `core.gui`"
     );
     let core = ItemId::try_from("core".to_owned()).expect("valid ID");
     assert_eq!(DeclarationName::Remote(core).to_string(), "remote `core`");

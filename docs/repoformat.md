@@ -30,7 +30,8 @@ when its inclusion opens, after the leaf's variables have resolved.
   is left untouched.
 - Unknown record fields, invalid value shapes, and cross-record violations
   such as duplicate IDs are load errors. Action diagnostics use one-based
-  positions in the manifest.
+  positions in the manifest; default-disabled candidates are named by kind and
+  address, such as ``default-disabled group `gui` ``.
 - An empty manifest is valid. Commands that do not read the repository are
   unaffected by its manifest.
 
@@ -46,8 +47,8 @@ All four sections are optional. There is no format-version field.
 [vars]                     # map<variable name, string | dynamic variable>
 
 [default-disabled]         # leaf bootstrap policy
-[[default-disabled.actions]]
-[[default-disabled.groups]]
+actions = []               # list<address | Candidate>
+groups = []                # list<address | Candidate>
 ```
 
 Records are closed: only documented fields and variants are accepted. Keys in
@@ -980,31 +981,46 @@ an invalid resolved value.
 `[default-disabled]` proposes initial disables for a fresh machine:
 
 ```toml
-[[default-disabled.actions]]
-id = "p10k"
+[default-disabled]
+actions = [
+  "p10k",
+  "corp.zshrc",
+  { id = "gui-app", unless = "facts.os == 'macos'" },
+]
+groups = ["gui"]
+```
 
+| Key | Elements |
+| --- | --- |
+| `actions` | Actions or clone-list entries to disable |
+| `groups` | Groups to disable |
+
+Each element is either a bare address, which is an unconditional candidate, or
+a candidate record. Addresses and records mix freely within one list.
+
+### Candidate record
+
+| Field | Type | Required | Description |
+| --- | --- | :---: | --- |
+| `id` | address | yes | Action, clone-list entry, or group to disable, by the list holding the record |
+| `when` / `unless` | condition | no | Offer the candidate only when its gate passes; at most one |
+
+A list may instead be written as an array of tables, one record per table:
+
+```toml
 [[default-disabled.groups]]
-group = "gui"
+id = "gui"
 unless = "facts.os == 'macos'"
 ```
 
-### Action entry
-
-| Field | Type | Required | Description |
-| --- | --- | :---: | --- |
-| `id` | address | yes | Action or clone-list entry to disable |
-| `when` / `unless` | condition | no | Offer the candidate only when its gate passes; at most one |
-
-### Group entry
-
-| Field | Type | Required | Description |
-| --- | --- | :---: | --- |
-| `group` | address | yes | Group to disable |
-| `when` / `unless` | condition | no | Offer the candidate only when its gate passes; at most one |
+The two spellings cannot be combined for one list: declaring both
+`actions = [...]` and `[[default-disabled.actions]]` is a TOML duplicate-key
+error. A long record can use a multi-line inline table.
 
 Records are closed and [address syntax](cmdline.md#addresses) is validated, but
 names are never resolved. Candidates may name included content or actions a
-later repository revision introduces.
+later repository revision introduces. The same address may appear more than
+once, such as with a different condition per operating system.
 
 Only the leaf's candidates are considered, by
 [`clone` or `sync --bootstrap`](commands/clone.md#what-the-bootstrap-decides).
