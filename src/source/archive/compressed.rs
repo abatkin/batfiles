@@ -46,37 +46,59 @@ impl Compression {
     }
 }
 
-/// A zstd stream of any number of frames, decoded as one. Skippable frames are passed over,
-/// and each frame's content checksum, where it carries one, is verified.
+/// A zstd stream of any number of frames, decoded as one. Skippable frames are passed over.
+/// Each frame's content checksum, and the content size its header declares, are verified where
+/// the frame carries them.
 struct ZstdFrames<R> {
     source: R,
     decoder: FrameDecoder,
-    /// Whether `decoder` holds a frame not yet read to its end.
-    in_frame: bool,
+    /// The frame `decoder` holds, while it is not yet read to its end.
+    frame: Option<Frame>,
 }
+
+/// What [`ZstdFrames`] tracks of the frame it is reading.
+struct Frame {
+    /// Whether the frame header declares the content size, which `decoder` then reports.
+    declares_size: bool,
+    /// How many bytes have been read out of the frame so far.
+    decoded: u64,
+}
+
+/// Bytes at the start of a zstd frame up to and including its frame header descriptor.
+const ZSTD_FRAME_START: usize = 5;
 
 impl<R: io::Read> ZstdFrames<R> {
     fn new(source: R) -> Self {
         Self {
             source,
             decoder: FrameDecoder::new(),
-            in_frame: false,
+            frame: None,
         }
     }
 
     /// Begin the next frame, passing over skippable ones; `false` at the end of the stream.
     fn next_frame(&mut self) -> io::Result<bool> {
         loop {
-            let Some(first) = io::Read::bytes(&mut self.source).next().transpose()? else {
+            // Read the descriptor here too: the decoder keeps the frame header to itself.
+            let mut start = Vec::with_capacity(ZSTD_FRAME_START);
+            io::Read::read_to_end(
+                &mut io::Read::take(&mut self.source, ZSTD_FRAME_START as u64),
+                &mut start,
+            )?;
+            if start.is_empty() {
                 return Ok(false);
-            };
-            let first = [first];
+            }
             match self
                 .decoder
-                .reset(io::Read::chain(&first[..], &mut self.source))
+                .reset(io::Read::chain(&start[..], &mut self.source))
             {
                 Ok(()) => {
-                    self.in_frame = true;
+                    self.frame = Some(Frame {
+                        declares_size: start
+                            .get(ZSTD_FRAME_START - 1)
+                            .is_some_and(|&descriptor| declares_content_size(descriptor)),
+                        decoded: 0,
+                    });
                     return Ok(true);
                 }
                 Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
@@ -89,10 +111,7 @@ impl<R: io::Read> ZstdFrames<R> {
                         &mut io::sink(),
                     )?;
                     if skipped != length {
-                        return Err(io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "a skippable zstd frame is cut short",
-                        ));
+                        return Err(invalid_zstd("a skippable zstd frame is cut short"));
                     }
                 }
                 Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
@@ -100,17 +119,20 @@ impl<R: io::Read> ZstdFrames<R> {
         }
     }
 
-    /// Refuse a finished frame whose content does not match the checksum it carries.
-    fn verify_checksum(&self) -> io::Result<()> {
-        match self.decoder.get_checksum_from_data() {
-            Some(declared) if Some(declared) != self.decoder.get_calculated_checksum() => {
-                Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "a zstd frame does not match its checksum",
-                ))
-            }
-            _ => Ok(()),
+    /// Refuse a frame, read to its end, whose content does not match the checksum it carries or
+    /// the size its header declares.
+    fn verify(&self, frame: &Frame) -> io::Result<()> {
+        if let Some(declared) = self.decoder.get_checksum_from_data()
+            && Some(declared) != self.decoder.get_calculated_checksum()
+        {
+            return Err(invalid_zstd("a zstd frame does not match its checksum"));
         }
+        if frame.declares_size && frame.decoded != self.decoder.content_size() {
+            return Err(invalid_zstd(
+                "a zstd frame does not hold the content size its header declares",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -120,7 +142,7 @@ impl<R: io::Read> io::Read for ZstdFrames<R> {
             return Ok(0);
         }
         loop {
-            if !self.in_frame && !self.next_frame()? {
+            if self.frame.is_none() && !self.next_frame()? {
                 return Ok(0);
             }
             while self.decoder.can_collect() == 0 && !self.decoder.is_finished() {
@@ -129,14 +151,27 @@ impl<R: io::Read> io::Read for ZstdFrames<R> {
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
             }
             let read = io::Read::read(&mut self.decoder, buf)?;
+            let frame = self.frame.as_mut().expect("a frame begun above");
             if read > 0 {
+                frame.decoded += read as u64;
                 return Ok(read);
             }
             // Finished, and read to its end.
-            self.verify_checksum()?;
-            self.in_frame = false;
+            let frame = self.frame.take().expect("a frame begun above");
+            self.verify(&frame)?;
         }
     }
+}
+
+/// Whether a zstd frame header descriptor declares the frame's content size: it does with a
+/// nonzero `Frame_Content_Size_flag`, or with the single-segment flag, which implies one.
+fn declares_content_size(descriptor: u8) -> bool {
+    descriptor >> 6 != 0 || descriptor & 0x20 != 0
+}
+
+/// A zstd stream found malformed, for the reason given.
+fn invalid_zstd(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
 /// Why a body declared `decompress` was not decompressed.
@@ -282,6 +317,41 @@ mod tests {
 
         let error = decoded(Compression::Zstd, &body).expect_err("a checksum mismatch");
         assert!(error.to_string().contains("checksum"), "{error}");
+    }
+
+    /// A zstd frame without a checksum holding `content` in one raw block, its header
+    /// declaring `declared` as the content size where given.
+    fn raw_zstd_frame(content: &[u8], declared: Option<u8>) -> Vec<u8> {
+        let mut frame = b"\x28\xb5\x2f\xfd".to_vec();
+        // The smallest window, so the decoder's own window check passes a size too small.
+        match declared {
+            Some(size) => {
+                frame.extend([0x80, 0x00]);
+                frame.extend(u32::from(size).to_le_bytes());
+            }
+            None => frame.extend([0x00, 0x00]),
+        }
+        let block = u32::try_from(content.len()).expect("a small block") << 3 | 1;
+        frame.extend(&block.to_le_bytes()[..3]);
+        frame.extend(content);
+        frame
+    }
+
+    #[test]
+    fn a_zstd_frame_must_hold_the_content_size_it_declares() {
+        for declared in [Some(3), None] {
+            assert_eq!(
+                decoded(Compression::Zstd, &raw_zstd_frame(b"abc", declared)).expect("a frame"),
+                b"abc",
+                "{declared:?}"
+            );
+        }
+        // A declared size of zero is still a declared size.
+        for declared in [5, 1, 0] {
+            let error = decoded(Compression::Zstd, &raw_zstd_frame(b"abc", Some(declared)))
+                .expect_err("a size mismatch");
+            assert!(error.to_string().contains("content size"), "{error}");
+        }
     }
 
     #[test]
