@@ -1,4 +1,4 @@
-//! Tar, gzip, bzip2, and zip fixtures, including malformed entries.
+//! Tar, gzip, bzip2, xz, zstd, and zip fixtures, including malformed entries.
 
 use std::io::Write as _;
 
@@ -34,11 +34,6 @@ pub(crate) fn v7_tarball(members: &[Member]) -> Vec<u8> {
     tar_bytes(members, Headers::V7, |bytes| bytes)
 }
 
-/// A bzip2-compressed tar holding exactly these members, in this order.
-pub(crate) fn bzipped_tarball(members: &[Member]) -> Vec<u8> {
-    tar_bytes(members, Headers::Gnu, |bytes| bzipped(&bytes))
-}
-
 /// Which header format an archive is built with.
 #[derive(Clone, Copy)]
 enum Headers {
@@ -51,18 +46,45 @@ enum Headers {
 pub(crate) enum Stream {
     Gzip,
     Bzip2,
+    Xz,
+    Zstd,
+}
+
+impl Stream {
+    /// Every compressor batfiles decodes.
+    pub(crate) const ALL: [Self; 4] = [Self::Gzip, Self::Bzip2, Self::Xz, Self::Zstd];
+
+    /// `bytes` as one stream of this compression.
+    pub(crate) fn compress(self, bytes: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Gzip => gzipped(bytes),
+            Self::Bzip2 => bzipped(bytes),
+            Self::Xz => {
+                let mut writer =
+                    lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::default())
+                        .expect("an xz writer");
+                writer.write_all(bytes).expect("an xz stream");
+                writer.finish().expect("a finished xz stream")
+            }
+            Self::Zstd => ruzstd::encoding::compress_to_vec(
+                bytes,
+                ruzstd::encoding::CompressionLevel::Fastest,
+            ),
+        }
+    }
+}
+
+/// A tar holding exactly these members, in this order, compressed as one `stream`.
+pub(crate) fn compressed_tarball(members: &[Member], stream: Stream) -> Vec<u8> {
+    tar_bytes(members, Headers::Gnu, |bytes| stream.compress(&bytes))
 }
 
 /// Build a tar archive compressed as two concatenated streams.
 pub(crate) fn multi_member_tarball(members: &[Member], stream: Stream) -> Vec<u8> {
-    let compress = match stream {
-        Stream::Gzip => gzipped,
-        Stream::Bzip2 => bzipped,
-    };
     tar_bytes(members, Headers::Gnu, |bytes| {
         let (first, second) = bytes.split_at(bytes.len() / 2);
-        let mut compressed = compress(first);
-        compressed.extend(compress(second));
+        let mut compressed = stream.compress(first);
+        compressed.extend(stream.compress(second));
         compressed
     })
 }
@@ -75,7 +97,7 @@ pub(crate) fn gzipped(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// `bytes` as one bzip2 stream.
-pub(crate) fn bzipped(bytes: &[u8]) -> Vec<u8> {
+fn bzipped(bytes: &[u8]) -> Vec<u8> {
     let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
     encoder.write_all(bytes).expect("a bzip2 stream");
     encoder.finish().expect("a finished bzip2 stream")

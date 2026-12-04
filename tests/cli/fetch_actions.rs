@@ -503,7 +503,7 @@ fn an_archive_without_a_root_keeps_the_paths_it_was_written_with() {
     for (name, body) in [
         ("gzipped", tarball(members)),
         ("plain", plain_tarball(members)),
-        ("bzipped", bzipped_tarball(members)),
+        ("bzipped", compressed_tarball(members, Stream::Bzip2)),
         // A V7 archive has no ustar magic.
         ("V7", v7_tarball(members)),
     ] {
@@ -516,6 +516,45 @@ fn an_archive_without_a_root_keeps_the_paths_it_was_written_with() {
             fs::read_to_string(tree.home(".local/tool/bin/tool"))
                 .unwrap_or_else(|error| panic!("the {name} archive: {error}")),
             "run\n"
+        );
+    }
+}
+
+/// Release assets published as `.tar.xz` and `.tar.zst` unpack like a `.tar.gz`.
+#[test]
+fn an_xz_or_zstd_tarball_is_unpacked() {
+    let members = &[
+        Member::Directory("tool-1.0", 0o755),
+        Member::Directory("tool-1.0/bin", 0o755),
+        Member::File("tool-1.0/bin/tool", 0o755, "run\n"),
+    ];
+    for (path, stream) in [
+        ("/tool.tar.xz", Stream::Xz),
+        ("/tool.tar.zst", Stream::Zstd),
+    ] {
+        let server = Server::new(&[(path, Reply::Bytes(compressed_tarball(members, stream)))]);
+        let tree = Tree::new();
+        tree.write_manifest(&format!(
+            r#"[[actions]]
+type = "fetch-archive"
+source = "{}{path}"
+dest = "~/.local/tool"
+archive-root = "*"
+"#,
+            server.address()
+        ));
+
+        let assertion = tree.batfiles().arg("sync").assert().success();
+
+        assert_eq!(
+            fs::read_to_string(tree.home(".local/tool/bin/tool"))
+                .unwrap_or_else(|error| panic!("the {path} archive: {error}")),
+            "run\n"
+        );
+        assert!(
+            stderr_of(&assertion).contains(&format!("from {}{path}", server.address())),
+            "{}",
+            stderr_of(&assertion)
         );
     }
 }
@@ -540,7 +579,8 @@ fn entries_written_with_a_leading_dot_slash_are_unpacked_as_though_they_were_not
     assert_eq!(entries(&tree.home(".local/tool")), ["bin"]);
 }
 
-/// Read all concatenated gzip members or bzip2 streams before publishing the extracted tree.
+/// Read all concatenated gzip members, or bzip2 or xz streams, or zstd frames, before
+/// publishing the extracted tree.
 #[test]
 fn a_compressed_stream_of_several_members_is_read_to_the_end() {
     let members = &[
@@ -548,7 +588,7 @@ fn a_compressed_stream_of_several_members_is_read_to_the_end() {
         Member::File("bin/second", 0o755, "two\n"),
         Member::File("bin/third", 0o755, "three\n"),
     ];
-    for stream in [Stream::Gzip, Stream::Bzip2] {
+    for stream in Stream::ALL {
         let body = multi_member_tarball(members, stream);
         let server = Server::new(&[("/tool.tar.gz", Reply::Bytes(body))]);
         let tree = one_archive(&server, "");
@@ -991,10 +1031,10 @@ fn an_entry_that_is_not_a_file_a_directory_or_a_link_installs_nothing() {
 fn a_body_that_is_not_an_archive_batfiles_unpacks_says_what_it_is() {
     for (body, said) in [
         (
-            &b"\x28\xb5\x2f\xfdand the rest of a zstd"[..],
-            "a zstd archive",
+            &b"7z\xbc\xaf\x27\x1cand the rest of a 7-zip archive"[..],
+            "is a 7-zip archive, and batfiles unpacks zip archives and tar archives, \
+             plain or compressed with gzip, bzip2, xz, or zstd",
         ),
-        (&b"\xfd7zXZ\x00and the rest of an xz"[..], "an xz archive"),
         (
             &b"<!DOCTYPE html>\n<title>Not found</title>\n"[..],
             "not an archive batfiles recognizes",

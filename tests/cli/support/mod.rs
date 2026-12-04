@@ -10,7 +10,7 @@ mod stand_in;
 mod tree;
 
 pub(crate) use archive::{
-    Member, Stream, as_if_made_on_windows, bzipped, bzipped_tarball, gzipped, multi_member_tarball,
+    Member, Stream, as_if_made_on_windows, compressed_tarball, gzipped, multi_member_tarball,
     plain_tarball, tarball, v7_tarball, with_entry_encrypted, with_entry_method, zip_archive,
 };
 #[cfg(unix)]

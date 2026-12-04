@@ -25,12 +25,6 @@ not disable its remote's materialization; the remote's own condition controls it
 Destination conflicts already continue under `--no-overwrite`; see the current
 [execution failure policy](../cmdline.md#execution-failures).
 
-## xz and zstd tar archives
-
-Extend [archive format support](../actions/fetch-archive.md#fetch-archive) to tar.xz and
-tar.zst, which are currently refused by name. Evaluate pure-Rust decoders such
-as `lzma-rust2` and `ruzstd`, and add format detection and extraction coverage.
-
 ## Fully qualified Windows host name
 
 Consider exposing the DNS-qualified Windows host name. The current

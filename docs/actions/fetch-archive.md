@@ -32,12 +32,12 @@ Formats are detected from leading bytes:
 
 | Format | Support |
 | --- | --- |
-| Tar | Plain, gzip, or bzip2; concatenated compressed streams; V7, ustar, GNU, and pax |
+| Tar | Plain, gzip, bzip2, xz, or zstd; concatenated compressed streams; V7, ustar, GNU, and pax |
 | Zip | Stored, deflated, or bzip2 entries; no encryption or other compression methods |
 
 Plain tar is recognized by its first header's checksum. Zip must begin with an
 entry or an empty central-directory ending; self-extracting prefixes are not
-supported. Unsupported bodies fail with the detected format, such as xz or zstd.
+supported. Unsupported bodies fail with the detected format, such as 7-zip.
 Zip names use UTF-8 when flagged or valid, otherwise code page 437; backslashes
 in names are refused. Unix modes determine zip symlink and permission metadata.
 
