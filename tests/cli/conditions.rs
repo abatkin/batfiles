@@ -299,13 +299,13 @@ unless = "work ||"
         ),
         (
             r#"[[default-disabled.groups]]
-group = "gui"
+id = "gui"
 
 [[default-disabled.groups]]
-group = "work"
+id = "work"
 when = "(work"
 "#,
-            "default-disabled group 2: when \"(work\" is not a valid condition",
+            "default-disabled group `work`: when \"(work\" is not a valid condition",
         ),
     ] {
         let tree = Tree::new();

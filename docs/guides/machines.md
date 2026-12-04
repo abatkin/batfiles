@@ -126,9 +126,13 @@ such as `email = "me@${profile}.example.com"`, and a machine that sets
 A repository can initially disable a group until a user opts into it:
 
 ```toml
-[[default-disabled.groups]]
-group = "work"
+[default-disabled]
+groups = ["work"]
 ```
+
+List actions under `actions` the same way. An entry can also be a record with
+a [condition](../repoformat.md#conditions), such as
+`{ id = "p10k", unless = "facts.os == 'windows'" }`.
 
 `clone` and `sync --bootstrap` offer these defaults when no `disabled.toml`
 exists. To bootstrap while opting into the work group:

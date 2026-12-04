@@ -122,29 +122,37 @@ fn a_malformed_dynamic_variable_declaration_is_rejected_by_line() {
 
 // Default-disabled schema validation; adoption is covered in `bootstrap.rs`.
 
-/// The two lists, written the way the format spells them.
+/// The two lists, written as tables of records.
 const CANDIDATES: &str = r#"[[default-disabled.actions]]
 id = "p10k"
 
 [[default-disabled.groups]]
-group = "gui"
+id = "gui"
+"#;
+
+/// The two lists, written inline with bare addresses and records mixed.
+const COMPACT: &str = r#"[default-disabled]
+actions = ["p10k", { id = "core.zshrc", when = "work" }]
+groups = ["gui"]
 "#;
 
 #[test]
 fn a_default_disabled_section_is_accepted_and_changes_nothing() {
-    let tree = Tree::new();
-    tree.write_manifest(&format!("{CANDIDATES}\n{}", one_create_dir("~/.config")));
+    for candidates in [CANDIDATES, COMPACT] {
+        let tree = Tree::new();
+        tree.write_manifest(&format!("{candidates}\n{}", one_create_dir("~/.config")));
 
-    tree.batfiles().arg("sync").assert().success();
+        tree.batfiles().arg("sync").assert().success();
 
-    assert!(
-        tree.home(".config").is_dir(),
-        "the run did not install what the manifest asked for"
-    );
-    assert!(
-        !tree.disabled().exists(),
-        "the candidates were adopted, which is `clone`'s to do"
-    );
+        assert!(
+            tree.home(".config").is_dir(),
+            "the run did not install what the manifest asked for"
+        );
+        assert!(
+            !tree.disabled().exists(),
+            "the candidates were adopted, which is `clone`'s to do"
+        );
+    }
 }
 
 #[test]
@@ -178,7 +186,7 @@ id = "config"
 when = "work"
 
 [[default-disabled.groups]]
-group = "gui"
+id = "gui"
 unless = "facts.os == 'macos'"
 
 [[actions]]
@@ -205,7 +213,7 @@ when = "work"
 unless = "work"
 "#,
         r#"[[default-disabled.groups]]
-group = "gui"
+id = "gui"
 when = "work"
 unless = "work"
 "#,
@@ -241,7 +249,7 @@ fn a_candidate_may_name_a_qualified_address() {
 id = "core.p10k"
 
 [[default-disabled.groups]]
-group = "core.gui"
+id = "core.gui"
 "#,
     )
     .expect("a manifest");
@@ -253,7 +261,8 @@ group = "core.gui"
 fn a_candidate_naming_a_malformed_address_is_rejected() {
     for entry in [
         "[[default-disabled.actions]]\nid = \"core..p10k\"\n",
-        "[[default-disabled.groups]]\ngroup = \"my group\"\n",
+        "[[default-disabled.groups]]\nid = \"my group\"\n",
+        "[default-disabled]\nactions = [\"p10k\", \"core..p10k\"]\n",
     ] {
         let stderr = rejected(entry);
         assert!(
@@ -266,12 +275,34 @@ fn a_candidate_naming_a_malformed_address_is_rejected() {
 #[test]
 fn a_candidate_without_the_field_that_names_it_is_rejected() {
     for (entry, field) in [
-        ("[[default-disabled.actions]]\ngroup = \"gui\"\n", "id"),
-        ("[[default-disabled.groups]]\nid = \"p10k\"\n", "group"),
+        (
+            "[[default-disabled.actions]]\nwhen = \"work\"\n",
+            "missing field `id`",
+        ),
+        (
+            "[default-disabled]\ngroups = [{ unless = \"work\" }]\n",
+            "missing field `id`",
+        ),
     ] {
         let stderr = rejected(entry);
         assert!(stderr.contains(field), "`{field}` was not named:\n{stderr}");
     }
+}
+
+#[test]
+fn the_inline_and_table_spellings_of_a_list_cannot_be_combined() {
+    let stderr = rejected(
+        r#"[default-disabled]
+actions = ["p10k"]
+
+[[default-disabled.actions]]
+id = "zshrc"
+"#,
+    );
+    assert!(
+        stderr.contains("duplicate key"),
+        "the two spellings were combined:\n{stderr}"
+    );
 }
 
 #[test]
@@ -282,6 +313,11 @@ fn the_default_disabled_records_are_closed_like_every_other() {
             "[[default-disabled.actions]]\nid = \"p10k\"\nreason = \"slow\"\n",
             "reason",
         ),
+        (
+            "[default-disabled]\ngroups = [{ id = \"gui\", reason = \"slow\" }]\n",
+            "reason",
+        ),
+        ("[[default-disabled.groups]]\ngroup = \"gui\"\n", "group"),
     ] {
         let stderr = rejected(document);
         assert!(stderr.contains(field), "`{field}` was not named:\n{stderr}");
