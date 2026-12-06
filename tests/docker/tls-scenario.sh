@@ -24,7 +24,10 @@ step() {
     echo "== $*"
 }
 
+# Neither run may name its own certificates, and both must reach the loopback
+# server rather than a proxy the container runtime passed in.
 unset SSL_CERT_FILE SSL_CERT_DIR
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 
 step "a private CA issues a certificate for localhost"
 
