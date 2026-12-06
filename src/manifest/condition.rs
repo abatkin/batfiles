@@ -61,7 +61,31 @@ impl Condition {
     pub fn syntax(&self) -> Result<(), &SyntaxError> {
         self.parsed.as_ref().map(|_| ())
     }
+
+    /// The variables the condition reads by name, sorted. `env` and `facts` are not variables.
+    /// None if it does not parse.
+    pub fn variables(&self) -> BTreeSet<&str> {
+        self.parsed
+            .iter()
+            .flat_map(Expression::references)
+            .filter_map(|reference| variable(&reference))
+            .collect()
+    }
+
+    /// Whether the condition holds against `bindings`.
+    pub fn holds(&self, bindings: &Bindings<'_>) -> Result<bool, EvalError> {
+        eval(self, bindings)
+    }
 }
+
+/// Two conditions are equal when they are written alike.
+impl PartialEq for Condition {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
+}
+
+impl Eq for Condition {}
 
 impl From<String> for Condition {
     fn from(source: String) -> Self {

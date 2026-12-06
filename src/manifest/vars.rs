@@ -7,16 +7,38 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::condition::Condition;
 use super::duration::FriendlyDuration;
 use super::template::TemplateString;
 use super::trigger::RunCommand;
 
-/// A static string or dynamic-variable declaration from `[vars]`.
+/// A static string, dynamic-variable declaration, or list of cases from `[vars]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VarSpec {
     /// A value written in the manifest: a template, evaluated when the variable is first read.
     Static(TemplateString),
     /// A value captured by running a command or looking up a release.
+    Dynamic(DynamicVarSpec),
+    /// The value of the first case whose guard holds. Never empty, and only the last case may
+    /// lack a guard.
+    Cases(Vec<CaseSpec>),
+}
+
+/// One case of a [`VarSpec::Cases`]: an optional guard and what the variable is when it is
+/// chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CaseSpec {
+    /// The guard; a case without one always matches.
+    pub when: Option<Condition>,
+    pub payload: CasePayload,
+}
+
+/// What a chosen case makes its variable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CasePayload {
+    /// A template, as a static `[vars]` value is.
+    Value(TemplateString),
+    /// A command or release lookup, as a dynamic declaration is.
     Dynamic(DynamicVarSpec),
 }
 
@@ -28,7 +50,7 @@ impl<'de> Deserialize<'de> for VarSpec {
             type Value = VarSpec;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a string value or a dynamic-variable table")
+                f.write_str("a string value, a dynamic-variable table, or a table of `cases`")
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<VarSpec, E> {
@@ -36,10 +58,8 @@ impl<'de> Deserialize<'de> for VarSpec {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<VarSpec, A::Error> {
-                let fields = DeclarationFields::deserialize(MapAccessDeserializer::new(map))?;
-                fields
-                    .into_spec()
-                    .map(VarSpec::Dynamic)
+                DeclarationFields::deserialize(MapAccessDeserializer::new(map))?
+                    .into_var()
                     .map_err(de::Error::custom)
             }
         }
@@ -90,10 +110,40 @@ pub(crate) struct GithubReleaseSource {
     pub timeout: Option<FriendlyDuration>,
 }
 
-/// Every field a dynamic-variable table may hold, before its kind is decided.
+/// Every field a `[vars]` table may hold, before its kind is decided. The fields are listed
+/// here rather than flattened from [`DynamicFields`], so that an invalid one is reported at its
+/// own line.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct DeclarationFields {
+    cases: Option<Vec<CaseFields>>,
+    command: Option<RunCommand>,
+    capture: Option<CaptureMode>,
+    command_timeout: Option<FriendlyDuration>,
+    github_release: Option<TemplateString>,
+    github_url: Option<TemplateString>,
+    timeout: Option<FriendlyDuration>,
+    cache: Option<FriendlyDuration>,
+}
+
+/// Every field one case may hold, before its kind is decided, listed as
+/// [`DeclarationFields`] lists them.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct CaseFields {
+    when: Option<Condition>,
+    value: Option<TemplateString>,
+    command: Option<RunCommand>,
+    capture: Option<CaptureMode>,
+    command_timeout: Option<FriendlyDuration>,
+    github_release: Option<TemplateString>,
+    github_url: Option<TemplateString>,
+    timeout: Option<FriendlyDuration>,
+    cache: Option<FriendlyDuration>,
+}
+
+/// Every field a dynamic declaration may hold, before its kind is decided.
+struct DynamicFields {
     command: Option<RunCommand>,
     capture: Option<CaptureMode>,
     command_timeout: Option<FriendlyDuration>,
@@ -104,14 +154,110 @@ struct DeclarationFields {
 }
 
 impl DeclarationFields {
-    /// Decide the declaration's kind, refusing a table with no source or fields of both kinds.
-    fn into_spec(self) -> Result<DynamicVarSpec, String> {
-        let source = match (self.command, self.github_release) {
-            (None, None) => {
-                return Err(
-                    "a dynamic-variable table needs `command` or `github-release`".to_owned(),
-                );
+    /// Decide whether the table lists cases or is a dynamic declaration, and refuse it if it
+    /// is neither or mixes the two.
+    fn into_var(self) -> Result<VarSpec, String> {
+        let dynamic = DynamicFields {
+            command: self.command,
+            capture: self.capture,
+            command_timeout: self.command_timeout,
+            github_release: self.github_release,
+            github_url: self.github_url,
+            timeout: self.timeout,
+            cache: self.cache,
+        };
+        let Some(cases) = self.cases else {
+            return dynamic
+                .into_spec(
+                    "a dynamic-variable table needs `command` or `github-release`, or lists `cases`",
+                )
+                .map(VarSpec::Dynamic);
+        };
+        if let Some(field) = dynamic.first_present() {
+            return Err(format!(
+                "`{field}` cannot be written beside `cases`: a variable either lists `cases`, \
+                 each with its own fields, or is one declaration"
+            ));
+        }
+        if cases.is_empty() {
+            return Err("`cases` is empty; list at least one case".to_owned());
+        }
+        let last = cases.len();
+        cases
+            .into_iter()
+            .enumerate()
+            .map(|(index, case)| {
+                let number = index + 1;
+                if case.when.is_none() && number < last {
+                    return Err(format!(
+                        "case {number} has no `when` but is not the last case; a case without \
+                         `when` always matches, so no case after it could be chosen"
+                    ));
+                }
+                case.into_spec()
+                    .map_err(|error| format!("case {number}: {error}"))
+            })
+            .collect::<Result<_, _>>()
+            .map(VarSpec::Cases)
+    }
+}
+
+impl CaseFields {
+    /// Decide what the case makes its variable: exactly one of `value`, `command`, or
+    /// `github-release`, with only that kind's fields.
+    fn into_spec(self) -> Result<CaseSpec, String> {
+        let dynamic = DynamicFields {
+            command: self.command,
+            capture: self.capture,
+            command_timeout: self.command_timeout,
+            github_release: self.github_release,
+            github_url: self.github_url,
+            timeout: self.timeout,
+            cache: self.cache,
+        };
+        let payload = match self.value {
+            Some(value) => {
+                if let Some(field) = dynamic.first_present() {
+                    return Err(format!(
+                        "`{field}` cannot be written beside `value`: a case chooses a string \
+                         `value`, runs a `command`, or looks up a `github-release`, and each \
+                         takes only its own fields"
+                    ));
+                }
+                CasePayload::Value(value)
             }
+            None => CasePayload::Dynamic(
+                dynamic.into_spec("a case needs `value`, `command`, or `github-release`")?,
+            ),
+        };
+        Ok(CaseSpec {
+            when: self.when,
+            payload,
+        })
+    }
+}
+
+impl DynamicFields {
+    /// The first field written, in declaration order.
+    fn first_present(&self) -> Option<&'static str> {
+        [
+            ("command", self.command.is_some()),
+            ("capture", self.capture.is_some()),
+            ("command-timeout", self.command_timeout.is_some()),
+            ("github-release", self.github_release.is_some()),
+            ("github-url", self.github_url.is_some()),
+            ("timeout", self.timeout.is_some()),
+            ("cache", self.cache.is_some()),
+        ]
+        .into_iter()
+        .find_map(|(field, present)| present.then_some(field))
+    }
+
+    /// Decide the declaration's kind, refusing fields of both kinds, and refusing no source
+    /// with `unsourced`.
+    fn into_spec(self, unsourced: &str) -> Result<DynamicVarSpec, String> {
+        let source = match (self.command, self.github_release) {
+            (None, None) => return Err(unsourced.to_owned()),
             (Some(command), None) => {
                 refuse_beside(
                     "command",
@@ -268,9 +414,9 @@ command-timeout = "5s"
         for document in ["rank = 3", "work = true", "ratio = 1.5", "list = ['a']"] {
             let error = parse(document).expect_err("should not parse");
             assert!(
-                error
-                    .to_string()
-                    .contains("expected a string value or a dynamic-variable table"),
+                error.to_string().contains(
+                    "expected a string value, a dynamic-variable table, or a table of `cases`"
+                ),
                 "{error}"
             );
         }
@@ -432,6 +578,140 @@ tag = { github-release = "${fork}/fzf", github-url = "https://ghe.${domain}" }
         );
         assert!(parse("[email]\ncommand = 'true'\ncommand-timeout = '1ms'\n").is_ok());
         assert!(parse("[email]\ncommand = 'true'\ncache = '0s'\n").is_ok());
+    }
+
+    fn condition(source: &str) -> Option<Condition> {
+        Some(Condition::new(source).expect("a valid condition"))
+    }
+
+    fn template(source: &str) -> TemplateString {
+        TemplateString::from(source.to_owned())
+    }
+
+    #[test]
+    fn cases_choose_a_value_a_command_or_a_release_each_with_its_own_fields() {
+        let vars = parse(
+            r#"
+[email]
+cases = [
+  { when = "work && facts.os == 'macos'", command = ["corp-profile", "email"], cache = "1h" },
+  { when = "work", github-release = "o/r", timeout = "2s" },
+  { value = "me@${domain}" },
+]
+"#,
+        )
+        .expect("cases should parse");
+        assert_eq!(
+            var(&vars, "email"),
+            &VarSpec::Cases(vec![
+                CaseSpec {
+                    when: condition("work && facts.os == 'macos'"),
+                    payload: CasePayload::Dynamic(DynamicVarSpec {
+                        source: DynamicSource::Command(CommandSource {
+                            command: RunCommand::Args(vec![
+                                template("corp-profile"),
+                                template("email")
+                            ]),
+                            capture: CaptureMode::Stdout,
+                            command_timeout: None,
+                        }),
+                        cache: Some(duration("1h")),
+                    }),
+                },
+                CaseSpec {
+                    when: condition("work"),
+                    payload: CasePayload::Dynamic(DynamicVarSpec {
+                        source: DynamicSource::GithubRelease(GithubReleaseSource {
+                            repository: template("o/r"),
+                            github_url: None,
+                            timeout: Some(duration("2s")),
+                        }),
+                        cache: None,
+                    }),
+                },
+                CaseSpec {
+                    when: None,
+                    payload: CasePayload::Value(template("me@${domain}")),
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn every_case_may_have_a_guard_and_none_need_be_unconditional() {
+        let vars =
+            parse("v = { cases = [{ when = 'a', value = 'x' }, { when = 'b', value = 'y' }] }")
+                .expect("no unconditional case is needed");
+        let VarSpec::Cases(cases) = var(&vars, "v") else {
+            panic!("not cases");
+        };
+        assert!(cases.iter().all(|case| case.when.is_some()));
+    }
+
+    #[test]
+    fn malformed_cases_are_refused_naming_the_case_and_the_rule() {
+        for (cases, expected) in [
+            ("[]", "`cases` is empty"),
+            (
+                "[{ value = 'a' }, { when = 'b', value = 'c' }]",
+                "case 1 has no `when` but is not the last case",
+            ),
+            (
+                "[{ when = 'a' }]",
+                "case 1: a case needs `value`, `command`, or `github-release`",
+            ),
+            (
+                "[{ when = 'a', value = 'x' }, { value = 'b', command = 'true' }]",
+                "case 2: `command` cannot be written beside `value`",
+            ),
+            (
+                "[{ value = 'b', cache = '1h' }]",
+                "case 1: `cache` cannot be written beside `value`",
+            ),
+            (
+                "[{ command = 'true', github-release = 'a/b' }]",
+                "case 1: `command` cannot be written beside `github-release`",
+            ),
+            (
+                "[{ command = 'true', command-timeout = '0s' }]",
+                "case 1: `command-timeout` must be greater than zero",
+            ),
+            ("[{ unless = 'a', value = 'x' }]", "unknown field `unless`"),
+            ("[{ value = 'x', cases = [] }]", "unknown field `cases`"),
+        ] {
+            let error = parse(&format!("v = {{ cases = {cases} }}\n")).expect_err(cases);
+            assert!(error.to_string().contains(expected), "{cases}: {error}");
+        }
+    }
+
+    #[test]
+    fn cases_are_the_only_field_of_their_table() {
+        for field in ["command = 'true'", "cache = '1h'", "github-release = 'a/b'"] {
+            let error = parse(&format!("v = {{ cases = [{{ value = 'x' }}], {field} }}\n"))
+                .expect_err(field);
+            assert!(
+                error
+                    .to_string()
+                    .contains("cannot be written beside `cases`"),
+                "{field}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_invalid_field_is_reported_at_its_own_line() {
+        for document in [
+            "[email]\ncommand = 'true'\ncapture = 'stdout'\ncache = 'XX'\n",
+            "[email]\ncases = [\n  { value = 'a', when = 'x' },\n  { command = 'true', cache = 'XX' },\n]\n",
+        ] {
+            let error = parse(document).expect_err("an invalid duration");
+            let message = error.to_string();
+            assert!(message.contains("line 4"), "{message}");
+            assert!(
+                message.contains("`XX` is not a valid duration"),
+                "{message}"
+            );
+        }
     }
 
     #[test]

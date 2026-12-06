@@ -22,7 +22,7 @@ use self::command::ResolvedCommand;
 pub(crate) use self::resolve::{
     CachePolicy, DynamicValueState, DynamicVarKey, MissingValueReason, ResolvedDynamicVar, age,
 };
-use self::resolve::{Capture, PendingDeclaration, resolve};
+use self::resolve::{Capture, Limits, PendingDeclaration, resolve};
 use crate::error::Error;
 use crate::location::MachineRoots;
 use crate::manifest::check::ValueRule;
@@ -32,8 +32,9 @@ use crate::manifest::remote::Remote;
 use crate::manifest::remote::Tree;
 use crate::manifest::template::{EnvAccess, TemplateString};
 use crate::manifest::trigger::RunCommand;
-use crate::manifest::vars::{CommandSpec, DynamicSource, DynamicVarSpec, VarSpec};
+use crate::manifest::vars::{CasePayload, CommandSpec, DynamicSource, DynamicVarSpec, VarSpec};
 use crate::output::Reporter;
+use crate::vars::cases::{Case, CaseDeclaration, Payload};
 use crate::vars::name::VarName;
 use crate::vars::scope::{NoValue, VarScope, VarValue};
 
@@ -64,8 +65,9 @@ struct Settings {
 #[derive(Default)]
 struct State {
     cache: Option<DynamicVarCache>,
-    /// Each declaration's resolutions so far, by what their fields resolved to.
-    resolved: BTreeMap<DynamicVarKey, Vec<(Provenance, ResolvedDynamicVar)>>,
+    /// Each declaration's resolutions so far, by what their fields resolved to and the limits
+    /// they were captured under.
+    resolved: BTreeMap<DynamicVarKey, Vec<(Provenance, Limits, ResolvedDynamicVar)>>,
     /// Whether anything was captured since the last save.
     changed: bool,
     /// Remotes already reported as not allowed to run their commands.
@@ -278,10 +280,12 @@ impl DynamicVarResolver {
     }
 
     /// Build a variable layer from the `[vars]` of the manifest in `tree`, rooted at `root`.
-    /// Dynamic declarations are resolved only when the scope that declares them is primed.
+    /// Dynamic declarations are resolved, and cases chosen, only when the scope that declares
+    /// them is primed.
     ///
     /// A remote without permission to run commands does not declare its command declarations,
-    /// which are reported at `-v`.
+    /// which are reported at `-v`. It does declare a variable whose cases include a command,
+    /// which has no value if that case is chosen.
     pub fn layer(
         self: &Rc<Self>,
         vars: &BTreeMap<VarName, VarSpec>,
@@ -297,6 +301,12 @@ impl DynamicVarResolver {
         let layer = vars
             .iter()
             .filter_map(|(name, spec)| {
+                let declaration = |spec: &DynamicVarSpec| DynamicDeclaration {
+                    name: name.clone(),
+                    spec: spec.clone(),
+                    source: Rc::clone(&source),
+                    resolver: Rc::clone(self),
+                };
                 let value = match spec {
                     VarSpec::Static(value) => VarValue::written(value),
                     VarSpec::Dynamic(spec) => {
@@ -304,13 +314,28 @@ impl DynamicVarResolver {
                             unrun.push(format!("`{name}`"));
                             return None;
                         }
-                        VarValue::Dynamic(DynamicDeclaration {
-                            name: name.clone(),
-                            spec: spec.clone(),
-                            source: Rc::clone(&source),
-                            resolver: Rc::clone(self),
-                        })
+                        VarValue::Dynamic(declaration(spec))
                     }
+                    VarSpec::Cases(cases) => VarValue::Cases(CaseDeclaration::new(
+                        cases
+                            .iter()
+                            .map(|case| Case {
+                                when: case.when.clone(),
+                                payload: match &case.payload {
+                                    CasePayload::Value(value) => Payload::Value(value.clone()),
+                                    CasePayload::Dynamic(spec) => match (&refused, &spec.source) {
+                                        (Some(remote), DynamicSource::Command(_)) => {
+                                            Payload::Refused {
+                                                declaration: declaration(spec),
+                                                remote: remote.clone(),
+                                            }
+                                        }
+                                        _ => Payload::Dynamic(declaration(spec)),
+                                    },
+                                },
+                            })
+                            .collect(),
+                    )),
                 };
                 Some((name.clone(), value))
             })
@@ -360,6 +385,7 @@ impl DynamicVarResolver {
     ) -> ResolvedDynamicVar {
         let identity = declaration.identity();
         let provenance = capture.provenance();
+        let limits = capture.limits(declaration.spec.cache);
         let memoized = self
             .state
             .borrow()
@@ -368,8 +394,8 @@ impl DynamicVarResolver {
             .and_then(|resolutions| {
                 resolutions
                     .iter()
-                    .find(|(resolved, _)| *resolved == provenance)
-                    .map(|(_, var)| var.clone())
+                    .find(|(resolved, within, _)| *resolved == provenance && *within == limits)
+                    .map(|(_, _, var)| var.clone())
             });
         if let Some(resolved) = memoized {
             return resolved;
@@ -401,11 +427,11 @@ impl DynamicVarResolver {
         };
         let resolution = resolve(&pending, cache, Timestamp::now, &self.settings.reporter);
         state.changed |= resolution.changed;
-        state
-            .resolved
-            .entry(identity)
-            .or_default()
-            .push((provenance, resolution.var.clone()));
+        state.resolved.entry(identity).or_default().push((
+            provenance,
+            limits,
+            resolution.var.clone(),
+        ));
         resolution.var
     }
 

@@ -50,6 +50,9 @@ pub(crate) enum DeclarationName {
     Remote(ItemId),
     /// A `[vars]` entry, by its name.
     Var(VarName),
+    /// One case of a `[vars]` entry, by the entry's name and the case's one-based position.
+    /// The name is boxed to keep this enum, and every error naming a record, small.
+    VarCase { name: Box<VarName>, case: usize },
 }
 
 impl fmt::Display for DeclarationName {
@@ -59,6 +62,7 @@ impl fmt::Display for DeclarationName {
             Self::Candidate { kind, address } => write!(f, "default-disabled {kind} `{address}`"),
             Self::Remote(id) => write!(f, "remote `{id}`"),
             Self::Var(name) => write!(f, "variable `{name}`"),
+            Self::VarCase { name, case } => write!(f, "variable `{name}` case {case}"),
         }
     }
 }
@@ -174,7 +178,7 @@ impl Manifest {
             action.validate(&record, &positions, &self.remotes, read_as)?;
         }
         for (name, spec) in &self.vars {
-            check_var(spec, &DeclarationName::Var(name.clone()))?;
+            check_var(spec, name)?;
         }
         self.default_disabled.validate()
     }

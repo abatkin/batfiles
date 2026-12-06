@@ -171,6 +171,7 @@ Code names follow these terms beside the user-facing ones:
 | `run/selection.rs` | Targets and exclusions, decided on a record's or a clone-list entry's addresses and condition. |
 | `run/triggers.rs` | Whether a `run` action's trigger fires, comparing an `after` action's last success with its targets' last changes. |
 | `vars/dynamic/` | Capturing dynamic variables, by running their commands or looking up their releases, and their cache. |
+| `vars/cases.rs` | A variable chosen by case: its guards in order, then only the chosen case's payload. |
 | `action/` | Dispatch of prepared install records. Each reports whether it changed something, which `run/triggers.rs` reads. |
 
 A run proceeds in this order:
@@ -371,14 +372,29 @@ so the command runs on the platform's main thread. The memo sits in a
 `RefCell`, since the `vars` namespace closure owns an `Rc` of the scope; it is
 borrowed only between evaluations.
 
+A case declaration is evaluated in the scope that primes it, like a template.
+Its dependencies are the union over every guard's and every payload's names,
+chosen or not, so its place in the order never depends on what a guard
+decides. Priming loads the cache for it if any case can capture. Selecting
+evaluates guards in order with one `Bindings` each, as any condition is
+evaluated, and stops at the first that holds or fails; only the chosen payload
+is then evaluated, reading `env` as the declaring layer may: a template as a
+template is, or a command or
+lookup through the same `DynamicDeclaration` path a standalone declaration
+takes. Every case of one variable shares the variable's cache key, so one
+case's entry never serves another unless their resolutions are equal. A remote's
+command case it may not run is kept in the layer, for its dependencies, and
+gives no value if chosen. The memo entry records the chosen case for listings.
+
 A dynamic declaration resolves in the scope that primes it: each field template
 evaluates there, with the declaring layer's `env` access and its own
 `Bindings`, in field order, with no resolver borrow held. The first failure
 leaves the declaration with no value and no capture. Otherwise the resolved
 fields form its `Provenance`, and only then does the resolver run. One
 `DynamicVarResolver` per command owns the cache, and memoizes each result by
-key and then by `Provenance`, so equal resolutions in different scopes capture
-once. A cache entry records only the `Provenance` fingerprint, never the
+key and then by `Provenance` and `Limits`, the effective `cache` duration and
+timeout, so equal resolutions in different scopes capture once. The limits
+only differ between cases of one variable, which share a key. A cache entry records only the `Provenance` fingerprint, never the
 resolved fields. Scopes hold it by `Rc`, since layers are built before the scopes that
 prime them; it owns its settings, including a cloned `Reporter`, outside its one
 `RefCell` of mutable state. Neither the resolver's `RefCell` nor a scope's is

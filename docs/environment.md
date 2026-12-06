@@ -160,7 +160,9 @@ a leaf template does: a bare `${dotdir}` leaves the declaration with no value,
 and it never runs, while `${vars.dotdir}` reads as empty and the command runs
 with an empty argument. A remote command that is not
 [allowed](repoformat.md#git) declares nothing; a remote's lookups need no
-permission. A declaration producing no value still overrides lower layers and
+permission. A variable [chosen by case](repoformat.md#variables-chosen-by-case)
+follows the same scope rule: its guards and its chosen case are evaluated
+where it is declared. A declaration producing no value still overrides lower layers and
 has [no value](repoformat.md#variables-with-no-value). A higher layer is how one
 machine pins a value, such as `--var fzf_tag=v0.60.0`; the overridden
 declaration then never runs.

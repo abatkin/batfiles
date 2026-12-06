@@ -15,7 +15,7 @@ use crate::manifest::vars::{CaptureMode, CommandSpec};
 use crate::subprocess::{self, WaitOutcome, stop};
 
 /// `command-timeout`'s default.
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
 const MIB: u64 = 1024 * 1024;
 

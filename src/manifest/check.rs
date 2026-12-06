@@ -17,7 +17,7 @@ use crate::manifest::entry_filter::GlobFilter;
 use crate::manifest::item::ItemId;
 use crate::manifest::repo_path::{REMOTE_PREFIX, RepoPath};
 use crate::manifest::template::TemplateString;
-use crate::manifest::vars::{DynamicSource, DynamicVarSpec, VarSpec};
+use crate::manifest::vars::{CasePayload, DynamicSource, DynamicVarSpec, VarSpec};
 use crate::source::fetch::{FileUrlError, file_url_path};
 use crate::vars::name::VarName;
 
@@ -853,14 +853,33 @@ fn is_host(host: &str) -> bool {
     }
 }
 
-/// Check a `[vars]` entry: every template in it parses, and each literal one satisfies its
-/// field's rule. A templated field is checked when it is evaluated.
-pub(super) fn check_var(spec: &VarSpec, record: &DeclarationName) -> Result<(), ManifestError> {
-    let source = match spec {
-        VarSpec::Static(value) => return check_template(value, "value", ValueRule::Text, record),
-        VarSpec::Dynamic(DynamicVarSpec { source, .. }) => source,
-    };
-    match source {
+/// Check a `[vars]` entry: every template and guard in it parses, and each literal template
+/// satisfies its field's rule. A templated field is checked when it is evaluated. Every case is
+/// checked, whatever its guard would decide.
+pub(super) fn check_var(spec: &VarSpec, name: &VarName) -> Result<(), ManifestError> {
+    let record = DeclarationName::Var(name.clone());
+    match spec {
+        VarSpec::Static(value) => check_template(value, "value", ValueRule::Text, &record),
+        VarSpec::Dynamic(spec) => check_dynamic(spec, &record),
+        VarSpec::Cases(cases) => cases.iter().enumerate().try_for_each(|(index, case)| {
+            let record = DeclarationName::VarCase {
+                name: Box::new(name.clone()),
+                case: index + 1,
+            };
+            check_conditions(case.when.as_ref(), None, &record)?;
+            match &case.payload {
+                CasePayload::Value(value) => {
+                    check_template(value, "value", ValueRule::Text, &record)
+                }
+                CasePayload::Dynamic(spec) => check_dynamic(spec, &record),
+            }
+        }),
+    }
+}
+
+/// Check a dynamic declaration's templates, as [`check_var`] does.
+fn check_dynamic(spec: &DynamicVarSpec, record: &DeclarationName) -> Result<(), ManifestError> {
+    match &spec.source {
         DynamicSource::Command(command) => command
             .command
             .parts()

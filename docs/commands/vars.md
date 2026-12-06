@@ -130,6 +130,19 @@ profile = "personal" (batfiles.toml)
 work    = no value (batfiles.toml, template "${nope}", `nope` is not declared)
 ```
 
+A variable [chosen by case](../repoformat.md#variables-chosen-by-case) names
+the chosen case by its position, then describes that case as a template or
+dynamic declaration in its place is described. One that chose no case says why:
+
+```text
+editor     = "gvim" (batfiles.toml, case 2)
+email      = "me@corp.example" (batfiles.toml, case 1, cached 3h ago)
+pager      = "less -R" (batfiles.toml, case 3, template "less ${less_flags}")
+shell      = no value (batfiles.toml, case 1, command exited with status 127)
+team       = no value (batfiles.toml, no case matched)
+work_email = no value (batfiles.toml, case 1 when cannot be evaluated: `work` is not declared)
+```
+
 An inclusion's override shows the same way under its block. A listing or `-vv`,
 like any other command, fails on
 [variables that refer to each other in a cycle](../repoformat.md#when-a-template-is-evaluated),
