@@ -32,8 +32,9 @@ use crate::manifest::remote::Remote;
 use crate::manifest::remote::Tree;
 use crate::manifest::template::{EnvAccess, TemplateString};
 use crate::manifest::trigger::RunCommand;
-use crate::manifest::vars::{CommandSpec, DynamicSource, DynamicVarSpec, VarSpec};
+use crate::manifest::vars::{CasePayload, CommandSpec, DynamicSource, DynamicVarSpec, VarSpec};
 use crate::output::Reporter;
+use crate::vars::cases::{Case, CaseDeclaration, Payload};
 use crate::vars::name::VarName;
 use crate::vars::scope::{NoValue, VarScope, VarValue};
 
@@ -278,10 +279,12 @@ impl DynamicVarResolver {
     }
 
     /// Build a variable layer from the `[vars]` of the manifest in `tree`, rooted at `root`.
-    /// Dynamic declarations are resolved only when the scope that declares them is primed.
+    /// Dynamic declarations are resolved, and cases chosen, only when the scope that declares
+    /// them is primed.
     ///
     /// A remote without permission to run commands does not declare its command declarations,
-    /// which are reported at `-v`.
+    /// which are reported at `-v`. It does declare a variable whose cases include a command,
+    /// which has no value if that case is chosen.
     pub fn layer(
         self: &Rc<Self>,
         vars: &BTreeMap<VarName, VarSpec>,
@@ -297,6 +300,12 @@ impl DynamicVarResolver {
         let layer = vars
             .iter()
             .filter_map(|(name, spec)| {
+                let declaration = |spec: &DynamicVarSpec| DynamicDeclaration {
+                    name: name.clone(),
+                    spec: spec.clone(),
+                    source: Rc::clone(&source),
+                    resolver: Rc::clone(self),
+                };
                 let value = match spec {
                     VarSpec::Static(value) => VarValue::written(value),
                     VarSpec::Dynamic(spec) => {
@@ -304,13 +313,28 @@ impl DynamicVarResolver {
                             unrun.push(format!("`{name}`"));
                             return None;
                         }
-                        VarValue::Dynamic(DynamicDeclaration {
-                            name: name.clone(),
-                            spec: spec.clone(),
-                            source: Rc::clone(&source),
-                            resolver: Rc::clone(self),
-                        })
+                        VarValue::Dynamic(declaration(spec))
                     }
+                    VarSpec::Cases(cases) => VarValue::Cases(CaseDeclaration::new(
+                        cases
+                            .iter()
+                            .map(|case| Case {
+                                when: case.when.clone(),
+                                payload: match &case.payload {
+                                    CasePayload::Value(value) => Payload::Value(value.clone()),
+                                    CasePayload::Dynamic(spec) => match (&refused, &spec.source) {
+                                        (Some(remote), DynamicSource::Command(_)) => {
+                                            Payload::Refused {
+                                                declaration: declaration(spec),
+                                                remote: remote.clone(),
+                                            }
+                                        }
+                                        _ => Payload::Dynamic(declaration(spec)),
+                                    },
+                                },
+                            })
+                            .collect(),
+                    )),
                 };
                 Some((name.clone(), value))
             })

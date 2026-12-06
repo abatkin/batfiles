@@ -71,7 +71,7 @@ impl TemplateString {
         bindings: &Bindings<'_>,
         env: EnvAccess<'_>,
     ) -> Result<Cow<'_, str>, TemplateError> {
-        self.resolve(rule, &TemplateScope::new(bindings, env))
+        self.resolve(rule, &TemplateScope::new(bindings, env, TEMPLATE))
     }
 
     /// The value, evaluated in `scope` and checked against `rule`. A literal value was checked
@@ -148,20 +148,27 @@ pub(crate) enum EnvAccess<'a> {
     DeniedBy(&'a ItemId),
 }
 
-/// What a template evaluates against: the bindings a condition on its record sees, except that
-/// `env` holds no data when the record may not read the host environment.
-struct TemplateScope<'a, 'b> {
+/// How a refusal to read `env` names a template.
+const TEMPLATE: &str = "a template";
+
+/// What a template, or a case's guard, evaluates against: the bindings a condition on its
+/// record sees, except that `env` holds no data when the record may not read the host
+/// environment.
+pub(crate) struct TemplateScope<'a, 'b> {
     bindings: &'a Bindings<'b>,
     /// A [`DeniedEnv`] standing in for `env`, or `None` when `env` may be read.
     denied_env: Option<Value>,
 }
 
 impl<'a, 'b> TemplateScope<'a, 'b> {
-    fn new(bindings: &'a Bindings<'b>, env: EnvAccess<'_>) -> Self {
+    /// Evaluate against `bindings`, reading `env` as `env` permits. A refused read names the
+    /// reader as `what`, such as `a template`.
+    pub(crate) fn new(bindings: &'a Bindings<'b>, env: EnvAccess<'_>, what: &'static str) -> Self {
         let denied_env = match env {
             EnvAccess::Allowed => None,
             EnvAccess::DeniedBy(remote) => Some(Value::Object(Rc::new(DeniedEnv {
                 remote: remote.to_string(),
+                what,
             }))),
         };
         Self {
@@ -184,14 +191,16 @@ impl VariableResolver for TemplateScope<'_, '_> {
 /// holds no environment, so nothing can be read through it, and every lookup in it fails.
 struct DeniedEnv {
     remote: String,
+    /// What read `env`, such as `a template`.
+    what: &'static str,
 }
 
 impl DeniedEnv {
     fn refusal(&self) -> ExpressionError {
         ErrorKind::Custom(format!(
-            "reads `env`, which a template in an included manifest may do only if the leaf's \
+            "reads `env`, which {} in an included manifest may do only if the leaf's \
              `[remotes.{}]` sets `allow-env-templates = true`",
-            self.remote
+            self.what, self.remote
         ))
         .into()
     }
@@ -235,7 +244,7 @@ impl<'a, 'b> Resolver<'a, 'b> {
     pub fn new(record: &'a str, bindings: &'a Bindings<'b>, env: EnvAccess<'_>) -> Self {
         Self {
             record,
-            scope: TemplateScope::new(bindings, env),
+            scope: TemplateScope::new(bindings, env, TEMPLATE),
         }
     }
 

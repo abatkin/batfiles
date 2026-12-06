@@ -161,3 +161,36 @@ it: `batfiles vars list` for leaf values right away, or `batfiles sync` for
 everything the run evaluates. `batfiles sync --refresh-vars` captures every
 value that run evaluates, marked or not. See
 [refreshing variables](../commands/vars.md#vars-refresh).
+
+## Choose a value by case
+
+When a value depends on the machine, a variable can list cases instead of every
+action that uses it carrying its own condition. The first case whose `when` is
+true decides the value, and a case without `when` matches whatever is left:
+
+```toml
+[vars.email]
+cases = [
+  { when = "work && facts.os == 'macos'", command = ["corp-profile", "email"], cache = "1h" },
+  { when = "work", command = ["git", "config", "--get", "user.email"] },
+  { value = "me@example.org" },
+]
+```
+
+With `work = "false"`, from [the first example](#declare-a-default-and-a-condition),
+`email` is `me@example.org` and no command runs. On a work Mac, the first case
+runs `corp-profile` and caches its answer for an hour; on any other work
+machine, the second asks Git. The specific case comes before the general one,
+since the first match wins, and only the chosen case's command runs.
+`batfiles vars list` shows which case was chosen:
+
+```text
+email = "me@example.org" (batfiles.toml, case 3)
+work  = "false" (batfiles.toml)
+```
+
+If no layer declared `work`, the first guard could not be evaluated. Rather than
+fall through to the personal address, `email` would then have no value, and
+`vars list` would say why: ``case 1 when cannot be evaluated: `work` is not
+declared``. Write `vars.work` in a guard to read an undeclared `work` as false
+instead. See [variables chosen by case](../repoformat.md#variables-chosen-by-case).

@@ -24,6 +24,7 @@ use simple_expressions::types::reference::{Accessor, Reference};
 use simple_expressions::types::value::Value;
 
 use crate::env::Environment;
+use crate::manifest::template::{EnvAccess, TemplateScope};
 use crate::output::{Reporter, quoted_value};
 use crate::vars::scope::{NoValue, VarScope};
 
@@ -34,6 +35,9 @@ const ENV: &str = "env";
 /// Reserved namespace for user variables; missing keys and variables with no value return empty
 /// strings.
 const VARS: &str = "vars";
+
+/// How a refusal to read `env` names a case's guard.
+const GUARD: &str = "a case's `when`";
 
 /// A condition, parsed as it is read. A condition that does not parse is kept with its error,
 /// so that manifest validation can report it with the record that holds it.
@@ -61,7 +65,31 @@ impl Condition {
     pub fn syntax(&self) -> Result<(), &SyntaxError> {
         self.parsed.as_ref().map(|_| ())
     }
+
+    /// The variables the condition reads by name, sorted. `env` and `facts` are not variables.
+    /// None if it does not parse.
+    pub fn variables(&self) -> BTreeSet<&str> {
+        self.parsed
+            .iter()
+            .flat_map(Expression::references)
+            .filter_map(|reference| variable(&reference))
+            .collect()
+    }
+
+    /// Whether the condition holds against `bindings`, reading `env` as `env` permits.
+    pub fn holds(&self, bindings: &Bindings<'_>, env: EnvAccess<'_>) -> Result<bool, EvalError> {
+        eval_in(self, bindings, &TemplateScope::new(bindings, env, GUARD))
+    }
 }
+
+/// Two conditions are equal when they are written alike.
+impl PartialEq for Condition {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
+}
+
+impl Eq for Condition {}
 
 impl From<String> for Condition {
     fn from(source: String) -> Self {
@@ -571,6 +599,15 @@ const NOT_BOOLEAN: &str = "a value in it is not a boolean. Write a comparison, \
 /// Evaluate one condition against one set of bindings. [`Gate::admits`] applies
 /// `when` or `unless` to the result.
 fn eval(condition: &Condition, bindings: &Bindings<'_>) -> Result<bool, EvalError> {
+    eval_in(condition, bindings, bindings)
+}
+
+/// Evaluate one condition against `resolver`, which reads variables through `bindings`.
+fn eval_in(
+    condition: &Condition,
+    bindings: &Bindings<'_>,
+    resolver: &impl VariableResolver,
+) -> Result<bool, EvalError> {
     // Manifest validation refuses a condition that does not parse before any evaluation.
     let expr = condition
         .parsed
@@ -578,7 +615,7 @@ fn eval(condition: &Condition, bindings: &Bindings<'_>) -> Result<bool, EvalErro
         .map_err(|error| EvalError::Failed {
             message: error.problem(),
         })?;
-    let evaluator = Evaluator::new_with_coercions(bindings, &COERCIONS);
+    let evaluator = Evaluator::new_with_coercions(resolver, &COERCIONS);
     let value = evaluator
         .evaluate(expr)
         .map_err(|error| bindings.eval_error(&error))?;

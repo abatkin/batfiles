@@ -74,7 +74,7 @@ fn the_first_repository_tutorial_previews_installs_keeps_and_refreshes() {
 
 #[test]
 fn the_machine_guide_selects_work_and_adopts_bootstrap_choices() {
-    let guide = toml_blocks(include_str!("../../docs/guides/machines.md"), 5);
+    let guide = toml_blocks(include_str!("../../docs/guides/machines.md"), 6);
     let tree = Tree::new();
     tree.write_manifest(&format!("{}\n{}", guide[0], guide[1]));
     tree.batfiles().arg("sync").assert().success();
@@ -115,6 +115,54 @@ fn the_machine_guide_selects_work_and_adopts_bootstrap_choices() {
         .assert()
         .success();
     assert!(!tree.disabled_document().contains("work"));
+}
+
+#[test]
+fn the_machine_guide_chooses_an_email_by_case_and_stops_when_work_is_undeclared() {
+    let guide = toml_blocks(include_str!("../../docs/guides/machines.md"), 6);
+    let tree = Tree::new();
+    let git_config = tree.path("gitconfig");
+    fs::write(&git_config, "[user]\n\temail = work@example.com\n").expect("a Git config");
+    let list = |work: Option<&str>| {
+        let mut command = tree.batfiles();
+        command
+            .args(["vars", "list"])
+            .env("GIT_CONFIG_GLOBAL", &git_config)
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        if let Some(work) = work {
+            command.env("BATFILES_VAR_work", work);
+        }
+        stdout_of(&command.assert().success())
+    };
+
+    tree.write_manifest(&format!("{}\n{}", guide[0], guide[5]));
+    let listing = list(None);
+    assert!(
+        listing.contains("email = \"me@example.org\" (batfiles.toml, case 3)\n"),
+        "{listing}"
+    );
+    let listing = list(Some("true"));
+    if cfg!(target_os = "macos") {
+        assert!(
+            listing.contains("email = no value (batfiles.toml, case 1, command "),
+            "{listing}"
+        );
+    } else {
+        assert!(
+            listing.contains("email = \"work@example.com\" (batfiles.toml, case 2, command)\n"),
+            "{listing}"
+        );
+    }
+
+    tree.write_manifest(guide[5]);
+    let listing = list(None);
+    assert!(
+        listing.contains(
+            "email = no value (batfiles.toml, case 1 when cannot be evaluated: `work` is not \
+             declared)\n"
+        ),
+        "{listing}"
+    );
 }
 
 #[test]

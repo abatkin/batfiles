@@ -549,7 +549,7 @@ fn a_declaration_checks_each_literal_field_and_names_the_one_that_fails() {
             toml::from_str(&format!("v = {document}\n")).expect("a declaration");
         vars.remove("v").expect("declared")
     };
-    let name = DeclarationName::Var(VarName::try_from("v".to_owned()).expect("valid name"));
+    let name = VarName::try_from("v".to_owned()).expect("valid name");
     let refused = |document: &str| {
         check_var(&var(document), &name)
             .expect_err(document)
@@ -585,6 +585,57 @@ fn a_declaration_checks_each_literal_field_and_names_the_one_that_fails() {
     ] {
         assert!(check_var(&var(accepted), &name).is_ok(), "{accepted}");
     }
+}
+
+#[test]
+fn every_case_is_checked_and_a_failure_names_its_case_and_field() {
+    let var = |document: &str| -> VarSpec {
+        let mut vars: BTreeMap<VarName, VarSpec> =
+            toml::from_str(&format!("v = {{ cases = [{document}] }}\n")).expect("cases");
+        vars.remove("v").expect("declared")
+    };
+    let name = VarName::try_from("v".to_owned()).expect("valid name");
+    let refused = |document: &str| {
+        check_var(&var(document), &name)
+            .expect_err(document)
+            .to_string()
+    };
+    for (document, start) in [
+        (
+            r#"{ when = "false", value = "a" }, { when = "work &&", value = "b" }"#,
+            "variable `v` case 2: when ",
+        ),
+        (
+            r#"{ when = "vars[x]", value = "a" }"#,
+            "variable `v` case 1: when ",
+        ),
+        (
+            r#"{ when = "true", value = "a" }, { value = "${b" }"#,
+            "variable `v` case 2: value ",
+        ),
+        (
+            r#"{ when = "false", command = ["git", "${"] }, { value = "a" }"#,
+            "variable `v` case 1: command ",
+        ),
+        (
+            r#"{ when = "false", value = "a" }, { github-release = "a/b.git" }"#,
+            "variable `v` case 2: github-release `a/b.git` is not a repository",
+        ),
+        (
+            r#"{ github-release = "o/r", github-url = "ftp://${host" }"#,
+            "variable `v` case 1: github-url ",
+        ),
+    ] {
+        let message = refused(document);
+        assert!(message.starts_with(start), "{document}: {message}");
+    }
+    assert!(
+        check_var(
+            &var(r#"{ when = "work && facts.os == 'macos'", command = ["corp", "${team}"] }, { when = "vars.work", github-release = "${fork}/fzf" }, { value = "${profile}" }"#),
+            &name
+        )
+        .is_ok()
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Resolve variable values and origins from manifest, machine, environment,
 //! and CLI layers. Preserve shadowed declarations for provenance. A manifest's
-//! values are templates or dynamic declarations; a scope resolves every winning
+//! values are templates, dynamic declarations, or cases; a scope resolves every winning
 //! declaration when it is built, each once, after the variables its text names.
 //! An inclusion's scope resolves only its own declarations and takes every other
 //! winner's result from the run's scope.
@@ -20,6 +20,7 @@ use crate::manifest::condition::{Bindings, EvalError, HostNamespaces};
 use crate::manifest::item::ItemId;
 use crate::manifest::template::{EnvAccess, TemplateError, TemplateString};
 use crate::output::{Reporter, quoted_value};
+use crate::vars::cases::{CaseDeclaration, Chosen};
 use crate::vars::dynamic::{
     DynamicDeclaration, DynamicValueState, MissingValueReason, ResolvedDynamicVar,
 };
@@ -94,6 +95,10 @@ pub(crate) enum VarValue {
     /// A manifest's dynamic declaration, resolved where it was declared, as a template is. One
     /// that produces no value still overrides the layers beneath it, and has no value.
     Dynamic(DynamicDeclaration),
+    /// A manifest's cases, chosen among where they were declared, as a template is evaluated.
+    /// One that chooses no case, or whose chosen case has no value, still overrides the layers
+    /// beneath it, and has no value.
+    Cases(CaseDeclaration),
 }
 
 impl VarValue {
@@ -109,7 +114,7 @@ impl VarValue {
     fn template(&self) -> Option<&TemplateString> {
         match self {
             Self::Template(template) | Self::Evaluated { template, .. } => Some(template),
-            Self::Static(_) | Self::Dynamic(_) => None,
+            Self::Static(_) | Self::Dynamic(_) | Self::Cases(_) => None,
         }
     }
 }
@@ -138,7 +143,7 @@ struct Cause {
 impl NoValue {
     /// A dynamic declaration that produced no value. One whose field failed shares that
     /// field's reason.
-    fn dynamic(resolved: &ResolvedDynamicVar) -> Self {
+    pub(crate) fn dynamic(resolved: &ResolvedDynamicVar) -> Self {
         match &resolved.state {
             DynamicValueState::Missing(MissingValueReason::FieldFailed(reason)) => Self {
                 cause: Rc::clone(&reason.cause),
@@ -192,6 +197,55 @@ impl NoValue {
             other => other.to_string(),
         };
         Self::reason(text, false)
+    }
+
+    /// Case `number`, chosen, whose payload has no value for `reason`.
+    pub(crate) fn case(number: usize, reason: &Self) -> Self {
+        Self {
+            cause: Rc::new(Cause {
+                text: format!("case {number}"),
+                next: Some(Rc::clone(&reason.cause)),
+            }),
+            dynamic: reason.dynamic,
+        }
+    }
+
+    /// Case `number`'s guard, which failed with `error` and so stopped selection. A guard that
+    /// read a variable with no value shares that variable's reason.
+    pub(crate) fn guard(number: usize, error: &EvalError) -> Self {
+        let field = format!("case {number} when");
+        let text = match error {
+            EvalError::NoValue { name, reason } => {
+                return Self {
+                    cause: Rc::new(Cause {
+                        text: format!("{field} reads `{name}`"),
+                        next: Some(Rc::clone(&reason.cause)),
+                    }),
+                    dynamic: false,
+                };
+            }
+            EvalError::Undeclared { name } => {
+                format!("{field} cannot be evaluated: `{name}` is not declared")
+            }
+            other => format!("{field} cannot be evaluated: {other}"),
+        };
+        Self::reason(text, false)
+    }
+
+    /// Cases none of whose guards held.
+    pub(crate) fn unmatched() -> Self {
+        Self::reason("no case matched".to_owned(), false)
+    }
+
+    /// A chosen command case that `remote` may not run.
+    pub(crate) fn refused(remote: &ItemId) -> Self {
+        Self::reason(
+            format!(
+                "command not run: remote `{remote}` is not allowed to run dynamic-variable \
+                 commands; set `allow-dynamic-vars = true` on it to run them"
+            ),
+            false,
+        )
     }
 
     /// A reason that is not the reason of another variable.
@@ -293,6 +347,8 @@ struct Evaluation {
     reads: BTreeSet<String>,
     /// What a dynamic declaration resolved to, for a listing to describe.
     dynamic: Option<ResolvedDynamicVar>,
+    /// The case a case declaration chose, for a listing to describe.
+    case: Option<Chosen>,
 }
 
 /// Variable layers for one condition scope, stored in increasing precedence
@@ -456,6 +512,7 @@ impl VarScope {
         order.retain(|name| !self.inherits(name));
         let winning_dynamic = order.iter().find_map(|name| match self.winner(name) {
             Some(VarValue::Dynamic(declaration)) => Some(declaration),
+            Some(VarValue::Cases(cases)) => cases.may_capture(),
             _ => None,
         });
         if let Some(declaration) = winning_dynamic {
@@ -534,6 +591,7 @@ impl VarScope {
         let variables = match self.winner(name) {
             Some(VarValue::Template(template)) => template.variables(),
             Some(VarValue::Dynamic(declaration)) => declaration.variables(),
+            Some(VarValue::Cases(cases)) => cases.variables(),
             _ => return BTreeSet::new(),
         };
         variables
@@ -566,6 +624,7 @@ impl VarScope {
                     resolved,
                     reads,
                     dynamic: None,
+                    case: None,
                 }
             }
             VarValue::Dynamic(declaration) => {
@@ -577,6 +636,16 @@ impl VarScope {
                         .ok_or_else(|| NoValue::dynamic(&resolved)),
                     reads,
                     dynamic: Some(resolved),
+                    case: None,
+                }
+            }
+            VarValue::Cases(cases) => {
+                let selection = cases.select(self, host, layer.env());
+                Evaluation {
+                    resolved: selection.resolved,
+                    reads: selection.reads,
+                    dynamic: selection.dynamic,
+                    case: selection.chosen,
                 }
             }
         }
@@ -680,7 +749,7 @@ impl VarScope {
 
     /// `template`, evaluated against this scope and `host`, reading `env` as `env` permits, with
     /// the variables it read.
-    fn evaluate(
+    pub(crate) fn evaluate(
         self: &Rc<Self>,
         template: &TemplateString,
         env: EnvAccess<'_>,
@@ -809,8 +878,12 @@ impl VarScope {
     /// output. Return `None` if no layer declares the name.
     fn line(&self, name: &VarName, width: usize) -> Option<String> {
         let name = name.as_str();
-        let (resolved, dynamic) = self.evaluation(name, |evaluation| {
-            (evaluation.resolved.clone(), evaluation.dynamic.clone())
+        let (resolved, dynamic, case) = self.evaluation(name, |evaluation| {
+            (
+                evaluation.resolved.clone(),
+                evaluation.dynamic.clone(),
+                evaluation.case.clone(),
+            )
         })?;
         let mut declaring = self.declaring(name);
         let (origin, winner) = declaring.next()?;
@@ -819,15 +892,22 @@ impl VarScope {
             Err(_) => "no value".to_owned(),
         };
         let mut label = vec![origin.label().into_owned()];
-        if let Some(template) = winner.template() {
+        let template = match &case {
+            Some(chosen) => {
+                label.push(format!("case {}", chosen.number));
+                chosen.template.as_ref()
+            }
+            None => winner.template(),
+        };
+        if let Some(template) = template {
             label.push(format!("template {}", quoted_value(template.source())));
         }
         label.extend(dynamic.map(|resolved| resolved.describe()));
-        if let Err(no_value) = &resolved
-            && !no_value.dynamic
-        {
-            label.push(no_value.to_string());
-        }
+        let reason = match &case {
+            Some(chosen) => chosen.reason.as_ref(),
+            None => resolved.as_ref().err().filter(|no_value| !no_value.dynamic),
+        };
+        label.extend(reason.map(NoValue::to_string));
         let shadowed: Vec<Cow<'_, str>> = declaring.map(|(origin, _)| origin.label()).collect();
         let over = if shadowed.is_empty() {
             String::new()
@@ -848,6 +928,7 @@ impl Evaluation {
             resolved,
             reads: BTreeSet::new(),
             dynamic: None,
+            case: None,
         }
     }
 }

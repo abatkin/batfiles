@@ -213,7 +213,10 @@ read what a declaration resolved to: a value, or no value. Each opened remote de
 declarations always, and its commands if the leaf [allows](repoformat.md#git)
 them. Only the declaration in force is resolved: one that a `vars.toml`,
 `BATFILES_VAR_*`, or `--var` value overrides, or a remote's that a leaf value
-overrides, never runs. Unopened inclusions capture nothing. A leaf declaration
+overrides, never runs. Of a variable
+[chosen by case](repoformat.md#variables-chosen-by-case), only the chosen
+case's `command` or `github-release` is resolved, under the variable's key;
+an unchosen case captures nothing. Unopened inclusions capture nothing. A leaf declaration
 resolves once, in the leaf; a remote's resolves in each inclusion of it, and
 captures once per command for each distinct resolution. `vars list` and `vars eval` resolve only
 the leaf. `vars refresh` evaluates no declaration.
@@ -226,7 +229,9 @@ same terms.
 
 - A missing file is an empty cache. A command with no dynamic declaration in
   force neither reads nor creates it, and `vars refresh` does not create it;
-  the run lock may still create its directory.
+  the run lock may still create its directory. A case variable in force with a
+  `github-release` case, or a `command` case its manifest may run, counts as a
+  dynamic declaration whichever case is chosen.
 - A malformed file fails the command before any declaration runs, when the
   first scope with a dynamic declaration in force is built, and is left
   untouched. A command whose only dynamic declarations are overridden, such as

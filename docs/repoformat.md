@@ -466,7 +466,8 @@ The first error stops list loading, identifying the file, line, and fault.
 
 ## Variables
 
-`[vars]` maps [variable names](#names-and-ids) to strings or dynamic declarations:
+`[vars]` maps [variable names](#names-and-ids) to strings, dynamic
+declarations, or lists of cases:
 
 ```toml
 [vars]
@@ -475,11 +476,13 @@ profile = "personal"
 rank = "3"
 email = { command = ["git", "config", "user.email"], cache = "1d" }
 fzf_tag = { github-release = "junegunn/fzf" }
+shell = { cases = [{ when = "facts.os == 'macos'", value = "zsh" }, { value = "bash" }] }
 ```
 
 Variables feed `when`, `unless`, and [templates](#templates). Static values
 must be strings, including empty strings: `work = true` and `rank = 3` are load
-errors. A table must match the dynamic-variable schema.
+errors. A table must match the [dynamic-variable](#dynamic-variables) schema,
+or hold only [`cases`](#variables-chosen-by-case).
 
 Every string value is a [template](#templates), so a variable can be built from
 host facts, the environment, dynamic variables, and other variables:
@@ -509,8 +512,9 @@ declarations in force are captured even when no condition uses them; see
 
 A declared variable can have **no value**: a template that cannot be evaluated,
 such as one naming an undeclared variable or one that reads a variable with no
-value; or a [dynamic declaration](#dynamic-variables) with nothing captured or
-cached. It still declares the variable and overrides lower layers. Reading it
+value; a [dynamic declaration](#dynamic-variables) with nothing captured or
+cached; or [cases](#variables-chosen-by-case) that choose none, or whose chosen
+case has no value. It still declares the variable and overrides lower layers. Reading it
 as a bare name is an [evaluation failure](#when-a-condition-cannot-be-evaluated);
 reading it as `vars.<name>` gives the empty string, as for an undeclared name.
 [`vars list`](commands/vars.md#vars-list) shows it as `no value` with the
@@ -523,8 +527,9 @@ written: by running a [command](#command-declarations), or by looking up a
 [GitHub release](#github-release-declarations). A table is exactly one kind:
 `github-release` together with `command`, `capture`, or `command-timeout` is a
 load error, as is `github-url` or `timeout` beside `command`, and the error
-names the conflicting field. A table with neither `command` nor
-`github-release` is a load error too. Both kinds share `cache`:
+names the conflicting field. A table with none of `command`, `github-release`,
+and [`cases`](#variables-chosen-by-case) is a load error too. Both kinds share
+`cache`:
 
 | Field   | Type     | Required | Default | Description                                                          |
 |---------|----------|:--------:|---------|----------------------------------------------------------------------|
@@ -745,10 +750,134 @@ fixed length, so they are not durations. A negative duration, written `-1h` or
 fresh, and an invalid `command-timeout` or `timeout`, which would stop every
 capture before it could answer.
 
+### Variables chosen by case
+
+A table holding only `cases` declares a variable whose value comes from the
+first case that matches:
+
+```toml
+[vars.editor]
+cases = [
+  { when = "facts.os == 'macos'", value = "code" },
+  { when = "env.DISPLAY != ''", value = "gvim" },
+  { value = "vim" },
+]
+```
+
+Each case has an optional `when` and exactly one of `value`, `command`, or
+`github-release`:
+
+| Field            | Type                                    | Required | Description                                                                                              |
+|------------------|-----------------------------------------|:--------:|----------------------------------------------------------------------------------------------------------|
+| `when`           | [condition](#conditions)                |    no    | Whether the case matches. A case without one always matches.                                             |
+| `value`          | [template](#templates)                  | one of   | The variable's value, as a string `[vars]` value is.                                                     |
+| `command`        | template, or list of templates          | one of   | A [command declaration](#command-declarations), with its `capture`, `command-timeout`, and `cache`.      |
+| `github-release` | template                                | one of   | A [GitHub release declaration](#github-release-declarations), with its `github-url`, `timeout`, and `cache`. |
+
+A `command` or `github-release` case takes its kind's fields and defaults, so
+each command carries its own capture and cache settings. Cases may overlap, so
+a specific case can precede a general one. On a machine that declares a `work`
+variable:
+
+```toml
+[vars.email]
+cases = [
+  { when = "work && facts.os == 'macos'", command = ["corp-profile", "email"], cache = "1h" },
+  { when = "work", command = ["git", "config", "--get", "user.email"] },
+  { value = "me@example.org" },
+]
+```
+
+`cases` is the table's only field, and lists at least one case. A case without
+`when` must be the last, since no case after it could be chosen; none is
+required. A case takes no `unless`. A case with none of `value`, `command`, and
+`github-release`, with `value` beside any other field but `when`, or with a
+dynamic declaration's [errors](#dynamic-variables) is a load error naming the
+case by its position, as in ``variable `email` case 2``. Every case is checked as
+the manifest loads, whatever its guard would decide: its guard and templates
+parse, its literal fields satisfy their rules, and its kind's fields are
+valid.
+
+#### How a case is chosen
+
+Guards are evaluated in order, with the [condition](#the-expression) syntax and
+[truthiness](#truthiness) rules, against the scope that declares the variable.
+A false guard moves on to the next case. The first true guard, or the first
+case without one, chooses its case, and only that case's payload is evaluated:
+a `value` as a string `[vars]` value is, and a `command` or `github-release` as
+a [dynamic declaration](#dynamic-variables) is, with its
+[templated fields](#templated-fields), [permissions](#cases-in-an-included-manifest),
+and [cache](#the-cache-of-a-chosen-case). An unchosen case's command never runs
+and its lookup is never made.
+
+The variable has [no value](#variables-with-no-value) when:
+
+- no guard is true. [`vars list`](commands/vars.md#vars-list) says
+  `no case matched`.
+- a guard cannot be evaluated, for any reason a
+  [condition](#when-a-condition-cannot-be-evaluated) cannot. Selection stops
+  there; it does not move on. In the example above, a machine that declares no
+  `work` does not get the personal address; the reason names the case and why:
+  ``case 1 when cannot be evaluated: `work` is not declared``.
+- the chosen case's payload has no value: a template that cannot be evaluated,
+  or a command or lookup that leaves
+  [nothing usable](state.md#freshness-and-refresh-behavior). Selection never
+  resumes after a case is chosen. The reason starts with the case, as in
+  `case 1: command exited with status 127`.
+
+As for any variable with no value, batfiles prints no warning; the reason shows
+where the variable is read by its bare name, and in `vars list` and `-vv`. The
+variable is still declared and still overrides lower layers.
+
+#### Dependencies and overrides
+
+A case variable's text is every guard and payload template, chosen or not. It
+is evaluated after every variable they name, as described in
+[when a template is evaluated](#when-a-template-is-evaluated), so a name in a
+case that is never chosen still orders evaluation and can still form a cycle.
+A variable named only by a guard that is never evaluated, or by a payload that
+is never chosen, may have no value without affecting selection. A separately
+declared dynamic variable is captured by its own rules, even if only an
+unchosen case reads it.
+
+A higher layer, such as `vars.toml` or `--var email=x`, replaces the whole
+declaration before evaluation is ordered, as it does any manifest value: none
+of its guards is evaluated and none of its commands runs.
+
+#### Cases in an included manifest
+
+An included remote's cases follow its
+[permissions](actions/include-remote.md#variables-an-included-remote-declares):
+
+- A chosen `command` case runs only if the leaf sets `allow-dynamic-vars` on
+  the remote. Without it, the command does not run and the variable has no
+  value, with a reason naming the permission. A chosen `value` or
+  `github-release` case needs no permission. A remote's standalone command
+  declaration without the permission is not declared at all; a case variable
+  is declared either way.
+- A guard reads `env` only if the leaf sets
+  [`allow-env-templates`](actions/include-remote.md#templates-and-the-host-environment)
+  on the remote, as the remote's templates do. Without it, a guard reading
+  `env` cannot be evaluated: selection stops and the variable has no value.
+
+#### The cache of a chosen case
+
+A chosen `command` or `github-release` case is
+[cached](state.md#dynamic-varstoml-dynamic-variable-cache) under its
+variable's key, its entry recording what its fields resolved to. A case that
+resolves to a different command, capture mode, repository, or host never
+serves another case's entry, including under `--no-refresh`, which reports
+`cached for a different declaration` rather than another case's value. Cases
+that resolve alike share an entry, as equal resolutions of one declaration
+do; freshness follows the chosen case's `cache`.
+[`vars refresh <name>`](commands/vars.md#vars-refresh) marks every case's
+entries.
+
 ## Conditions
 
 Actions, clone-list entries, remotes, and default-disabled candidates may carry
-one condition:
+one condition, and each [case](#variables-chosen-by-case) of a variable may
+carry a `when`:
 
 | Field | The record applies when |
 | --- | --- |
@@ -872,6 +1001,7 @@ decompress = true
 | [`[vars]`](#variables) | Every string value |
 | [`include-remote`](actions/include-remote.md#variables-for-one-inclusion) | Each `vars` value |
 | [Dynamic variable](#templated-fields) | `command`: the shell string, or each list element; `github-release`; `github-url` |
+| [Case](#variables-chosen-by-case) | `value`; a `command` or `github-release` case's fields, as for a dynamic variable |
 
 No other field is a template.
 
@@ -898,6 +1028,8 @@ Each is evaluated once, including in dry runs:
   [variables for one inclusion](actions/include-remote.md#variables-for-one-inclusion);
 - a [dynamic declaration's](#templated-fields) fields when the scope of the
   manifest declaring it is built, as a `[vars]` value is;
+- a [case's](#variables-chosen-by-case) guards, and then its chosen payload,
+  when the scope of the manifest declaring it is built, as a `[vars]` value is;
 - a remote's when `sync` or `clone` [materializes](#materialization) it;
 - an action's when the action is dispatched, including by
   [`apply-action`](commands/apply-action.md#apply-action); a `run` action's only
@@ -924,6 +1056,8 @@ inside an inclusion that overrides `profile`, the leaf's
 [variable precedence](environment.md#variable-precedence).
 
 Within a scope, each value is evaluated after every variable its text names.
+A [case variable's](#variables-chosen-by-case) text is every guard and payload
+of every case, chosen or not.
 A dynamic declaration's text is its [templated fields](#templated-fields), so
 whatever they name, another dynamic variable included, is worked out before the
 declaration captures. Batfiles takes the scope's variables in name
@@ -944,7 +1078,8 @@ error: variables refer to each other in a cycle: path -> path; a variable's valu
 
 Only the values in force count: `a = "${false && b}"` with `b = "${a}"` is a
 cycle, and so is `a = "${b}"` with `b = "${a}"`, unless `--var b=x` overrides
-`b`. So is `a = { command = ["printf", "${b}"] }` with `b = "${a}"`. An included manifest's own variables can refer to each other in a cycle in
+`b`. So is `a = { command = ["printf", "${b}"] }` with `b = "${a}"`, and so is
+a case variable `a` with `b = "${a}"` whose unchosen case reads `b`. An included manifest's own variables can refer to each other in a cycle in
 its inclusion's scope (remote `a = "${b}"` and `b = "${a}"`); its error starts
 with the inclusion's label:
 

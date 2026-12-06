@@ -45,7 +45,7 @@ fn resolved_as(
     let host = host(&[("HOME_SECRET", "hunter2")]);
     let bindings = Bindings::new(&scope, &host);
     value
-        .resolve(rule, &TemplateScope::new(&bindings, env))
+        .resolve(rule, &TemplateScope::new(&bindings, env, TEMPLATE))
         .map(Cow::into_owned)
 }
 
