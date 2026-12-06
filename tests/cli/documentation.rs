@@ -123,39 +123,50 @@ fn the_machine_guide_chooses_an_email_by_case_and_stops_when_work_is_undeclared(
     let tree = Tree::new();
     let git_config = tree.path("gitconfig");
     fs::write(&git_config, "[user]\n\temail = work@example.com\n").expect("a Git config");
-    let list = |work: Option<&str>| {
+    // A `corp-profile` of known output ahead of anything on the host's `PATH`. Only macOS
+    // chooses the case that runs it, and only Unix runs a script by its name.
+    let bin = tree.path("bin");
+    fs::create_dir_all(&bin).expect("a fixture directory");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let script = bin.join("corp-profile");
+        fs::write(&script, "#!/bin/sh\nprintf 'corp@example.com'\n").expect("a fixture");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("executable");
+    }
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .expect("a PATH");
+    let batfiles = |args: &[&str]| {
         let mut command = tree.batfiles();
         command
-            .args(["vars", "list"])
+            .args(args)
+            .env("PATH", &path)
             .env("GIT_CONFIG_GLOBAL", &git_config)
             .env("GIT_CONFIG_NOSYSTEM", "1");
-        if let Some(work) = work {
-            command.env("BATFILES_VAR_work", work);
-        }
         stdout_of(&command.assert().success())
     };
+    let list = || batfiles(&["vars", "list"]);
 
     tree.write_manifest(&format!("{}\n{}", guide[0], guide[5]));
-    let listing = list(None);
+    let listing = list();
     assert!(
         listing.contains("email = \"me@example.org\" (batfiles.toml, case 3)\n"),
         "{listing}"
     );
-    let listing = list(Some("true"));
-    if cfg!(target_os = "macos") {
-        assert!(
-            listing.contains("email = no value (batfiles.toml, case 1, command "),
-            "{listing}"
-        );
+    batfiles(&["vars", "set", "work", "true"]);
+    let listing = list();
+    let expected = if cfg!(target_os = "macos") {
+        "email = \"corp@example.com\" (batfiles.toml, case 1, command)\n"
     } else {
-        assert!(
-            listing.contains("email = \"work@example.com\" (batfiles.toml, case 2, command)\n"),
-            "{listing}"
-        );
-    }
+        "email = \"work@example.com\" (batfiles.toml, case 2, command)\n"
+    };
+    assert!(listing.contains(expected), "{listing}");
 
+    batfiles(&["vars", "unset", "work"]);
     tree.write_manifest(guide[5]);
-    let listing = list(None);
+    let listing = list();
     assert!(
         listing.contains(
             "email = no value (batfiles.toml, case 1 when cannot be evaluated: `work` is not \
