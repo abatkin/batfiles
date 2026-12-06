@@ -453,16 +453,20 @@ dest = "~/chosen-${{vars.chosen}}"
 }
 
 #[test]
-fn a_remote_guard_reads_env_only_if_the_leaf_allows_it() {
+fn a_remote_guard_reads_env_as_any_condition_does_and_a_value_only_if_the_leaf_allows_it() {
     let origin = remote(
         r#"who = { cases = [{ when = "env.BATFILES_TEST_WHO == 'me'", value = "env" }, { value = "other" }] }
+echo = { cases = [{ when = "env.BATFILES_TEST_WHO == 'me'", value = "${env.BATFILES_TEST_WHO}" }] }
 
 [[actions]]
 type = "create-dir"
-dest = "~/who-${vars.who}"
+dest = "~/who-${vars.who}-${vars.echo}"
 "#,
     );
-    for (fields, made) in [("", "who-"), ("allow-env-templates = true\n", "who-env")] {
+    for (fields, made) in [
+        ("", "who-env-"),
+        ("allow-env-templates = true\n", "who-env-me"),
+    ] {
         let tree = including(&origin, fields, "", "");
         let assertion = tree
             .batfiles()
@@ -472,12 +476,14 @@ dest = "~/who-${vars.who}"
             .success();
         let stderr = stderr_of(&assertion);
         assert!(tree.home(made).is_dir(), "no {made}:\n{stderr}");
-        if made == "who-" {
-            assert_eq!(
-                line(&stderr, "who"),
-                "who = no value (batfiles.toml of include-remote action 1 of remote `corp`, case 1 when cannot be \
-                 evaluated: reads `env`, which a case's `when` in an included manifest may do \
-                 only if the leaf's `[remotes.corp]` sets `allow-env-templates = true`)"
+        if made == "who-env-" {
+            let echo = line(&stderr, "echo");
+            assert!(
+                echo.starts_with(
+                    "echo = no value (batfiles.toml of include-remote action 1 of remote `corp`, \
+                     case 1, template "
+                ) && echo.contains("sets `allow-env-templates = true`"),
+                "{echo}"
             );
         }
     }

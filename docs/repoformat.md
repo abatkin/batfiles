@@ -855,10 +855,11 @@ An included remote's cases follow its
   `github-release` case needs no permission. A remote's standalone command
   declaration without the permission is not declared at all; a case variable
   is declared either way.
-- A guard reads `env` only if the leaf sets
+- A guard is a condition, so it reads `env` without permission, as a
+  condition on a remote's records does. A chosen case's `value`, `command`, or
+  `github-release` is a template, so it reads `env` only if the leaf sets
   [`allow-env-templates`](actions/include-remote.md#templates-and-the-host-environment)
-  on the remote, as the remote's templates do. Without it, a guard reading
-  `env` cannot be evaluated: selection stops and the variable has no value.
+  on the remote.
 
 #### The cache of a chosen case
 

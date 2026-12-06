@@ -24,7 +24,6 @@ use simple_expressions::types::reference::{Accessor, Reference};
 use simple_expressions::types::value::Value;
 
 use crate::env::Environment;
-use crate::manifest::template::{EnvAccess, TemplateScope};
 use crate::output::{Reporter, quoted_value};
 use crate::vars::scope::{NoValue, VarScope};
 
@@ -35,9 +34,6 @@ const ENV: &str = "env";
 /// Reserved namespace for user variables; missing keys and variables with no value return empty
 /// strings.
 const VARS: &str = "vars";
-
-/// How a refusal to read `env` names a case's guard.
-const GUARD: &str = "a case's `when`";
 
 /// A condition, parsed as it is read. A condition that does not parse is kept with its error,
 /// so that manifest validation can report it with the record that holds it.
@@ -76,9 +72,9 @@ impl Condition {
             .collect()
     }
 
-    /// Whether the condition holds against `bindings`, reading `env` as `env` permits.
-    pub fn holds(&self, bindings: &Bindings<'_>, env: EnvAccess<'_>) -> Result<bool, EvalError> {
-        eval_in(self, bindings, &TemplateScope::new(bindings, env, GUARD))
+    /// Whether the condition holds against `bindings`.
+    pub fn holds(&self, bindings: &Bindings<'_>) -> Result<bool, EvalError> {
+        eval(self, bindings)
     }
 }
 
@@ -599,15 +595,6 @@ const NOT_BOOLEAN: &str = "a value in it is not a boolean. Write a comparison, \
 /// Evaluate one condition against one set of bindings. [`Gate::admits`] applies
 /// `when` or `unless` to the result.
 fn eval(condition: &Condition, bindings: &Bindings<'_>) -> Result<bool, EvalError> {
-    eval_in(condition, bindings, bindings)
-}
-
-/// Evaluate one condition against `resolver`, which reads variables through `bindings`.
-fn eval_in(
-    condition: &Condition,
-    bindings: &Bindings<'_>,
-    resolver: &impl VariableResolver,
-) -> Result<bool, EvalError> {
     // Manifest validation refuses a condition that does not parse before any evaluation.
     let expr = condition
         .parsed
@@ -615,7 +602,7 @@ fn eval_in(
         .map_err(|error| EvalError::Failed {
             message: error.problem(),
         })?;
-    let evaluator = Evaluator::new_with_coercions(resolver, &COERCIONS);
+    let evaluator = Evaluator::new_with_coercions(bindings, &COERCIONS);
     let value = evaluator
         .evaluate(expr)
         .map_err(|error| bindings.eval_error(&error))?;

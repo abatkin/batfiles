@@ -122,8 +122,7 @@ bare read or an empty string from `vars.<name>`; see
 Remote command declarations require [`allow-dynamic-vars`](../repoformat.md#git);
 without it they declare nothing. A remote's
 [cases](../repoformat.md#variables-chosen-by-case) are declared either way:
-a chosen command case runs only with the permission, and a guard reads `env`
-only with `allow-env-templates`; see
+a chosen command case runs only with the permission; see
 [cases in an included manifest](../repoformat.md#cases-in-an-included-manifest).
 Remote
 [`github-release`](../repoformat.md#github-release-declarations) declarations
@@ -169,9 +168,14 @@ leaf variable built from `env`: the permission guards what the remote's own
 templates read from `env`, not what the leaf already read. Keep secrets out of
 leaf variables an untrusted remote can see, or out of the leaf altogether.
 
-Conditions on records and leaf templates need no permission; the guards of a
-remote's [cases](../repoformat.md#cases-in-an-included-manifest) do. A leaf
-`[vars]` value reads
+Conditions need no permission, including those on a remote's records and the
+guards of its [cases](../repoformat.md#cases-in-an-included-manifest). So a
+remote can act on what `env` holds, as by fetching a different URL, or by
+choosing one of the values its cases list, for each value of an environment
+variable it tests for. The permission covers the text a template writes from
+`env`, not what a condition decides from it.
+
+Leaf templates need no permission either. A leaf `[vars]` value reads
 `env` in the leaf scope, and every inclusion keeps the result, so a leaf
 variable that reads `env` hands that value to every remote. A remote cannot
 steer that value: its `[vars]` never feed a leaf value, so with leaf

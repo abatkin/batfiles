@@ -96,7 +96,7 @@ impl CaseDeclaration {
     }
 
     /// Choose the first case whose guard holds in `scope`, the declaring scope, against `host`,
-    /// reading `env` as `env` permits, and evaluate only that case's payload there. A guard that
+    /// and evaluate only that case's payload there, reading `env` as `env` permits. A guard that
     /// cannot be evaluated stops selection, and so does a chosen payload that has no value: the
     /// variable then has no value.
     ///
@@ -112,7 +112,7 @@ impl CaseDeclaration {
             let number = index + 1;
             if let Some(when) = &case.when {
                 let bindings = Bindings::new(scope, host);
-                let holds = when.holds(&bindings, env);
+                let holds = when.holds(&bindings);
                 reads.extend(bindings.reads());
                 match holds {
                     Ok(true) => {}
