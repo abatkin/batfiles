@@ -553,20 +553,10 @@ probe = {{ cases = [
     assert_eq!(runs(&tree), ["fast", "fast", "status"]);
 }
 
-#[test]
-fn cases_resolving_alike_share_a_capture_in_a_run_only_if_their_limits_agree() {
-    let command = logged("../../runs", "mail", "me@corp.example");
-    let origin = remote(&format!(
-        r#"pick = "long"
-mail = {{ cases = [
-  {{ when = "pick == 'long'", command = {command}, cache = "1h" }},
-  {{ when = "pick == 'default'", command = {command} }},
-  {{ when = "pick == 'day'", command = {command}, cache = "1d", command-timeout = "5s" }},
-  {{ command = {command}, cache = "0s" }},
-] }}
-"#
-    ));
-    let inclusions: String = ["long", "never", "long", "default", "day"]
+/// A leaf including the remote `origin`, which may run commands, once for each of `picks`, each
+/// inclusion overriding `pick` with it.
+fn including_each(origin: &BareRepo, picks: &[&str]) -> Tree {
+    let inclusions: String = picks
         .iter()
         .enumerate()
         .map(|(n, pick)| {
@@ -581,11 +571,47 @@ mail = {{ cases = [
         "[remotes.corp]\ntype = \"git\"\nurl = \"{{origin}}\"\nallow-dynamic-vars = true\n\n\
          [vars]\n{inclusions}"
     ));
-    tree.point_at_origin(&origin);
+    tree.point_at_origin(origin);
+    tree
+}
+
+#[test]
+fn cases_resolving_alike_share_a_capture_in_a_run_only_if_their_caches_agree() {
+    let command = logged("../../runs", "mail", "me@corp.example");
+    let origin = remote(&format!(
+        r#"pick = "long"
+mail = {{ cases = [
+  {{ when = "pick == 'long'", command = {command}, cache = "1h" }},
+  {{ when = "pick == 'default'", command = {command} }},
+  {{ when = "pick == 'day'", command = {command}, cache = "1d", command-timeout = "5s" }},
+  {{ command = {command}, cache = "0s" }},
+] }}
+"#
+    ));
+    let tree = including_each(&origin, &["long", "never", "long", "default", "day"]);
     let stderr = sync(&tree, &[]);
     // `long` captures. `never` resolves alike, but its `0s` cache never serves an entry, so it
     // captures again rather than taking `long`'s value. The second `long` shares the first's
     // capture, and `default` and `day` find the entry `never` captured fresh.
+    assert_eq!(runs(&tree), ["mail", "mail"], "{stderr}");
+}
+
+#[test]
+fn cases_resolving_alike_share_a_capture_in_a_run_only_if_their_timeouts_agree() {
+    let command = logged("../../runs", "mail", "me@corp.example");
+    let origin = remote(&format!(
+        r#"pick = "short"
+mail = {{ cases = [
+  {{ when = "pick == 'short'", command = {command}, cache = "0s", command-timeout = "5s" }},
+  {{ command = {command}, cache = "0s", command-timeout = "10s" }},
+] }}
+"#
+    ));
+    let tree = including_each(&origin, &["short", "long", "long"]);
+    let stderr = sync(&tree, &[]);
+    // Neither case's `0s` cache serves an entry, so only sharing a capture keeps one from
+    // running. `long` differs from `short` only in its timeout and captures again; the second
+    // `long` shares the first's capture.
     assert_eq!(runs(&tree), ["mail", "mail"], "{stderr}");
 }
 
