@@ -119,6 +119,26 @@ GitHub publishes a digest for each release asset. A download built from a
 `github-release` tag that follows every new release unattended has no fixed
 `sha256` to pin, but it could be checked against that published digest.
 
+## Signed release bundles
+
+A release can publish a [Packslip](https://packslip.dev/) bundle: a statement,
+signed by the project's own release workflow, of each asset's platform, URL,
+and SHA-256. A file or archive remote could verify the bundle with the
+`packslip` crate, select this host's asset from it, and fetch that asset through
+the shared transfer with the signed digest as its `sha256`. Unlike GitHub's
+published digest, a signature also catches a release asset replaced after
+publication. Few projects publish a bundle.
+
+The crate's verify-only build shares batfiles' AWS-LC crypto provider, but
+still more than doubles the dependency tree and grows the release binary by
+about a fifth, much of it an asynchronous HTTP client that offline
+verification never calls. A slimmer verify-only build, or wider adoption,
+would change that balance. Packslip's
+consumer rules also need state for each remote, holding the repository and
+signing workflow first accepted, and an explicit approval when the signer
+changes. The Sigstore trust root built into the crate ages with the batfiles
+binary.
+
 ## Private repositories
 
 A lookup sends no credentials, and a `github-url` holding any is refused, so a
