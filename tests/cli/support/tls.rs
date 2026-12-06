@@ -25,6 +25,8 @@ const IDLE: Duration = Duration::from_secs(10);
 pub(crate) struct Authority {
     certificate: rcgen::Certificate,
     issuer: Issuer<'static, KeyPair>,
+    /// The common name, which removing the authority from a trust store names.
+    #[cfg(any(target_os = "macos", windows))]
     name: String,
 }
 
@@ -52,6 +54,7 @@ impl Authority {
         Self {
             certificate,
             issuer: Issuer::new(params, key),
+            #[cfg(any(target_os = "macos", windows))]
             name,
         }
     }
@@ -62,11 +65,13 @@ impl Authority {
     }
 
     /// The authority's certificate, DER-encoded.
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn der(&self) -> &[u8] {
         self.certificate.der()
     }
 
     /// The common name the authority's certificate carries.
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
@@ -213,165 +218,4 @@ fn serve(
     let _ = stream.write_all(body);
     stream.conn.send_close_notify();
     let _ = stream.flush();
-}
-
-/// An authority installed as a trusted root in the platform's trust store, the way an
-/// administrator installs a private CA, and removed again when dropped.
-///
-/// Installing changes the machine, not the test's temporary roots, so only a test run on a
-/// disposable machine may use it.
-pub(crate) struct TrustedRoot {
-    /// The certificate file the store was given, which removal names on some platforms.
-    file: std::path::PathBuf,
-    name: String,
-}
-
-impl TrustedRoot {
-    /// Trust `authority`, writing its certificate into `dir` to hand to the platform's tool.
-    pub(crate) fn install(authority: &Authority, dir: &std::path::Path) -> Self {
-        let root = Self {
-            file: dir.join("authority.crt"),
-            name: authority.name().to_owned(),
-        };
-        if cfg!(windows) {
-            std::fs::write(&root.file, authority.der()).expect("the authority's certificate");
-        } else {
-            std::fs::write(&root.file, authority.pem()).expect("the authority's certificate");
-        }
-        root.trust();
-        root
-    }
-
-    #[cfg(target_os = "linux")]
-    fn trust(&self) {
-        let file = self.file.to_str().expect("a UTF-8 path");
-        if has("update-ca-certificates") {
-            privileged(&["install", "-m", "0644", file, &self.anchor()]);
-            privileged(&["update-ca-certificates"]);
-        } else {
-            privileged(&["trust", "anchor", "--store", file]);
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn distrust(&self) {
-        if has("update-ca-certificates") {
-            privileged_cleanup(&["rm", "-f", &self.anchor()]);
-            privileged_cleanup(&["update-ca-certificates", "--fresh"]);
-        } else {
-            let file = self.file.to_str().expect("a UTF-8 path");
-            privileged_cleanup(&["trust", "anchor", "--remove", file]);
-        }
-    }
-
-    /// Where a Debian-family system takes a locally installed authority.
-    #[cfg(target_os = "linux")]
-    fn anchor(&self) -> String {
-        let slug: String = self
-            .name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        format!("/usr/local/share/ca-certificates/{slug}.crt")
-    }
-
-    #[cfg(target_os = "macos")]
-    fn trust(&self) {
-        let file = self.file.to_str().expect("a UTF-8 path");
-        privileged(&[
-            "security",
-            "add-trusted-cert",
-            "-d",
-            "-r",
-            "trustRoot",
-            "-k",
-            "/Library/Keychains/System.keychain",
-            file,
-        ]);
-    }
-
-    #[cfg(target_os = "macos")]
-    fn distrust(&self) {
-        let file = self.file.to_str().expect("a UTF-8 path");
-        privileged_cleanup(&["security", "remove-trusted-cert", "-d", file]);
-        privileged_cleanup(&[
-            "security",
-            "delete-certificate",
-            "-c",
-            &self.name,
-            "/Library/Keychains/System.keychain",
-        ]);
-    }
-
-    #[cfg(windows)]
-    fn trust(&self) {
-        let file = self.file.to_str().expect("a UTF-8 path");
-        privileged(&["certutil", "-f", "-addstore", "Root", file]);
-    }
-
-    #[cfg(windows)]
-    fn distrust(&self) {
-        privileged_cleanup(&["certutil", "-delstore", "Root", &self.name]);
-    }
-}
-
-impl Drop for TrustedRoot {
-    fn drop(&mut self) {
-        self.distrust();
-    }
-}
-
-/// Run `command` as an administrator, failing the test if it fails.
-fn privileged(command: &[&str]) {
-    if let Err(failure) = as_administrator(command) {
-        panic!("{failure}");
-    }
-}
-
-/// Run `command` as an administrator while cleaning up, reporting a failure without panicking in
-/// a `Drop` that may already be unwinding.
-fn privileged_cleanup(command: &[&str]) {
-    if let Err(failure) = as_administrator(command) {
-        eprintln!("cleanup: {failure}");
-    }
-}
-
-/// Whether `program` is on the `PATH`.
-#[cfg(target_os = "linux")]
-fn has(program: &str) -> bool {
-    std::process::Command::new("sh")
-        .args(["-c", "command -v \"$1\" >/dev/null", "sh", program])
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-/// Run `command` as an administrator: directly as root or on Windows, where the test must already
-/// be elevated, and otherwise through `sudo` that must not prompt.
-fn as_administrator(command: &[&str]) -> Result<(), String> {
-    let elevate = cfg!(unix)
-        && std::process::Command::new("id")
-            .arg("-u")
-            .output()
-            .is_ok_and(|output| output.stdout.trim_ascii() != b"0");
-    let mut process = if elevate {
-        let mut process = std::process::Command::new("sudo");
-        process.arg("-n").args(command);
-        process
-    } else {
-        let mut process = std::process::Command::new(command[0]);
-        process.args(&command[1..]);
-        process
-    };
-    let output = process
-        .output()
-        .map_err(|error| format!("{command:?} did not run: {error}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{command:?} failed: {}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
-    }
 }

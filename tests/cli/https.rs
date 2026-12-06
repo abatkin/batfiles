@@ -79,7 +79,9 @@ fn an_https_fetch_falls_back_to_a_classical_key_exchange() {
 /// A private authority is refused until the platform trusts it, and then accepted with no
 /// batfiles configuration, negotiating the hybrid key exchange or falling back to a classical one
 /// through each platform's own verifier. This installs the authority in the machine's trust store, so it runs
-/// only when asked for, on a disposable machine: `task test:trust-store`.
+/// only when asked for, on a disposable machine: `task test:trust-store`. Linux's trust store is
+/// the pristine-machine container's `tls-scenario`.
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "changes the machine's trust store; run `task test:trust-store` on a disposable machine"]
 fn a_private_authority_is_trusted_once_the_platform_trusts_it() {

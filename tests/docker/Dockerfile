@@ -31,7 +31,8 @@ FROM ${BASE}
 
 # Git is the one thing a leaf repository needs the machine to already have.
 # dash is what the hosted installer runs under, as the strictest common sh.
-RUN dnf -y install git-core dash && dnf clean all
+# openssl issues and serves the trust-store scenario's certificate.
+RUN dnf -y install git-core dash openssl && dnf clean all
 
 # The user the scenario runs as. Nothing below writes to its home: what batfiles
 # finds there is the image's own skeleton and nothing else.
@@ -67,6 +68,7 @@ RUN set -eu; \
 
 COPY scenario.sh /usr/local/bin/scenario
 COPY stub-scenario.sh /usr/local/bin/stub-scenario
+COPY tls-scenario.sh /usr/local/bin/tls-scenario
 
 USER dev
 WORKDIR /home/dev

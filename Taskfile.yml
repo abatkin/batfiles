@@ -36,9 +36,10 @@ tasks:
     cmd: cargo test {{.CLI_ARGS}}
 
   test:trust-store:
-    desc: Run the test that trusts a fresh private CA in this machine's trust store (disposable machines only)
+    desc: Run the test that trusts a fresh private CA in this macOS or Windows machine's trust store (disposable machines only)
     # Ignored by `task test`: it needs administrator rights and changes the machine. CI runs it on
-    # each platform's disposable runner.
+    # its disposable macOS and Windows runners. Linux's trust store is checked in `test:docker`.
+    platforms: [darwin, windows]
     cmd: cargo test --test cli -- --ignored --exact https::a_private_authority_is_trusted_once_the_platform_trusts_it
 
   test:docker:
