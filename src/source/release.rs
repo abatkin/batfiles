@@ -291,7 +291,7 @@ impl Expected {
         }
         if let Some(claim) = self.claims.iter().find(|claim| claim.sha256 != sha256) {
             return Err(Mismatch::Digest {
-                evidence: claim.evidence.clone(),
+                evidence: Box::new(claim.evidence.clone()),
                 expected: claim.sha256.clone(),
                 actual: sha256.to_owned(),
             });
@@ -327,7 +327,7 @@ pub(crate) enum Mismatch {
 
     #[error("its SHA-256 is {actual}, not the {expected} that {evidence} gives")]
     Digest {
-        evidence: Evidence,
+        evidence: Box<Evidence>,
         expected: String,
         actual: String,
     },
