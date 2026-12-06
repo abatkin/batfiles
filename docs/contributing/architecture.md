@@ -376,9 +376,10 @@ A case declaration is evaluated in the scope that primes it, like a template.
 Its dependencies are the union over every guard's and every payload's names,
 chosen or not, so its place in the order never depends on what a guard
 decides. Priming loads the cache for it if any case can capture. Selecting
-evaluates guards in order with one `Bindings` each, reading `env` as the
-declaring layer may, and stops at the first that holds or fails; only the
-chosen payload is then evaluated, a template as a template is, or a command or
+evaluates guards in order with one `Bindings` each, as any condition is
+evaluated, and stops at the first that holds or fails; only the chosen payload
+is then evaluated, reading `env` as the declaring layer may: a template as a
+template is, or a command or
 lookup through the same `DynamicDeclaration` path a standalone declaration
 takes. Every case of one variable shares the variable's cache key, so one
 case's entry never serves another unless their resolutions are equal. A remote's
