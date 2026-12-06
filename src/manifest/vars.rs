@@ -110,18 +110,39 @@ pub(crate) struct GithubReleaseSource {
     pub timeout: Option<FriendlyDuration>,
 }
 
-/// Every field a `[vars]` table may hold, before its kind is decided.
+/// Every field a `[vars]` table may hold, before its kind is decided. The fields are listed
+/// here rather than flattened from [`DynamicFields`], so that an invalid one is reported at its
+/// own line.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct DeclarationFields {
     cases: Option<Vec<CaseFields>>,
-    #[serde(flatten)]
-    dynamic: DynamicFields,
+    command: Option<RunCommand>,
+    capture: Option<CaptureMode>,
+    command_timeout: Option<FriendlyDuration>,
+    github_release: Option<TemplateString>,
+    github_url: Option<TemplateString>,
+    timeout: Option<FriendlyDuration>,
+    cache: Option<FriendlyDuration>,
+}
+
+/// Every field one case may hold, before its kind is decided, listed as
+/// [`DeclarationFields`] lists them.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct CaseFields {
+    when: Option<Condition>,
+    value: Option<TemplateString>,
+    command: Option<RunCommand>,
+    capture: Option<CaptureMode>,
+    command_timeout: Option<FriendlyDuration>,
+    github_release: Option<TemplateString>,
+    github_url: Option<TemplateString>,
+    timeout: Option<FriendlyDuration>,
+    cache: Option<FriendlyDuration>,
 }
 
 /// Every field a dynamic declaration may hold, before its kind is decided.
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
 struct DynamicFields {
     command: Option<RunCommand>,
     capture: Option<CaptureMode>,
@@ -132,29 +153,27 @@ struct DynamicFields {
     cache: Option<FriendlyDuration>,
 }
 
-/// Every field one case may hold, before its kind is decided.
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct CaseFields {
-    when: Option<Condition>,
-    value: Option<TemplateString>,
-    #[serde(flatten)]
-    dynamic: DynamicFields,
-}
-
 impl DeclarationFields {
     /// Decide whether the table lists cases or is a dynamic declaration, and refuse it if it
     /// is neither or mixes the two.
     fn into_var(self) -> Result<VarSpec, String> {
+        let dynamic = DynamicFields {
+            command: self.command,
+            capture: self.capture,
+            command_timeout: self.command_timeout,
+            github_release: self.github_release,
+            github_url: self.github_url,
+            timeout: self.timeout,
+            cache: self.cache,
+        };
         let Some(cases) = self.cases else {
-            return self
-                .dynamic
+            return dynamic
                 .into_spec(
                     "a dynamic-variable table needs `command` or `github-release`, or lists `cases`",
                 )
                 .map(VarSpec::Dynamic);
         };
-        if let Some(field) = self.dynamic.first_present() {
+        if let Some(field) = dynamic.first_present() {
             return Err(format!(
                 "`{field}` cannot be written beside `cases`: a variable either lists `cases`, \
                  each with its own fields, or is one declaration"
@@ -187,9 +206,18 @@ impl CaseFields {
     /// Decide what the case makes its variable: exactly one of `value`, `command`, or
     /// `github-release`, with only that kind's fields.
     fn into_spec(self) -> Result<CaseSpec, String> {
+        let dynamic = DynamicFields {
+            command: self.command,
+            capture: self.capture,
+            command_timeout: self.command_timeout,
+            github_release: self.github_release,
+            github_url: self.github_url,
+            timeout: self.timeout,
+            cache: self.cache,
+        };
         let payload = match self.value {
             Some(value) => {
-                if let Some(field) = self.dynamic.first_present() {
+                if let Some(field) = dynamic.first_present() {
                     return Err(format!(
                         "`{field}` cannot be written beside `value`: a case chooses a string \
                          `value`, runs a `command`, or looks up a `github-release`, and each \
@@ -199,8 +227,7 @@ impl CaseFields {
                 CasePayload::Value(value)
             }
             None => CasePayload::Dynamic(
-                self.dynamic
-                    .into_spec("a case needs `value`, `command`, or `github-release`")?,
+                dynamic.into_spec("a case needs `value`, `command`, or `github-release`")?,
             ),
         };
         Ok(CaseSpec {
@@ -667,6 +694,22 @@ cases = [
                     .to_string()
                     .contains("cannot be written beside `cases`"),
                 "{field}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_invalid_field_is_reported_at_its_own_line() {
+        for document in [
+            "[email]\ncommand = 'true'\ncapture = 'stdout'\ncache = 'XX'\n",
+            "[email]\ncases = [\n  { value = 'a', when = 'x' },\n  { command = 'true', cache = 'XX' },\n]\n",
+        ] {
+            let error = parse(document).expect_err("an invalid duration");
+            let message = error.to_string();
+            assert!(message.contains("line 4"), "{message}");
+            assert!(
+                message.contains("`XX` is not a valid duration"),
+                "{message}"
             );
         }
     }
