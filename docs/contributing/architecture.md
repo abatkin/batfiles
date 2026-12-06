@@ -247,7 +247,9 @@ issues for `localhost`. On Linux the HTTPS tests trust that CA through
 override, changes the machine: on Linux that happens in the
 [pristine machine](#the-pristine-machine), and on macOS and Windows in one test
 that is ignored by default. `task test:trust-store` runs it, and CI runs that on
-its disposable macOS and Windows runners. Do not run it elsewhere.
+its disposable Windows runner. macOS asks someone at the machine to approve the
+change, which a hosted runner cannot, so that run is by hand on a disposable
+Mac. Do not run it elsewhere.
 
 Gate platform-specific execution tests together where practical; a test that
 needs symlink actions or a Unix shell is Unix-only. CI runs `task ci` on Linux

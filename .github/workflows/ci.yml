@@ -84,13 +84,6 @@ jobs:
       - name: task test
         run: task test
 
-      # A runner is disposable, so it may trust a test CA. Linux's trust
-      # store is checked in a container, by `task ci`.
-      - name: task test:trust-store
-        run: task test:trust-store
-        # A trust-store tool waiting on a dialog would otherwise hold the job for hours.
-        timeout-minutes: 15
-
   # The test suite on Windows, natively: the PowerShell installer and stub run
   # under the runner's own pwsh, and `update` replaces a running batfiles.exe.
   # What needs symlink actions or `sh` is Unix-only and compiled out here.
@@ -114,7 +107,8 @@ jobs:
         run: task test -- --no-fail-fast
 
       # A runner is disposable, so it may trust a test CA. Linux's trust
-      # store is checked in a container, by `task ci`.
+      # store is checked in a container, by `task ci`. macOS's needs someone to
+      # approve a dialog, which a hosted runner cannot, so it is checked by hand.
       - name: task test:trust-store
         run: task test:trust-store
         # A trust-store tool waiting on a dialog would otherwise hold the job for hours.

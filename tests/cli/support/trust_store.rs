@@ -33,15 +33,8 @@ impl TrustedRoot {
     #[cfg(target_os = "macos")]
     fn trust(&self) {
         let file = self.file.to_str().expect("a UTF-8 path");
-        // Changing admin trust settings otherwise waits for a password dialog, even as root, which
-        // a machine with no one at it never answers. This leaves the machine allowing it.
-        privileged(&[
-            "security",
-            "authorizationdb",
-            "write",
-            "com.apple.trust-settings.admin",
-            "allow",
-        ]);
+        // macOS asks an administrator to approve this in a dialog, even under `sudo`, so someone
+        // must be at the machine.
         privileged(&[
             "security",
             "add-trusted-cert",
