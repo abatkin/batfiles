@@ -238,7 +238,8 @@ bundle, `packslip.sigstore.json` unless `bundle` names another asset, must be
 signed for `project` (the forge's host and `OWNER/REPO` by default), by
 `signer` or the signer this machine accepted before, for this release. Only
 then is an asset chosen, among those the bundle signs, and its bytes must have
-the signed name, size, and SHA-256, as well as agree with any other digest.
+the signed name, size, and SHA-256, and agree with the forge's digest, the
+`checksums` entry, and `sha256` wherever those are present or requested.
 
 ```toml
 [remotes.hk]
@@ -334,12 +335,15 @@ be redeclared; declare github.com under another name to reach it without
 credentials. An included manifest's `[forges]` is ignored, as its
 [`[remotes]`](actions/include-remote.md#an-included-manifests-own-remotes) is.
 
-A manifest holds no secret. With `credentials = "git"`, which needs `https://`
-for both URLs, batfiles asks `git credential fill`, without prompting, for the
-origin's host and the path `OWNER/REPO.git` under it, as Git does for a clone.
-The answer goes only to the `api` URL's own scheme, host, and port, never
-across a redirect to another, and is never stored or printed. Without one, the
-requests are anonymous.
+A manifest holds no secret. With `credentials = "git"`, batfiles asks
+`git credential fill`, without prompting, for the origin's host and the path
+`OWNER/REPO.git` under it, as Git does for a clone. The answer goes only to the
+`api` URL's own scheme, host, and port, never across a redirect to another, and
+is never stored or printed. Without one, the requests are anonymous. So that a
+credential reaches only the server it was looked up for, `credentials = "git"`
+needs `https://` for both URLs, and an `api` on the origin's host and port; the
+one pair of hosts trusted as one forge is `https://github.com` with
+`https://api.github.com`.
 
 ## Sources and destinations
 

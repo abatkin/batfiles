@@ -18,6 +18,10 @@ use crate::manifest::template::TemplateString;
 /// The built-in forge, github.com, which a release names unless it says otherwise.
 pub(crate) const GITHUB: &str = "github";
 
+/// Origin and API hosts that are one forge, so a credential looked up for the first may be sent
+/// to the second. Any other forge's API shares its origin's host.
+const TRUSTED_API_HOSTS: [(&str, &str); 1] = [("github.com", "api.github.com")];
+
 /// `release`: a forge release a file or archive remote takes its bytes from.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -145,7 +149,8 @@ pub(crate) struct Forge {
 
 impl Forge {
     /// Check that `id` is not the built-in forge's, that `origin` and `api` are release hosts,
-    /// and that a forge sending credentials names `https://` for both.
+    /// and that a forge sending credentials names `https://` for both, with an `api` on the
+    /// origin's host and port or on a [trusted](TRUSTED_API_HOSTS) API host for it.
     pub fn validate(&self, id: &ItemId) -> Result<(), ManifestError> {
         if id.as_str() == GITHUB {
             return Err(ManifestError::ForgeReserved);
@@ -171,8 +176,28 @@ impl Forge {
                 return Err(ManifestError::ForgeCredentialsNotHttps { record, field });
             }
         }
+        if self.credentials == Credentials::Git && !api_trusted(&self.origin, &self.api) {
+            return Err(ManifestError::ForgeCredentialsElsewhere { record });
+        }
         Ok(())
     }
+}
+
+/// Whether a credential looked up for `origin` may be sent to `api`: both name one host and
+/// port, or a [trusted pair](TRUSTED_API_HOSTS) on the default port. Both are release hosts.
+fn api_trusted(origin: &str, api: &str) -> bool {
+    let authority = |url: &str| {
+        let (_, rest) = url.split_once("://").unwrap_or_default();
+        rest.split('/')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
+    let (origin, api) = (authority(origin), authority(api));
+    origin == api
+        || TRUSTED_API_HOSTS
+            .iter()
+            .any(|(trusted_origin, trusted_api)| origin == *trusted_origin && api == *trusted_api)
 }
 
 /// `credentials`: where a forge's requests get a credential.
@@ -303,14 +328,19 @@ mod tests {
     #[test]
     fn a_forge_sends_credentials_only_over_https_and_never_holds_them() {
         let checked = |name: &str, document: &str| forge(document).validate(&id(name));
-        assert!(
-            checked(
-                "corp",
-                "origin = \"https://ghe.example.com\"\napi = \"https://ghe.example.com/api/v3\"\n\
-                 credentials = \"git\"\n"
-            )
-            .is_ok()
-        );
+        for (origin, api) in [
+            ("https://ghe.example.com", "https://GHE.example.com/api/v3"),
+            ("https://github.com", "https://api.github.com"),
+        ] {
+            assert!(
+                checked(
+                    "corp",
+                    &format!("origin = \"{origin}\"\napi = \"{api}\"\ncredentials = \"git\"\n")
+                )
+                .is_ok(),
+                "{origin} -> {api}"
+            );
+        }
         for (name, document, expected) in [
             (
                 "github",
@@ -327,6 +357,24 @@ mod tests {
                 "corp",
                 "origin = \"https://me:secret@ghe.example.com\"\napi = \"https://ghe.example.com\"\n",
                 "contains credentials",
+            ),
+            (
+                "corp",
+                "origin = \"https://ghe.example.com\"\napi = \"https://api.e.example\"\n\
+                 credentials = \"git\"\n",
+                "forge `corp`: api is not on the origin's host",
+            ),
+            (
+                "corp",
+                "origin = \"https://ghe.example.com\"\napi = \"https://ghe.example.com:8443/api\"\n\
+                 credentials = \"git\"\n",
+                "api is not on the origin's host",
+            ),
+            (
+                "corp",
+                "origin = \"https://e.example\"\napi = \"https://api.github.com\"\n\
+                 credentials = \"git\"\n",
+                "api is not on the origin's host",
             ),
             (
                 "corp",

@@ -60,6 +60,7 @@ pub(crate) enum Policy {
         signer: Option<String>,
         bundle: String,
         project: String,
+        checksums: Option<String>,
         pin: Option<String>,
     },
 }
@@ -242,20 +243,34 @@ impl Expected {
         }
     }
 
-    /// What `resolved`, the release asset carrying `artifact`'s signed name, must be: the
-    /// signed size and SHA-256 as well as the forge's word and the remote's `pin`.
+    /// What `resolved` must be as the artifact `signed` signs under its name: the signed size
+    /// and SHA-256 as well as the forge's word and the remote's `pin`. The bundle must belong
+    /// to `resolved`'s release and sign exactly one artifact of that name.
     pub fn signed(
         resolved: &ResolvedAsset,
         signed: &SignedRelease,
-        artifact: &SignedArtifact,
         pin: Option<&str>,
     ) -> Result<Self, Mismatch> {
-        if resolved.asset.name != artifact.name {
-            return Err(Mismatch::Name {
-                signed: artifact.name.clone(),
-                asset: resolved.asset.name.clone(),
+        if signed.bundle.release != resolved.asset.release {
+            return Err(Mismatch::OtherRelease {
+                bundle: signed.bundle.release.tag.clone(),
+                asset: resolved.asset.release.tag.clone(),
             });
         }
+        let name = &resolved.asset.name;
+        let mut named = signed
+            .artifacts
+            .iter()
+            .filter(|artifact| artifact.name == *name);
+        let artifact = match (named.next(), named.next()) {
+            (Some(artifact), None) => artifact,
+            (first, _) => {
+                return Err(Mismatch::Unsigned {
+                    name: name.clone(),
+                    signed: if first.is_some() { 2 } else { 0 },
+                });
+            }
+        };
         if resolved.size != artifact.size {
             return Err(Mismatch::Size {
                 expected: artifact.size,
@@ -319,8 +334,11 @@ pub(crate) enum Mismatch {
     )]
     NoEvidence,
 
-    #[error("the signed artifact is `{signed}`, not `{asset}`")]
-    Name { signed: String, asset: String },
+    #[error("the signed bundle is release `{bundle}`'s, not release `{asset}`'s")]
+    OtherRelease { bundle: String, asset: String },
+
+    #[error("the signed bundle signs {} artifact named `{name}`", if *.signed == 0 { "no" } else { "more than one" })]
+    Unsigned { name: String, signed: usize },
 
     #[error("it is {actual} bytes, not the {expected} expected")]
     Size { expected: u64, actual: u64 },
@@ -426,9 +444,8 @@ mod tests {
     #[test]
     fn a_signed_artifact_carries_its_name_size_and_digest_into_verification() {
         let signed = signed_release();
-        let artifact = &signed.artifacts[0];
         let candidate = resolved(asset(922_514_152, 7, "v2.15.0", 101, NAME), 4, None);
-        let expected = Expected::signed(&candidate, &signed, artifact, None)
+        let expected = Expected::signed(&candidate, &signed, None)
             .expect("the asset carries the signed name and size");
 
         let verified = expected
@@ -448,18 +465,38 @@ mod tests {
             Err(Mismatch::Size { expected: 4, .. })
         ));
 
-        let renamed = resolved(asset(922_514_152, 7, "v2.15.0", 102, "hk.tar.gz"), 4, None);
+        let unsigned = resolved(asset(922_514_152, 7, "v2.15.0", 102, "hk.tar.gz"), 4, None);
         assert!(matches!(
-            Expected::signed(&renamed, &signed, artifact, None),
-            Err(Mismatch::Name { .. })
+            Expected::signed(&unsigned, &signed, None),
+            Err(Mismatch::Unsigned { signed: 0, .. })
         ));
+        let mut twice = signed_release();
+        twice.artifacts.push(twice.artifacts[0].clone());
+        assert!(matches!(
+            Expected::signed(&candidate, &twice, None),
+            Err(Mismatch::Unsigned { signed: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn a_bundle_vouches_only_for_its_own_release() {
+        let signed = signed_release();
+        for other in [
+            asset(922_514_152, 8, "v2.16.0", 101, NAME),
+            asset(1, 7, "v2.15.0", 101, NAME),
+        ] {
+            let message = Expected::signed(&resolved(other, 4, None), &signed, None)
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains("release `v2.15.0`'s"), "{message}");
+        }
     }
 
     #[test]
     fn every_claim_must_agree_and_one_must_exist() {
         let signed = signed_release();
         let candidate = resolved(asset(922_514_152, 7, "v2.15.0", 101, NAME), 4, Some(OTHER));
-        let expected = Expected::signed(&candidate, &signed, &signed.artifacts[0], None)
+        let expected = Expected::signed(&candidate, &signed, None)
             .expect("the asset carries the signed name and size");
         assert!(
             expected.verify(SIGNED, 4).is_err(),

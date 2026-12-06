@@ -319,6 +319,14 @@ pub(crate) enum ManifestError {
         field: &'static str,
     },
 
+    /// A forge that would send a credential looked up for its origin to another host.
+    #[error(
+        "{record}: api is not on the origin's host and port, so a forge with \
+         `credentials = \"git\"` would send the origin's credential elsewhere; only \
+         https://github.com may name https://api.github.com"
+    )]
+    ForgeCredentialsElsewhere { record: DeclarationName },
+
     /// A `packslip` table under a release not verified by Packslip.
     #[error(
         "{record}: release has a `packslip` table, which applies only with `verify = \"packslip\"`"
