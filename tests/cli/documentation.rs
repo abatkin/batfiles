@@ -3,8 +3,8 @@
 use std::fs;
 
 #[cfg(unix)]
-use super::support::{Member, Reply, Server, tarball};
-use super::support::{Tree, backup_of, stderr_of};
+use super::support::{Member, tarball};
+use super::support::{Reply, Server, Tree, backup_of, stderr_of, stdout_of};
 
 /// The document's TOML examples, in order. Tests select them by position, so a guide gaining or
 /// losing an example fails here until its test is reviewed.
@@ -74,7 +74,7 @@ fn the_first_repository_tutorial_previews_installs_keeps_and_refreshes() {
 
 #[test]
 fn the_machine_guide_selects_work_and_adopts_bootstrap_choices() {
-    let guide = toml_blocks(include_str!("../../docs/guides/machines.md"), 5);
+    let guide = toml_blocks(include_str!("../../docs/guides/machines.md"), 6);
     let tree = Tree::new();
     tree.write_manifest(&format!("{}\n{}", guide[0], guide[1]));
     tree.batfiles().arg("sync").assert().success();
@@ -115,6 +115,65 @@ fn the_machine_guide_selects_work_and_adopts_bootstrap_choices() {
         .assert()
         .success();
     assert!(!tree.disabled_document().contains("work"));
+}
+
+#[test]
+fn the_machine_guide_chooses_an_email_by_case_and_stops_when_work_is_undeclared() {
+    let guide = toml_blocks(include_str!("../../docs/guides/machines.md"), 6);
+    let tree = Tree::new();
+    let git_config = tree.path("gitconfig");
+    fs::write(&git_config, "[user]\n\temail = work@example.com\n").expect("a Git config");
+    // A `corp-profile` of known output ahead of anything on the host's `PATH`. Only macOS
+    // chooses the case that runs it, and only Unix runs a script by its name.
+    let bin = tree.path("bin");
+    fs::create_dir_all(&bin).expect("a fixture directory");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let script = bin.join("corp-profile");
+        fs::write(&script, "#!/bin/sh\nprintf 'corp@example.com'\n").expect("a fixture");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("executable");
+    }
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .expect("a PATH");
+    let batfiles = |args: &[&str]| {
+        let mut command = tree.batfiles();
+        command
+            .args(args)
+            .env("PATH", &path)
+            .env("GIT_CONFIG_GLOBAL", &git_config)
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        stdout_of(&command.assert().success())
+    };
+    let list = || batfiles(&["vars", "list"]);
+
+    tree.write_manifest(&format!("{}\n{}", guide[0], guide[5]));
+    let listing = list();
+    assert!(
+        listing.contains("email = \"me@example.org\" (batfiles.toml, case 3)\n"),
+        "{listing}"
+    );
+    batfiles(&["vars", "set", "work", "true"]);
+    let listing = list();
+    let expected = if cfg!(target_os = "macos") {
+        "email = \"corp@example.com\" (batfiles.toml, case 1, command)\n"
+    } else {
+        "email = \"work@example.com\" (batfiles.toml, case 2, command)\n"
+    };
+    assert!(listing.contains(expected), "{listing}");
+
+    batfiles(&["vars", "unset", "work"]);
+    tree.write_manifest(guide[5]);
+    let listing = list();
+    assert!(
+        listing.contains(
+            "email = no value (batfiles.toml, case 1 when cannot be evaluated: `work` is not \
+             declared)\n"
+        ),
+        "{listing}"
+    );
 }
 
 #[test]
@@ -164,7 +223,7 @@ fn the_composition_guide_uses_remote_sources_and_reports_missing_inclusions() {
 #[cfg(unix)]
 #[test]
 fn the_releases_guide_installs_a_tool_and_follows_its_releases() {
-    let guide = toml_blocks(include_str!("../../docs/guides/releases.md"), 2);
+    let guide = toml_blocks(include_str!("../../docs/guides/releases.md"), 3);
     let latest = "/junegunn/fzf/releases/latest";
     let release = |tag: &str| Reply::Redirect {
         status: 302,
@@ -231,9 +290,50 @@ fn the_releases_guide_installs_a_tool_and_follows_its_releases() {
     );
 
     let tree = Tree::new();
-    tree.write_manifest(guide[1]);
+    tree.write_manifest(guide[2]);
     tree.batfiles()
         .args(["sync", "--dry-run"])
         .assert()
         .success();
+}
+
+/// The releases guide's fork: a variable names the repository's owner, and a machine value
+/// switches it.
+#[test]
+fn the_releases_guide_follows_a_fork_named_by_a_variable() {
+    let guide = toml_blocks(include_str!("../../docs/guides/releases.md"), 3);
+    let release = |owner: &str, tag: &str| {
+        (
+            format!("/{owner}/fzf/releases/latest"),
+            Reply::Redirect {
+                status: 302,
+                location: format!("/{owner}/fzf/releases/tag/{tag}"),
+            },
+        )
+    };
+    let server = Server::serving(vec![
+        release("junegunn", "v0.65.2"),
+        release("my-fork", "v0.65.2-fork"),
+    ]);
+    let declaration = "fzf_tag = { github-release = \"${fzf_owner}/fzf\" }";
+    assert!(guide[1].contains(declaration), "{}", guide[1]);
+    let tree = Tree::new();
+    tree.write_manifest(&guide[1].replace(
+        declaration,
+        &format!(
+            "fzf_tag = {{ github-release = \"${{fzf_owner}}/fzf\", github-url = \"{}\" }}",
+            server.address()
+        ),
+    ));
+    let tag = |args: &[&str]| {
+        let assertion = tree
+            .batfiles()
+            .args(["vars", "eval", "${fzf_tag}"])
+            .args(args)
+            .assert()
+            .success();
+        stdout_of(&assertion)
+    };
+    assert_eq!(tag(&[]), "v0.65.2\n");
+    assert_eq!(tag(&["--var", "fzf_owner=my-fork"]), "v0.65.2-fork\n");
 }

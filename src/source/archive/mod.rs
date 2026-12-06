@@ -61,7 +61,7 @@ pub(crate) enum ArchiveError {
     /// An unsupported archive format, identified when possible.
     #[error(
         "is {saw}, and batfiles unpacks zip archives and tar archives, \
-         plain or compressed with gzip or bzip2"
+         plain or compressed with gzip, bzip2, xz, or zstd"
     )]
     Format { saw: &'static str },
 
@@ -149,7 +149,7 @@ pub(crate) fn extract(
     unpack(&archive, &records, into)
 }
 
-/// Decompress the gzip or bzip2 body in `file`, the complete and verified download from `url`,
+/// Decompress the compressed body in `file`, the complete and verified download from `url`,
 /// into `into`, whose path `built_at` names in diagnostics. A body that is not compressed, or
 /// that decompresses to a tar, is refused. Failure may leave partial content in `into`.
 pub(crate) fn decompress(

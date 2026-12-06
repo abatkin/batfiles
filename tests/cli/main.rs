@@ -18,6 +18,7 @@ mod git_clone_action;
 mod git_remotes;
 mod github_release;
 mod groups;
+mod https;
 mod inclusion;
 mod inclusion_addresses;
 mod inclusion_clone_lists;
@@ -34,12 +35,16 @@ mod surface;
 mod templates;
 mod unzipping;
 mod update;
+mod var_templates;
 mod vars;
+mod vars_eval;
 
 #[cfg(unix)]
 mod conflicts;
 #[cfg(unix)]
 mod dry_run;
+#[cfg(unix)]
+mod dynamic_templates;
 #[cfg(unix)]
 mod dynamic_vars;
 #[cfg(unix)]
@@ -54,5 +59,7 @@ mod remote_origins;
 // Commands run through `sh`.
 #[cfg(unix)]
 mod run_action;
+#[cfg(unix)]
+mod var_cases;
 #[cfg(unix)]
 mod vars_refresh;

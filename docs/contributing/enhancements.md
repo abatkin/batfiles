@@ -25,12 +25,6 @@ not disable its remote's materialization; the remote's own condition controls it
 Destination conflicts already continue under `--no-overwrite`; see the current
 [execution failure policy](../cmdline.md#execution-failures).
 
-## xz and zstd tar archives
-
-Extend [archive format support](../actions/fetch-archive.md#fetch-archive) to tar.xz and
-tar.zst, which are currently refused by name. Evaluate pure-Rust decoders such
-as `lzma-rust2` and `ruzstd`, and add format detection and extraction coverage.
-
 ## Fully qualified Windows host name
 
 Consider exposing the DNS-qualified Windows host name. The current
@@ -42,6 +36,15 @@ unsafe FFI boundary, plus validation on a suitably configured Windows machine.
 Weigh a second fact against changing the existing one: manifests comparing the
 short name would otherwise break.
 
+## Owner-only dynamic cache on Windows
+
+The [dynamic-variable cache](../state.md#dynamic-varstoml-dynamic-variable-cache)
+is owner-only on Unix but gets its directory's default access on Windows, so a
+captured credential in a cache directory that other accounts can read is
+readable by them. Giving the replacement a protected DACL that grants only the
+current user, set before anything is written, needs a Windows API dependency
+and an unsafe FFI boundary. CI's Windows test job can check the resulting ACL.
+
 ## Git command-local overrides
 
 Review support for `GIT_CONFIG_COUNT` values such as one-off proxy or header
@@ -52,16 +55,22 @@ that policy.
 ## Templates in more fields
 
 [Templates](../repoformat.md#templates) cover destinations, fetch and clone
-sources, refs, and digests. Candidates for more:
+sources, refs, digests, `[vars]` values, and inclusion overrides. Candidates
+for more:
 
-- `[vars]` values, so a variable can be built from others. Needs an evaluation
-  order across layers and inclusion scopes, and cycle detection.
 - Clone-list fields: an entry's repository, `ref`, and `dest-name`. Entries are
   read during preparation, so failures and scope need defining there.
-- `include-remote` variable overrides, resolved in the leaf scope before the
-  inclusion's scope is built.
 - Repository-path `source` and `source-dir`. These are checked against declared
   remotes at load, which a templated remote reference would defer.
+
+## Resolve action fields during preparation
+
+An action's [template fields](../repoformat.md#template-fields) are evaluated
+when it is dispatched, so a broken field template fails its record after
+earlier actions have written. Every variable is settled when its scope is
+built, so the fields could be resolved during preparation instead, failing
+before any action writes. A `run` action's fields, evaluated only when its
+trigger fires, need deciding.
 
 ## Per-inclusion variable listings
 
@@ -110,6 +119,26 @@ GitHub publishes a digest for each release asset. A download built from a
 `github-release` tag that follows every new release unattended has no fixed
 `sha256` to pin, but it could be checked against that published digest.
 
+## Signed release bundles
+
+A release can publish a [Packslip](https://packslip.dev/) bundle: a statement,
+signed by the project's own release workflow, of each asset's platform, URL,
+and SHA-256. A file or archive remote could verify the bundle with the
+`packslip` crate, select this host's asset from it, and fetch that asset through
+the shared transfer with the signed digest as its `sha256`. Unlike GitHub's
+published digest, a signature also catches a release asset replaced after
+publication. Few projects publish a bundle.
+
+The crate's verify-only build shares batfiles' AWS-LC crypto provider, but
+still more than doubles the dependency tree and grows the release binary by
+about a fifth, much of it an asynchronous HTTP client that offline
+verification never calls. A slimmer verify-only build, or wider adoption,
+would change that balance. Packslip's
+consumer rules also need state for each remote, holding the repository and
+signing workflow first accepted, and an explicit approval when the signer
+changes. The Sigstore trust root built into the crate ages with the batfiles
+binary.
+
 ## Private repositories
 
 A lookup sends no credentials, and a `github-url` holding any is refused, so a
@@ -128,3 +157,15 @@ reinstall it when its resolved URL changes, as a file or archive remote does.
 `github-release` lookups run one at a time, like commands, so a network that
 drops packets costs up to `timeout` for each declaration. Lookups need no
 ordering and could run concurrently.
+
+## Checking macOS's trust store in CI
+
+CI checks that a privately trusted CA is accepted with no batfiles setting on
+Linux, in the pristine-machine container, and on Windows, with
+`task test:trust-store`. Nothing checks it on macOS, nor any HTTPS fetch there:
+a hosted macOS runner cannot trust the test CA, because macOS asks someone to
+approve the change in a dialog even under `sudo`, and the macOS 15 runner refuses
+the authorization-database change that once skipped it. A self-hosted Mac whose
+management profile allows trust changes could run that task on every change.
+Until then, it runs by hand on a disposable Mac, with someone to approve the
+dialog.

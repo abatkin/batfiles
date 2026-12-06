@@ -47,13 +47,16 @@ pub(crate) fn excluded(
     remotes: &BTreeMap<ItemId, Remote>,
     bindings: &Bindings<'_>,
 ) -> BTreeMap<ItemId, Exclusion> {
-    remotes
-        .iter()
-        .filter_map(|(id, remote)| {
-            let exclusion = remote.gate()?.exclusion(bindings, Some(NOT_MATERIALIZED))?;
-            Some((id.clone(), exclusion))
-        })
-        .collect()
+    let mut excluded = BTreeMap::new();
+    for (id, remote) in remotes {
+        let Some(gate) = remote.gate() else {
+            continue;
+        };
+        if let Some(exclusion) = gate.exclusion(bindings, Some(NOT_MATERIALIZED)) {
+            excluded.insert(id.clone(), exclusion);
+        }
+    }
+    excluded
 }
 
 /// Materialize admitted remotes in ID order. Update Git clones; fetch missing or changed
@@ -409,8 +412,6 @@ fn decide(
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use super::*;
     use crate::env::Environment;
     use crate::manifest::condition::HostNamespaces;
@@ -423,14 +424,16 @@ mod tests {
         stamp: impl Fn(T, &Resolver<'_, '_>) -> Result<Stamp, Error>,
     ) -> Stamp {
         let version = VarName::try_from("version".to_owned()).expect("valid name");
-        let scope = Rc::new(VarScope::stack(
+        let host =
+            HostNamespaces::capture(&Environment::from_pairs(std::iter::empty::<(&str, &str)>()));
+        let scope = VarScope::layered(
             BTreeMap::from([(version, VarValue::Static("1.2".to_owned()))]),
             BTreeMap::new(),
             BTreeMap::new(),
             &[],
-        ));
-        let host =
-            HostNamespaces::capture(&Environment::from_pairs(std::iter::empty::<(&str, &str)>()));
+            &host,
+        )
+        .expect("literal values prime");
         let bindings = Bindings::new(&scope, &host);
         let fields = Resolver::new("remote core", &bindings, EnvAccess::Allowed);
         stamp(remote, &fields).expect("the remote's templates resolve")

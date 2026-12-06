@@ -63,7 +63,7 @@ fn a_candidate_is_adopted_and_the_synchronization_passes_it_over() {
     let tree = Tree::roots();
     let origin = origin_with(
         "[[default-disabled.actions]]\nid = \"p10k\"\n\n\
-         [[default-disabled.groups]]\ngroup = \"gui\"\n",
+         [[default-disabled.groups]]\nid = \"gui\"\n",
     );
 
     let assertion = cloning(&tree, &origin).assert().success();
@@ -81,6 +81,34 @@ fn a_candidate_is_adopted_and_the_synchronization_passes_it_over() {
     ] {
         assert!(stderr.contains(expected), "no `{expected}` in:\n{stderr}");
     }
+}
+
+#[test]
+fn the_compact_lists_are_adopted_like_records() {
+    let origin = origin_with(
+        r#"[default-disabled]
+actions = ["p10k", { id = "zshrc", when = "slow" }]
+groups = ["gui"]
+"#,
+    );
+
+    let slow = Tree::roots();
+    cloning(&slow, &origin)
+        .args(["--var", "slow=true"])
+        .assert()
+        .success();
+    assert_eq!(installed(&slow), Vec::<&str>::new());
+    assert_eq!(
+        slow.disabled_document(),
+        "actions = [\"p10k\", \"zshrc\"]\ngroups = [\"gui\"]\n"
+    );
+
+    let quick = Tree::roots();
+    cloning(&quick, &origin)
+        .args(["--var", "slow=false"])
+        .assert()
+        .success();
+    assert_eq!(installed(&quick), ["zshrc"]);
 }
 
 #[test]

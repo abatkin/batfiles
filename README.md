@@ -124,6 +124,9 @@ Supported actions: `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `
 | Run a command once, on a schedule, or after something changes | `run`, with its success recorded in [`runs.toml`](docs/state.md#runstoml-run-action-history) |
 | Choose content per machine | Groups, persistent disables, run-only skips, variables and conditions |
 | Vary paths and URLs per machine | [Templates](docs/repoformat.md#templates) such as `dest = "~/.cache/${facts.os}"` |
+| Build one value from others | [`[vars]` values](docs/repoformat.md#variables) are templates too, such as `email = "me@${profile}.example.com"` |
+| Choose a value by condition | A variable's [`cases`](docs/repoformat.md#variables-chosen-by-case) take the first whose `when` holds: a string, a command, or a release lookup |
+| Check a value before relying on it | [`vars eval`](docs/commands/vars.md#vars-eval) evaluates a template against this machine; [`facts list`](docs/commands/facts.md#facts-list) prints its host facts |
 | Discover machine values | Cached [dynamic variables](docs/repoformat.md#dynamic-variables) |
 | Follow a project's GitHub releases | A [`github-release`](docs/repoformat.md#github-release-declarations) variable holding the latest tag, in a download URL |
 

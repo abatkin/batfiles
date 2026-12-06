@@ -108,6 +108,14 @@ included remote [vars]
 An empty string overrides a lower value. Repeated `--var` assignments use the
 last value. Execution commands merge these layers in real and dry runs.
 
+Precedence picks one declaration for each name before any value is computed. A
+manifest's `[vars]` values and an inclusion's `vars` overrides are
+[templates](repoformat.md#variables); `vars.toml`, `BATFILES_VAR_*`, and `--var`
+values are literal text. A template reads the final values of the variables it
+names, and one a higher layer overrides is never evaluated. A variable is
+resolved once, in the scope where it is declared, when that scope is built; see
+[when a template is evaluated](repoformat.md#when-a-template-is-evaluated).
+
 | Scope | Decides | Layers used |
 | --- | --- | --- |
 | **Leaf scope** | Leaf actions and entries, inclusion conditions, remote conditions | Leaf `[vars]`, machine, environment, CLI |
@@ -115,16 +123,52 @@ last value. Execution commands merge these layers in real and dry runs.
 
 Each opened inclusion has a separate scope, even when two include the same
 remote. Its values never affect the leaf, another inclusion, or its own gate.
+The inclusion's scope resolves only its remote's `[vars]` and its own `vars`
+overrides. Every other variable keeps the value the leaf scope gave it, or the
+leaf's reason for having [no value](repoformat.md#variables-with-no-value). For
+example, the leaf declares `profile = "personal"` and
+`email = "me@${profile}"`, and an inclusion sets `vars = { profile = "work" }`:
+
+- a contributed record reads `work` from `${profile}` and `me@personal` from
+  `${email}`;
+- the remote's `label = "team-${profile}"` reads the override and is
+  `team-work`.
+
+A leaf template reads a variable only the remote declares as undeclared, and
+the inclusion keeps that result even where `team` itself has a value. A bare
+`${team}` leaves the leaf's `greeting = "hi-${team}"` with no value, and the
+inclusion keeps that reason (`` `team` is not declared ``); `${vars.team}`
+reads as empty, so the leaf's `label = "team-${vars.team}"` is `team-` in both
+scopes. See [variables with no value](repoformat.md#variables-with-no-value).
+A remote's variable can read a leaf variable that reads a name of its own; it
+then reads the leaf's value or reason, so this is not a cycle.
+
+The inclusion's `vars` overrides are evaluated once, in the leaf scope, when the
+inclusion opens, and the result is bound in the inclusion. So
+`profile = "${profile}-corp"` extends the leaf's `profile`; see
+[variables for one inclusion](actions/include-remote.md#variables-for-one-inclusion).
 
 A dynamic declaration, a command or a `github-release` lookup, belongs to its
-declaring manifest's layer. A remote command that is not
+declaring manifest's layer, and its [fields](repoformat.md#templated-fields)
+follow the same scope rule as a template. A leaf declaration resolves once, in
+the leaf scope, and every inclusion keeps its result, even one that overrides a
+variable a field reads: a leaf `repo_mail` reading `${dotdir}` runs once, with
+the leaf's `dotdir`. A remote's declaration resolves in each inclusion's scope,
+reading that inclusion's overrides, and runs in the remote's materialization.
+A leaf field reading a name only the remote declares sees it as undeclared, as
+a leaf template does: a bare `${dotdir}` leaves the declaration with no value,
+and it never runs, while `${vars.dotdir}` reads as empty and the command runs
+with an empty argument. A remote command that is not
 [allowed](repoformat.md#git) declares nothing; a remote's lookups need no
-permission. A declaration producing no value still overrides lower layers and
-reads as the empty string. A higher layer is how one machine pins a value, such
-as `--var fzf_tag=v0.60.0`.
+permission. A variable [chosen by case](repoformat.md#variables-chosen-by-case)
+follows the same scope rule: its guards and its chosen case are evaluated
+where it is declared. A declaration producing no value still overrides lower layers and
+has [no value](repoformat.md#variables-with-no-value). A higher layer is how one
+machine pins a value, such as `--var fzf_tag=v0.60.0`; the overridden
+declaration then never runs.
 
 Malformed or unreadable `vars.toml` fails merging; so does a malformed dynamic
-cache when a declaration needs it. Inspect values and origins with
+cache when a declaration in force needs it. Inspect values and origins with
 [`vars list` or `-vv`](commands/vars.md#vars-list).
 
 ## How dynamic commands are run
@@ -133,14 +177,18 @@ These rules also govern a [`run` action's](actions/run.md#how-the-command-runs)
 command, except where its page says otherwise.
 
 Dynamic commands run as the invoking user without a sandbox, in real and dry
-runs. They inherit batfiles' environment; resolved variables are not exported.
-Their working directory is the declaring repository's root: the leaf or remote
-materialization.
+runs. They inherit batfiles' environment; resolved variables are not exported,
+though a field can write one into the command. Their working directory is the
+declaring repository's root: the leaf or remote materialization.
+
+The command and each list element are
+[templates](repoformat.md#templated-fields), resolved before it runs; the
+resolved text is what launches.
 
 | Declaration | Launch |
 | --- | --- |
 | String | `sh -c` on Unix; on Windows, `cmd /S /C` with the string quoted, so `cmd` reads it as written |
-| List of strings | Direct program and arguments, without a shell |
+| List of strings | Direct program and arguments, without a shell; each resolved element is one argument |
 
 A relative program with a directory part, such as `./bin/setup`, is found from
 the working directory. A bare name, such as `git`, is looked up on `PATH` as
@@ -148,7 +196,11 @@ usual.
 
 The login shell and its startup files are not used. Standard input is closed.
 Standard error is inherited verbatim, or disconnected under `--quiet`;
-batfiles' own failure warnings remain visible.
+batfiles' own failure warnings remain visible. Every declaration in force is
+[resolved](state.md#when-declarations-are-evaluated), including one nothing
+reads, and its command runs whenever the cache policy calls for a capture. So a
+command's own diagnostic, such as `sh: op: not found`, can appear where batfiles
+warns of nothing for a variable left with no value.
 
 | Capture | Result |
 | --- | --- |
@@ -180,7 +232,7 @@ GET <github-url>/OWNER/REPO/releases/latest
 
 `<github-url>` is the declaration's resolved
 [`github-url`](repoformat.md#the-github-url-field), `https://github.com` by
-default. The request follows the shared
+default, and `OWNER/REPO` its resolved `github-release`. The request follows the shared
 [transfer's](repoformat.md#the-transfer-both-fetching-actions-share) proxy and
 TLS trust rules, and sends no credentials, so it sees only public repositories;
 a `github-url` holding any is refused rather than sent. It runs no code, and
@@ -205,9 +257,11 @@ the `Location` is not checked against the host or repository asked.
 | An empty tag, or one that is not UTF-8 | The tag is unusable |
 
 A renamed repository's redirect is not followed: the manifest should name its
-current home. A `github-url` that fails to evaluate or resolves to an invalid
-URL also fails the lookup. Reasons are ASCII, and quote server-supplied text
-only when it is printable ASCII. [Cache rules](state.md#freshness-and-refresh-behavior)
+current home. A field that fails to evaluate or resolves to an invalid value
+makes no lookup at all, and the variable has
+[no value](repoformat.md#templated-fields). Reasons are ASCII. They may quote
+the resolved repository and the transport's error, which can hold the URL
+asked, and quote server-supplied text only when it is printable ASCII. [Cache rules](state.md#freshness-and-refresh-behavior)
 define what a failed lookup falls back on.
 
 `timeout`, ten seconds by default, bounds the whole lookup rather than each
@@ -228,7 +282,8 @@ Member and index access both work: `facts.os` or `facts["os"]`.
 | `facts.hostname` | Platform-reported host name |
 
 Unknown keys return the empty string; later versions may add keys. macOS uses
-`macos`, not `darwin`.
+`macos`, not `darwin`. [`facts list`](commands/facts.md#facts-list) prints this
+machine's values.
 
 On Unix, the hostname retains any configured domain: `silver.example.net` is
 not truncated to `silver`. On Windows it is the short physical DNS hostname,
@@ -240,13 +295,13 @@ separately. A qualified Windows name is tracked in
 ## Host environment
 
 `env` exposes the captured process environment as read-only strings, separate
-from user variables, to [conditions](repoformat.md#conditions),
-[templates](repoformat.md#templates), and a `github-release` declaration's
-[`github-url`](repoformat.md#the-github-url-field) (in an included manifest,
-only with
+from user variables, to [conditions](repoformat.md#conditions) and
+[templates](repoformat.md#templates), including a dynamic declaration's
+[fields](repoformat.md#templated-fields) (in an included manifest, only with
 [permission](actions/include-remote.md#templates-and-the-host-environment)).
 An unset key is the empty string. Use member syntax for
-identifier-compatible names or index syntax for any name:
+identifier-compatible names or index syntax with any expression that evaluates
+to a string:
 
 ```toml
 when = "env.HOME != ''"
@@ -262,10 +317,10 @@ Commands resolve only the roots they need:
 
 | Commands | Roots |
 | --- | --- |
-| Enable/disable commands; `vars set`, `get`, `unset`, `list --machine-only` | Config and cache |
+| Enable/disable commands; `vars set`, `get`, `unset`, `refresh`, `list --machine-only`, `eval --no-manifest-vars` | Config and cache |
 | `sync`, apply commands, `clone` | Repository, home, config, cache, state |
-| Normal `vars list`, `vars refresh` | Repository, home, config, cache |
-| `init`, `version`, `update` | None |
+| Normal `vars list`, `vars eval` | Repository, home, config, cache |
+| `init`, `version`, `update`, `facts list` | None |
 
 `init` separately checks the OS home to refuse initialization directly in it;
 see [`init`](commands/init.md#init).

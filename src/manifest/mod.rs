@@ -28,34 +28,41 @@ use crate::filesystem::tomlfile;
 use crate::manifest::actions::Action;
 use crate::manifest::check::{check_conditions, check_included_source, check_var};
 use crate::manifest::default_disabled::DefaultDisabled;
-use crate::manifest::item::{ItemId, ItemKind};
+use crate::manifest::item::{ItemAddress, ItemId, ItemKind};
 use crate::manifest::remote::Remote;
 use crate::manifest::vars::VarSpec;
 use crate::vars::name::VarName;
 
 pub(crate) use crate::manifest::check::ManifestError;
 
-/// What a manifest declares, as validation errors name it: a one-based position for actions and
-/// bootstrap candidates, or a remote ID.
+/// What a manifest declares, as validation errors name it: a one-based position for actions, a
+/// bootstrap candidate's kind and address, a remote ID, or a variable name.
 #[derive(Debug, Clone)]
 pub(crate) enum DeclarationName {
     /// An action, by its one-based position in `[[actions]]`.
     Action(usize),
-    /// A `[default-disabled]` candidate, by its array and one-based position.
-    Candidate { kind: ItemKind, number: usize },
+    /// A `[default-disabled]` candidate, by its list and the address it names.
+    Candidate {
+        kind: ItemKind,
+        address: ItemAddress,
+    },
     /// A `[remotes]` entry, by the ID it was declared under.
     Remote(ItemId),
     /// A `[vars]` entry, by its name.
     Var(VarName),
+    /// One case of a `[vars]` entry, by the entry's name and the case's one-based position.
+    /// The name is boxed to keep this enum, and every error naming a record, small.
+    VarCase { name: Box<VarName>, case: usize },
 }
 
 impl fmt::Display for DeclarationName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Action(number) => write!(f, "action {number}"),
-            Self::Candidate { kind, number } => write!(f, "default-disabled {kind} {number}"),
+            Self::Candidate { kind, address } => write!(f, "default-disabled {kind} `{address}`"),
             Self::Remote(id) => write!(f, "remote `{id}`"),
             Self::Var(name) => write!(f, "variable `{name}`"),
+            Self::VarCase { name, case } => write!(f, "variable `{name}` case {case}"),
         }
     }
 }
@@ -171,7 +178,7 @@ impl Manifest {
             action.validate(&record, &positions, &self.remotes, read_as)?;
         }
         for (name, spec) in &self.vars {
-            check_var(spec, &DeclarationName::Var(name.clone()))?;
+            check_var(spec, name)?;
         }
         self.default_disabled.validate()
     }

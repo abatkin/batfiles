@@ -65,8 +65,8 @@ batfiles vars list
 
 A lookup is a network request, made whenever the cached tag is stale by any
 command that resolves variables, including a dry run. When it fails, as it does offline, the
-last cached tag is used, with a warning; with nothing cached, the variable is
-empty and the download fails. See
+last cached tag is used, with a warning; with nothing cached, the variable has
+no value, `vars list` shows why, and the download fails. See
 [how a lookup is made](../environment.md#how-github-release-lookups-are-made).
 
 ## Why a remote upgrades and a download action does not
@@ -92,6 +92,33 @@ batfiles vars set fzf_tag v0.60.0
 Use `--var fzf_tag=v0.60.0` for one run instead, or `vars unset fzf_tag` to
 follow the latest again. See
 [variable precedence](../environment.md#variable-precedence).
+
+## Follow a fork, or another host
+
+The repository and host are templates, so a variable can choose them. To
+follow a fork on one machine, name its owner in a variable and override it
+there:
+
+```toml
+[vars]
+fzf_owner = "junegunn"
+fzf_tag = { github-release = "${fzf_owner}/fzf" }
+```
+
+```sh
+batfiles vars set fzf_owner my-fork
+```
+
+The next `sync` looks up the fork's latest release. The cache keeps a tag for
+each repository asked, so switching back serves the original's tag until it
+is stale. The download URL must name the fork too: write
+`${fzf_owner}` into the remote's `url` as well.
+
+A GitHub Enterprise Server host can come from a variable the same way, such as
+`github-url = "${ghe_host}"`, or straight from the environment, as
+`github-url = "${env.GHE_URL}"`. A host that resolves to no valid URL leaves the
+variable with no value, and `vars list` says why; see
+[templated fields](../repoformat.md#templated-fields).
 
 ## When the asset name has no version
 

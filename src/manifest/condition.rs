@@ -1,32 +1,38 @@
 //! Parse and evaluate `when`/`unless` conditions using [Batfiles truthiness
-//! rules](../../docs/repoformat.md#conditions). Bare identifiers require declared variables;
-//! missing namespace keys return empty strings. Evaluation uses inputs captured by
+//! rules](../../docs/repoformat.md#conditions). Bare identifiers require declared variables
+//! with values; missing namespace keys return empty strings. Evaluation uses inputs captured by
 //! [`HostNamespaces::capture`] and performs no I/O.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Range;
 use std::rc::Rc;
 
 use serde::Deserialize;
 use simple_expressions::evaluator::{Evaluator, VariableResolver};
 use simple_expressions::parser::parse_expression;
 use simple_expressions::types::coerce::{Coercions, Number, STANDARD};
-use simple_expressions::types::error::{Error as ExpressionError, Result as ExpressionResult};
-use simple_expressions::types::expression::Expr;
+use simple_expressions::types::error::{
+    Error as ExpressionError, ErrorKind, Location, Result as ExpressionResult,
+};
+use simple_expressions::types::expression::Expression;
 use simple_expressions::types::object::Object;
 use simple_expressions::types::primitive::Primitive;
+use simple_expressions::types::reference::{Accessor, Reference};
 use simple_expressions::types::value::Value;
 
 use crate::env::Environment;
 use crate::output::{Reporter, quoted_value};
-use crate::vars::scope::VarScope;
+use crate::vars::scope::{NoValue, VarScope};
 
 /// The reserved namespace of host facts.
 const FACTS: &str = "facts";
 /// The reserved namespace of host environment variables.
 const ENV: &str = "env";
-/// Reserved namespace for user variables; missing keys return empty strings.
+/// Reserved namespace for user variables; missing keys and variables with no value return empty
+/// strings.
 const VARS: &str = "vars";
 
 /// A condition, parsed as it is read. A condition that does not parse is kept with its error,
@@ -35,7 +41,7 @@ const VARS: &str = "vars";
 #[serde(from = "String")]
 pub(crate) struct Condition {
     source: String,
-    parsed: Result<Expr, SyntaxError>,
+    parsed: Result<Expression, SyntaxError>,
 }
 
 impl Condition {
@@ -55,13 +61,76 @@ impl Condition {
     pub fn syntax(&self) -> Result<(), &SyntaxError> {
         self.parsed.as_ref().map(|_| ())
     }
+
+    /// The variables the condition reads by name, sorted. `env` and `facts` are not variables.
+    /// None if it does not parse.
+    pub fn variables(&self) -> BTreeSet<&str> {
+        self.parsed
+            .iter()
+            .flat_map(Expression::references)
+            .filter_map(|reference| variable(&reference))
+            .collect()
+    }
+
+    /// Whether the condition holds against `bindings`.
+    pub fn holds(&self, bindings: &Bindings<'_>) -> Result<bool, EvalError> {
+        eval(self, bindings)
+    }
 }
+
+/// Two conditions are equal when they are written alike.
+impl PartialEq for Condition {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
+}
+
+impl Eq for Condition {}
 
 impl From<String> for Condition {
     fn from(source: String) -> Self {
         let parsed = parse_expression(&source)
-            .map_err(|error| SyntaxError::new("condition", &source, &error));
+            .map_err(|error| SyntaxError::new("condition", &source, &error))
+            .and_then(|expression| {
+                check_vars("condition", &source, expression.references())?;
+                Ok(expression)
+            });
         Self { source, parsed }
+    }
+}
+
+/// Refuse the first reference among `references`, found in `source`, a `what`, that reads
+/// `vars` other than as `vars.<name>` or `vars['<name>']`: indexed by an expression or an
+/// integer, or used as a value. Every read of a variable then names it in the text.
+pub(super) fn check_vars<'a>(
+    what: &'static str,
+    source: &str,
+    references: impl IntoIterator<Item = Reference<'a>>,
+) -> Result<(), SyntaxError> {
+    match references
+        .into_iter()
+        .find(|reference| reference.root() == VARS && variable(reference).is_none())
+    {
+        Some(reference) => Err(SyntaxError::unnamed_vars(
+            what,
+            source,
+            reference.span(),
+            reference.root_span().start,
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The variable `reference` reads by name: the name after `vars`, or a bare name. `None` for
+/// `env` and `facts`, and for `vars` not followed by a name, which [`check_vars`] refuses.
+pub(super) fn variable<'a>(reference: &Reference<'a>) -> Option<&'a str> {
+    match reference.root() {
+        ENV | FACTS => None,
+        VARS => match reference.path().first() {
+            Some(Accessor::Member(name) | Accessor::Key(name)) => Some(name),
+            _ => None,
+        },
+        name => Some(name),
     }
 }
 
@@ -214,6 +283,16 @@ pub(crate) struct Position {
     pub column: usize,
 }
 
+/// Where the library located an error, without its source snippet.
+impl From<&Location> for Position {
+    fn from(location: &Location) -> Self {
+        Self {
+            line: location.line,
+            column: location.column,
+        }
+    }
+}
+
 /// `line L, character C`, or `character C` on the first line.
 impl fmt::Display for Position {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -225,31 +304,63 @@ impl fmt::Display for Position {
 }
 
 impl SyntaxError {
+    /// A read of `vars`, written as `span` in `candidate`, a `what`, that does not name a
+    /// variable. The position is that of `vars` itself, which starts at byte `start`.
+    fn unnamed_vars(what: &'static str, candidate: &str, span: Range<usize>, start: usize) -> Self {
+        let before = &candidate[..start];
+        let position = Position {
+            line: before.matches('\n').count() + 1,
+            column: before
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .count()
+                + 1,
+        };
+        let message = format!(
+            "`{}` must name a variable: write `vars.<name>` or `vars['<name>']`; `vars` cannot \
+             be indexed by an expression or used as a value",
+            escape_controls(&candidate[span])
+        );
+        Self {
+            what,
+            candidate: candidate.to_owned(),
+            position: Some(position),
+            message,
+        }
+    }
+
     /// The parse `error` in `candidate`, which was meant to be a `what`.
     pub(super) fn new(what: &'static str, candidate: &str, error: &ExpressionError) -> Self {
-        // Non-parse errors have no position but still retain their message.
-        let (position, message) = match error {
-            ExpressionError::ParseError {
-                line,
-                column,
-                message,
-                ..
-            } => (
-                Some(Position {
-                    line: *line,
-                    column: *column,
-                }),
-                message.clone(),
-            ),
-            other => (None, other.to_string()),
+        // The parser's message can quote the input, control characters included.
+        let message = match error.kind() {
+            ErrorKind::Parse(message) => escape_controls(message),
+            _ => UNPARSEABLE.to_owned(),
         };
         Self {
             what,
             candidate: candidate.to_owned(),
-            position,
+            position: error.location().map(Position::from),
             message,
         }
     }
+}
+
+/// The message for a parse failure of a kind batfiles does not know.
+const UNPARSEABLE: &str = "it cannot be parsed";
+
+/// `text` with each control character escaped, so it stays on one line.
+fn escape_controls(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() {
+            escaped.extend(character.escape_debug());
+        } else {
+            escaped.push(character);
+        }
+    }
+    escaped
 }
 
 impl SyntaxError {
@@ -279,7 +390,8 @@ impl fmt::Display for SyntaxError {
 impl std::error::Error for SyntaxError {}
 
 /// Host facts and environment values captured once per invocation for condition evaluation. See
-/// [host facts](../../docs/environment.md#host-facts).
+/// [host facts](../../docs/environment.md#host-facts). Clones share what was captured.
+#[derive(Clone)]
 pub(crate) struct HostNamespaces {
     facts: Value,
     env: Value,
@@ -298,9 +410,9 @@ impl HostNamespaces {
     }
 }
 
-/// Capture the host OS, architecture, family, and hostname. Use the platform hostname without
-/// truncating at a dot.
-fn facts() -> BTreeMap<String, String> {
+/// Capture the host OS, architecture, family, and hostname, keyed by the names `facts` reads
+/// them by. Use the platform hostname without truncating at a dot.
+pub(crate) fn facts() -> BTreeMap<String, String> {
     BTreeMap::from([
         ("os".to_owned(), std::env::consts::OS.to_owned()),
         ("arch".to_owned(), std::env::consts::ARCH.to_owned()),
@@ -312,40 +424,78 @@ fn facts() -> BTreeMap<String, String> {
     ])
 }
 
-/// Variable scope and captured host namespaces used to evaluate conditions.
+/// Variable scope and captured host namespaces used to evaluate conditions, and the variables
+/// read through them.
 pub(crate) struct Bindings<'a> {
     scope: Rc<VarScope>,
     /// The captured `facts` and `env` namespaces.
     host: &'a HostNamespaces,
     /// The `vars` namespace, backed by the same scope as bare-identifier lookup.
     vars_namespace: Value,
+    /// Each name read by bare name or through `vars`, shared with the `vars` namespace.
+    reads: Rc<RefCell<BTreeSet<String>>>,
 }
 
 impl<'a> Bindings<'a> {
     /// Bind variables and captured host namespaces for evaluation.
     /// Bare identifiers and the `vars` namespace share the same variable scope.
     pub fn new(scope: &Rc<VarScope>, host: &'a HostNamespaces) -> Self {
-        let vars_namespace = Rc::clone(scope);
+        let reads: Rc<RefCell<BTreeSet<String>>> = Rc::default();
+        let vars_scope = Rc::clone(scope);
+        let vars_reads = Rc::clone(&reads);
         Self {
             scope: Rc::clone(scope),
             host,
             vars_namespace: Namespace::value(VARS, move |key| {
-                vars_namespace.get(key).unwrap_or_default().to_owned()
+                vars_reads.borrow_mut().insert(key.to_owned());
+                vars_scope
+                    .lookup(key)
+                    .and_then(Result::ok)
+                    .unwrap_or_default()
             }),
+            reads,
+        }
+    }
+
+    /// Every variable name read through these bindings so far, by bare name or through `vars`,
+    /// declared or not. `facts`, `env`, and `vars` themselves are not variables.
+    pub fn reads(&self) -> BTreeSet<String> {
+        self.reads.borrow().clone()
+    }
+
+    /// Classify an evaluator error raised against these bindings: a bare name that is declared
+    /// but has no value is [`EvalError::NoValue`], not [`EvalError::Undeclared`].
+    pub(super) fn eval_error(&self, error: &ExpressionError) -> EvalError {
+        match error.kind() {
+            ErrorKind::ResolveFailed(name) => match self.scope.no_value(name) {
+                Some(reason) => EvalError::NoValue {
+                    name: name.clone(),
+                    reason,
+                },
+                None => EvalError::Undeclared { name: name.clone() },
+            },
+            _ => EvalError::from_expression(error),
         }
     }
 }
 
-/// Resolve reserved namespaces and declared variables; return `None` for undeclared names.
+/// Resolve reserved namespaces and declared variables with values; return `None` for undeclared
+/// names and for variables with no value.
 impl VariableResolver for Bindings<'_> {
     fn resolve(&self, name: &str) -> Option<Value> {
         match name {
             FACTS => Some(self.host.facts.clone()),
             ENV => Some(self.host.env.clone()),
             VARS => Some(self.vars_namespace.clone()),
-            // `None` becomes the evaluator's `ResolveFailed`, reported as
-            // [`EvalError::Undeclared`].
-            _ => self.scope.get(name).map(|value| string(value.to_owned())),
+            // `None` becomes the evaluator's `ResolveFailed`, which [`Bindings::eval_error`]
+            // classifies.
+            _ => {
+                self.reads.borrow_mut().insert(name.to_owned());
+                match self.scope.lookup(name)? {
+                    Ok(value) => Some(string(value)),
+                    Err(_) => None,
+                }
+            }
         }
     }
 }
@@ -419,9 +569,9 @@ impl Coercions for BatfilesCoercions {
             Value::Primitive(Primitive::Str(text)) => match text.as_str() {
                 "true" | "1" | "yes" | "on" => Ok(true),
                 "false" | "0" | "no" | "off" | "" => Ok(false),
-                _ => Err(ExpressionError::EvaluationFailed(NOT_BOOLEAN.to_owned())),
+                _ => Err(ErrorKind::Custom(NOT_BOOLEAN.to_owned()).into()),
             },
-            Value::Object(_) => Err(ExpressionError::EvaluationFailed(NOT_BOOLEAN.to_owned())),
+            Value::Object(_) => Err(ErrorKind::Custom(NOT_BOOLEAN.to_owned()).into()),
         }
     }
 
@@ -429,6 +579,12 @@ impl Coercions for BatfilesCoercions {
     fn to_number(&self, value: &Value) -> ExpressionResult<Number> {
         STANDARD.to_number(value)
     }
+}
+
+/// How a condition reading a variable that holds `text` would take it: `None` when `text` is
+/// outside the truthiness table, which is an evaluation failure.
+pub(crate) fn truthiness(text: &str) -> Option<bool> {
+    COERCIONS.to_bool(&string(text.to_owned())).ok()
 }
 
 /// Diagnostic for unsupported boolean values. Never include the value, which may contain
@@ -449,7 +605,7 @@ fn eval(condition: &Condition, bindings: &Bindings<'_>) -> Result<bool, EvalErro
     let evaluator = Evaluator::new_with_coercions(bindings, &COERCIONS);
     let value = evaluator
         .evaluate(expr)
-        .map_err(|error| EvalError::from_expression(&error))?;
+        .map_err(|error| bindings.eval_error(&error))?;
 
     // The same policy the evaluator applies inside `!`, `&&`, and `||`.
     COERCIONS.to_bool(&value).map_err(|_| EvalError::NotBoolean)
@@ -461,6 +617,9 @@ fn eval(condition: &Condition, bindings: &Bindings<'_>) -> Result<bool, EvalErro
 pub(crate) enum EvalError {
     /// A bare identifier that no layer declares.
     Undeclared { name: String },
+    /// A bare identifier whose winning declaration has no value, and why: a reason that names
+    /// variables, never values.
+    NoValue { name: String, reason: NoValue },
     /// The condition's own value is outside the truthiness table.
     NotBoolean,
     /// Any other evaluator error, such as a divide by zero, an index out of
@@ -472,22 +631,23 @@ pub(crate) enum EvalError {
 impl EvalError {
     /// Classify an evaluator error. A key, index, or operand computed at run time may come
     /// from a variable or the host environment, so the message never carries one.
-    pub(super) fn from_expression(error: &ExpressionError) -> Self {
-        let message = match error {
-            ExpressionError::ResolveFailed(name) => return Self::Undeclared { name: name.clone() },
-            // Use the message without the evaluator's "evaluation failed:" prefix.
+    fn from_expression(error: &ExpressionError) -> Self {
+        let kind = error.kind();
+        let message = match kind {
+            ErrorKind::ResolveFailed(name) => return Self::Undeclared { name: name.clone() },
             // Batfiles and the evaluator build these from fixed text.
-            ExpressionError::EvaluationFailed(message) => message.clone(),
-            // These name only types, operators, and members written in the expression.
-            ExpressionError::NotCallable
-            | ExpressionError::TypeMismatch(_)
-            | ExpressionError::NotCoercible { .. }
-            | ExpressionError::DivideByZero
-            | ExpressionError::IntegerOverflow { .. }
-            | ExpressionError::UnknownMember { .. } => error.to_string(),
-            ExpressionError::NoSuchKey(_) => NO_SUCH_KEY.to_owned(),
-            ExpressionError::IndexOutOfBounds { .. } => INDEX_OUT_OF_RANGE.to_owned(),
-            ExpressionError::NotIndexable(_) => NOT_INDEXABLE.to_owned(),
+            ErrorKind::Custom(message) => message.clone(),
+            // These name only types, operators, and members written in the expression. The
+            // kind's own message omits the location and source snippet.
+            ErrorKind::NotCallable
+            | ErrorKind::TypeMismatch(_)
+            | ErrorKind::NotCoercible { .. }
+            | ErrorKind::DivideByZero
+            | ErrorKind::IntegerOverflow { .. }
+            | ErrorKind::UnknownMember { .. } => kind.to_string(),
+            ErrorKind::NoSuchKey(_) => NO_SUCH_KEY.to_owned(),
+            ErrorKind::IndexOutOfBounds { .. } => INDEX_OUT_OF_RANGE.to_owned(),
+            ErrorKind::NotIndexable(_) => NOT_INDEXABLE.to_owned(),
             // An error kind this list does not know may carry a value.
             _ => UNKNOWN_FAILURE.to_owned(),
         };
@@ -511,6 +671,10 @@ impl fmt::Display for EvalError {
                 "`{name}` is not declared. Add `{name} = \"false\"` to [vars] in batfiles.toml, \
                  run `batfiles vars set {name} <value>`, or write `vars.{name}` if the variable \
                  is meant to be optional"
+            ),
+            Self::NoValue { name, reason } => write!(
+                f,
+                "`{name}` has no value ({reason}); write `vars.{name}` to read it as empty"
             ),
             Self::NotBoolean => f.write_str(NOT_BOOLEAN),
             Self::Failed { message } => f.write_str(message),

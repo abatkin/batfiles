@@ -7,7 +7,6 @@ use thiserror::Error;
 
 use crate::commands::init;
 use crate::commands::update;
-use crate::commands::vars::refresh;
 use crate::filesystem::paths::ExistingNode;
 use crate::manifest;
 use crate::manifest::clone_list;
@@ -65,6 +64,20 @@ pub(crate) enum Error {
     Serialize {
         path: PathBuf,
         source: toml::ser::Error,
+    },
+
+    /// Variables whose values read each other. `chain` names them in the order the dependency
+    /// search reached them, ending with the first repeated, joined by ` -> `. `inclusion` labels
+    /// the inclusion whose scope holds the cycle, if it is not the leaf's.
+    #[error(
+        "{}variables refer to each other in a cycle: {chain}; a variable's value cannot read \
+         itself, directly or through other variables, even in an operand that && or || would \
+         skip",
+        .inclusion.as_deref().map(|label| format!("{label}: ")).unwrap_or_default()
+    )]
+    VariableCycle {
+        chain: String,
+        inclusion: Option<String>,
     },
 
     /// A template field of a record that has no usable value.
@@ -380,11 +393,6 @@ pub(crate) enum Error {
         url: String,
         source: archive::DecompressError,
     },
-
-    // Refreshing dynamic variables.
-    /// Requested dynamic variables could not be refreshed.
-    #[error(transparent)]
-    Refresh(#[from] refresh::RefreshError),
 
     // Laying out a new repository.
     /// Initialization refused the directory or failed to initialize Git.

@@ -77,11 +77,6 @@ fn a_warning_names_the_declaration_and_what_the_run_fell_back_on() {
         "dynamic variable `core.email` could not be refreshed: timed out after 5s; \
              using the value cached 3h ago"
     );
-    assert_eq!(
-        warning(&leaf("email"), &CaptureError::NotUtf8, Fallback::None),
-        "dynamic variable `email` could not be refreshed: produced output that is not \
-             valid UTF-8; it has no value, and reads as empty"
-    );
     let absent = std::io::Error::new(std::io::ErrorKind::NotFound, "not found");
     assert_eq!(
         warning(
@@ -132,9 +127,9 @@ fn each_state_describes_itself_for_a_listing() {
     );
     assert_eq!(
         command(DynamicValueState::Missing(
-            MissingValueReason::CaptureFailed
+            MissingValueReason::CaptureFailed("command exited with status 3".to_owned())
         )),
-        "command failed"
+        "command exited with status 3"
     );
     assert_eq!(
         command(DynamicValueState::Missing(MissingValueReason::NoCacheEntry)),
@@ -147,8 +142,18 @@ fn each_state_describes_itself_for_a_listing() {
         "cached for a different declaration"
     );
     assert_eq!(
-        command(DynamicValueState::Stale { age: hours }),
+        command(DynamicValueState::Stale {
+            age: hours,
+            marked: false
+        }),
         "stale, cached 3h ago"
+    );
+    assert_eq!(
+        command(DynamicValueState::Stale {
+            age: hours,
+            marked: true
+        }),
+        "marked stale, cached 3h ago"
     );
 }
 
@@ -157,8 +162,9 @@ fn each_state_describes_itself_for_a_listing() {
 #[cfg(unix)]
 mod policy {
     use super::*;
-    use crate::manifest::vars::{CaptureMode, CommandSpec, GithubRepository};
+    use crate::manifest::vars::{CaptureMode, CommandSpec};
     use crate::output::Verbosity;
+    use crate::vars::dynamic::cache::Fingerprint;
     use std::cell::Cell;
     use tempfile::TempDir;
 
@@ -168,56 +174,89 @@ mod policy {
         dir.path().join(MARKER).exists()
     }
 
-    fn shell(line: &str, capture: CaptureMode) -> CommandSource {
-        CommandSource {
+    fn shell(line: &str, capture: CaptureMode) -> ResolvedCommand {
+        ResolvedCommand {
             command: CommandSpec::Shell(line.to_owned()),
             capture,
             command_timeout: None,
         }
     }
 
-    fn succeeds(value: &str) -> CommandSource {
+    fn succeeds(value: &str) -> ResolvedCommand {
         shell(
             &format!("touch {MARKER}; printf %s {value}"),
             CaptureMode::Stdout,
         )
     }
 
-    fn fails() -> CommandSource {
+    fn fails() -> ResolvedCommand {
         shell(&format!("touch {MARKER}; exit 1"), CaptureMode::Stdout)
     }
 
     fn declaration<'a>(
         identity: &DynamicVarKey,
-        spec: &'a CommandSource,
+        spec: &ResolvedCommand,
         dir: &'a TempDir,
     ) -> PendingDeclaration<'a> {
         PendingDeclaration {
             identity: identity.clone(),
             capture: Capture::Command {
-                spec,
+                spec: spec.clone(),
                 cwd: dir.path(),
             },
             cache: None,
             policy: CachePolicy::Auto,
-            shadowed: false,
         }
     }
 
-    fn seed(cache: &mut DynamicVarCache, identity: &DynamicVarKey, value: &str, ago: &str) {
-        cache.entries.insert(
-            identity.cache_key(),
-            CachedVar {
+    /// What an entry `spec` captured records.
+    fn fingerprint(spec: &ResolvedCommand) -> Fingerprint {
+        Capture::Command {
+            spec: spec.clone(),
+            cwd: Path::new("."),
+        }
+        .provenance()
+        .fingerprint()
+    }
+
+    /// Add an entry `by` captured under `identity`, `ago` before the judging instant.
+    fn seed(
+        cache: &mut DynamicVarCache,
+        identity: &DynamicVarKey,
+        by: &ResolvedCommand,
+        value: &str,
+        ago: &str,
+    ) {
+        cache
+            .entries
+            .entry(identity.cache_key())
+            .or_default()
+            .push(CachedVar {
                 value: value.to_owned(),
                 captured_at: judged_at()
                     - SignedDuration::try_from(duration(ago).get()).expect("in range"),
-                from: None,
-            },
-        );
+                from: fingerprint(by),
+                stale: false,
+            });
     }
 
+    /// Mark every entry under `identity` stale, as `vars refresh` does.
+    fn mark(cache: &mut DynamicVarCache, identity: &DynamicVarKey) {
+        for entry in cache
+            .entries
+            .get_mut(&identity.cache_key())
+            .expect("seeded")
+        {
+            entry.stale = true;
+        }
+    }
+
+    /// The only entry under `identity`.
     fn entry(cache: &DynamicVarCache, identity: &DynamicVarKey) -> CachedVar {
-        cache.entries[&identity.cache_key()].clone()
+        let [entry] = cache.entries[&identity.cache_key()].as_slice() else {
+            panic!("not one entry: {cache:?}");
+        };
+        entry.clone()
     }
 
     fn quiet() -> Reporter {
@@ -227,30 +266,30 @@ mod policy {
     }
 
     fn resolve_at(
-        declarations: &[PendingDeclaration<'_>],
+        declaration: PendingDeclaration<'_>,
         policy: CachePolicy,
         cache: &mut DynamicVarCache,
     ) -> DynamicVarResolution {
-        let declarations: Vec<PendingDeclaration<'_>> = declarations
-            .iter()
-            .map(|declaration| PendingDeclaration {
-                policy,
-                ..declaration.clone()
-            })
-            .collect();
-        resolve(&declarations, cache, judged_at, &quiet())
+        let declaration = PendingDeclaration {
+            policy,
+            ..declaration
+        };
+        resolve(&declaration, cache, judged_at, &quiet())
     }
 
     fn only(resolution: &DynamicVarResolution) -> &ResolvedDynamicVar {
-        let [(_, resolved)] = resolution.vars.as_slice() else {
-            panic!("expected one outcome, got {:?}", resolution.vars);
-        };
-        resolved
+        &resolution.var
     }
 
-    /// Resolve `spec` as the leaf variable `email` with the supplied cache state.
+    /// The state of a declaration that failed with nothing usable cached, for `reason`.
+    fn failed(reason: &str) -> DynamicValueState {
+        DynamicValueState::Missing(MissingValueReason::CaptureFailed(reason.to_owned()))
+    }
+
+    /// Resolve `spec` as the leaf variable `email` with the supplied cache state, an entry
+    /// `spec` captured.
     fn one(
-        spec: &CommandSource,
+        spec: &ResolvedCommand,
         seeded: Option<(&str, &str)>,
         policy: CachePolicy,
     ) -> (DynamicVarResolution, DynamicVarCache, bool) {
@@ -258,9 +297,9 @@ mod policy {
         let email = leaf("email");
         let mut cache = DynamicVarCache::default();
         if let Some((value, ago)) = seeded {
-            seed(&mut cache, &email, value, ago);
+            seed(&mut cache, &email, spec, value, ago);
         }
-        let resolution = resolve_at(&[declaration(&email, spec, &dir)], policy, &mut cache);
+        let resolution = resolve_at(declaration(&email, spec, &dir), policy, &mut cache);
         let ran = ran(&dir);
         (resolution, cache, ran)
     }
@@ -291,7 +330,8 @@ mod policy {
                 CachedVar {
                     value: "new".to_owned(),
                     captured_at: judged_at(),
-                    from: Some(Provenance::command(&succeeds("new"))),
+                    from: fingerprint(&succeeds("new")),
+                    stale: false,
                 }
             );
         }
@@ -313,7 +353,8 @@ mod policy {
         assert_eq!(
             only(&resolution).state,
             DynamicValueState::Stale {
-                age: Duration::from_secs(2 * 86_400)
+                age: Duration::from_secs(2 * 86_400),
+                marked: false,
             }
         );
         assert!(!resolution.changed && !ran);
@@ -335,22 +376,59 @@ mod policy {
         assert!(!ran);
     }
 
-    #[test]
-    fn a_shadowed_declaration_runs_nothing_under_any_policy() {
+    /// Resolve `spec` as `email` over a marked entry captured an hour ago, inside its duration.
+    fn over_a_mark(
+        spec: &ResolvedCommand,
+        policy: CachePolicy,
+    ) -> (DynamicVarResolution, DynamicVarCache, bool) {
         let dir = TempDir::new().expect("temp dir");
-        let spec = succeeds("new");
         let email = leaf("email");
         let mut cache = DynamicVarCache::default();
-        let resolution = resolve_at(
-            &[PendingDeclaration {
-                shadowed: true,
-                ..declaration(&email, &spec, &dir)
-            }],
-            CachePolicy::Force,
-            &mut cache,
+        seed(&mut cache, &email, spec, "old", "1h");
+        mark(&mut cache, &email);
+        let resolution = resolve_at(declaration(&email, spec, &dir), policy, &mut cache);
+        let ran = ran(&dir);
+        (resolution, cache, ran)
+    }
+
+    #[test]
+    fn a_marked_entry_is_stale_at_any_age_and_a_capture_clears_the_mark() {
+        let (resolution, cache, ran) = over_a_mark(&succeeds("new"), CachePolicy::Auto);
+        assert!(ran && resolution.changed);
+        assert_eq!(only(&resolution).state, DynamicValueState::Refreshed);
+        let entry = entry(&cache, &leaf("email"));
+        assert_eq!(entry.value, "new");
+        assert!(!entry.stale);
+    }
+
+    #[test]
+    fn never_reports_a_marked_entry_with_its_real_age() {
+        let (resolution, cache, ran) = over_a_mark(&succeeds("new"), CachePolicy::Never);
+        assert!(!ran && !resolution.changed);
+        assert_eq!(only(&resolution).value.as_deref(), Some("old"));
+        assert_eq!(
+            only(&resolution).state,
+            DynamicValueState::Stale {
+                age: Duration::from_secs(3600),
+                marked: true,
+            }
         );
-        assert_eq!(only(&resolution).state, DynamicValueState::Shadowed);
-        assert!(!ran(&dir));
+        assert!(only(&resolution).state.uncaptured());
+        assert!(entry(&cache, &leaf("email")).stale);
+    }
+
+    #[test]
+    fn a_failed_capture_falls_back_and_keeps_the_mark() {
+        let (resolution, cache, ran) = over_a_mark(&fails(), CachePolicy::Auto);
+        assert!(ran && !resolution.changed);
+        assert_eq!(only(&resolution).value.as_deref(), Some("old"));
+        assert_eq!(
+            only(&resolution).state,
+            DynamicValueState::Retained {
+                age: Duration::from_secs(3600)
+            }
+        );
+        assert!(entry(&cache, &leaf("email")).stale);
     }
 
     #[test]
@@ -365,15 +443,14 @@ mod policy {
             clock.set(current + SignedDuration::from_secs(1));
             current
         };
-        resolve(
-            &[
-                declaration(&first, &spec, &dir),
-                declaration(&second, &spec, &dir),
-            ],
-            &mut cache,
-            tick,
-            &quiet(),
-        );
+        for identity in [&first, &second] {
+            resolve(
+                &declaration(identity, &spec, &dir),
+                &mut cache,
+                tick,
+                &quiet(),
+            );
+        }
         let earlier = entry(&cache, &first).captured_at;
         let later = entry(&cache, &second).captured_at;
         assert!(earlier > judged_at());
@@ -407,14 +484,14 @@ mod policy {
         assert_eq!(only(&resolution).value, None);
         assert_eq!(
             only(&resolution).state,
-            DynamicValueState::Missing(MissingValueReason::CaptureFailed)
+            failed("command exited with status 1")
         );
         assert!(cache.entries.is_empty());
     }
 
     #[test]
     fn an_assumed_false_beats_a_cached_value_and_is_not_written_back() {
-        let spec = CommandSource {
+        let spec = ResolvedCommand {
             command: CommandSpec::Args(vec!["batfiles-no-such-program-exists".to_owned()]),
             capture: CaptureMode::Status,
             command_timeout: None,
@@ -427,37 +504,68 @@ mod policy {
     }
 
     /// Put an entry captured by `by` in the cache for `email`, an hour ago.
-    fn seed_from(cache: &mut DynamicVarCache, by: &CommandSource) {
-        seed(cache, &leaf("email"), "theirs", "1h");
-        cache
-            .entries
-            .get_mut(&leaf("email").cache_key())
-            .expect("seeded")
-            .from = Some(Provenance::command(by));
+    fn seed_from(cache: &mut DynamicVarCache, by: &ResolvedCommand) {
+        seed(cache, &leaf("email"), by, "theirs", "1h");
+    }
+
+    /// Every value under `identity`, in order.
+    fn values(cache: &DynamicVarCache, identity: &DynamicVarKey) -> Vec<String> {
+        cache.entries[&identity.cache_key()]
+            .iter()
+            .map(|entry| entry.value.clone())
+            .collect()
     }
 
     #[test]
-    fn an_entry_another_declaration_captured_is_captured_again() {
+    fn another_resolutions_entry_is_kept_beside_a_new_capture() {
         let dir = TempDir::new().expect("temp dir");
         let spec = succeeds("mine");
+        let theirs = shell("printf theirs", CaptureMode::Stdout);
         let email = leaf("email");
         let mut cache = DynamicVarCache::default();
-        seed_from(&mut cache, &shell("printf theirs", CaptureMode::Stdout));
+        seed_from(&mut cache, &theirs);
         let resolution = resolve_at(
-            &[declaration(&email, &spec, &dir)],
+            declaration(&email, &spec, &dir),
             CachePolicy::Auto,
             &mut cache,
         );
         assert_eq!(only(&resolution).state, DynamicValueState::Refreshed);
         assert_eq!(only(&resolution).value.as_deref(), Some("mine"));
-        assert_eq!(entry(&cache, &email).from, Some(Provenance::command(&spec)));
+        assert_eq!(values(&cache, &email), ["theirs", "mine"]);
+        assert_eq!(
+            cache.entries[&email.cache_key()][1].from,
+            fingerprint(&spec)
+        );
+
+        // Each resolution is served its own entry, and capturing one again replaces it.
+        let served = resolve_at(
+            declaration(&email, &theirs, &dir),
+            CachePolicy::Auto,
+            &mut cache,
+        );
+        assert_eq!(only(&served).value.as_deref(), Some("theirs"));
+        assert!(matches!(
+            only(&served).state,
+            DynamicValueState::Fresh { .. }
+        ));
+        let forced = resolve_at(
+            declaration(&email, &theirs, &dir),
+            CachePolicy::Force,
+            &mut cache,
+        );
+        assert!(forced.changed);
+        assert_eq!(values(&cache, &email), ["theirs", "mine"]);
+        assert_eq!(
+            cache.entries[&email.cache_key()][0].captured_at,
+            judged_at()
+        );
     }
 
     #[test]
     fn a_capture_mode_is_part_of_what_captured_an_entry() {
         let dir = TempDir::new().expect("temp dir");
         let spec = succeeds("mine");
-        let status = CommandSource {
+        let status = ResolvedCommand {
             capture: CaptureMode::Status,
             ..spec.clone()
         };
@@ -465,7 +573,7 @@ mod policy {
         let mut cache = DynamicVarCache::default();
         seed_from(&mut cache, &status);
         let resolution = resolve_at(
-            &[declaration(&email, &spec, &dir)],
+            declaration(&email, &spec, &dir),
             CachePolicy::Auto,
             &mut cache,
         );
@@ -480,16 +588,16 @@ mod policy {
         let mut cache = DynamicVarCache::default();
         seed_from(&mut cache, &succeeds("theirs"));
         let resolution = resolve_at(
-            &[declaration(&email, &spec, &dir)],
+            declaration(&email, &spec, &dir),
             CachePolicy::Auto,
             &mut cache,
         );
         assert_eq!(only(&resolution).value, None);
         assert_eq!(
             only(&resolution).state,
-            DynamicValueState::Missing(MissingValueReason::CaptureFailed)
+            failed("command exited with status 1")
         );
-        assert_eq!(entry(&cache, &email).value, "theirs");
+        assert_eq!(values(&cache, &email), ["theirs"]);
     }
 
     #[test]
@@ -500,7 +608,7 @@ mod policy {
         let mut cache = DynamicVarCache::default();
         seed_from(&mut cache, &succeeds("theirs"));
         let resolution = resolve_at(
-            &[declaration(&email, &spec, &dir)],
+            declaration(&email, &spec, &dir),
             CachePolicy::Never,
             &mut cache,
         );
@@ -510,47 +618,5 @@ mod policy {
             DynamicValueState::Missing(MissingValueReason::OtherDeclaration)
         );
         assert!(!ran(&dir));
-    }
-
-    #[test]
-    fn an_entry_recording_nothing_serves_any_declaration() {
-        let (resolution, _, ran) = one(&succeeds("new"), Some(("cached", "1h")), CachePolicy::Auto);
-        assert_eq!(only(&resolution).value.as_deref(), Some("cached"));
-        assert!(!ran);
-    }
-
-    #[test]
-    fn a_release_with_no_host_has_no_value_whatever_is_cached() {
-        let repository = GithubRepository::try_from("o/r".to_owned()).expect("valid");
-        let spec = GithubReleaseSource {
-            repository: repository.clone(),
-            github_url: None,
-            timeout: None,
-        };
-        let tag = leaf("tag");
-        let mut cache = DynamicVarCache::default();
-        seed(&mut cache, &tag, "v1", "1h");
-        for policy in [CachePolicy::Auto, CachePolicy::Never] {
-            let resolution = resolve_at(
-                &[PendingDeclaration {
-                    identity: tag.clone(),
-                    capture: Capture::Lookup {
-                        spec: &spec,
-                        host: Err("`github-url` is broken".to_owned()),
-                    },
-                    cache: None,
-                    policy,
-                    shadowed: false,
-                }],
-                policy,
-                &mut cache,
-            );
-            assert_eq!(only(&resolution).value, None);
-            assert_eq!(only(&resolution).kind, "github-release");
-            assert_eq!(
-                only(&resolution).state,
-                DynamicValueState::Missing(MissingValueReason::CaptureFailed)
-            );
-        }
     }
 }
