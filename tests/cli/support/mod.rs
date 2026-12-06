@@ -7,7 +7,10 @@ mod http;
 mod manifests;
 #[path = "../../common/stand_in.rs"]
 mod stand_in;
+mod tls;
 mod tree;
+#[cfg(any(target_os = "macos", windows))]
+mod trust_store;
 
 pub(crate) use archive::{
     Member, Stream, as_if_made_on_windows, compressed_tarball, gzipped, multi_member_tarball,
@@ -30,7 +33,10 @@ pub(crate) use manifests::{
     seeded_repository_in_the_home,
 };
 pub(crate) use stand_in::stand_in as compiled_stand_in;
+pub(crate) use tls::{Authority, Groups, HttpsServer};
 pub(crate) use tree::Tree;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use trust_store::TrustedRoot;
 
 use assert_cmd::Command;
 

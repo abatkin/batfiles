@@ -79,7 +79,8 @@ which `gh attestation verify` checks; nothing depends on it.
 
 - `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`: static, so one
   binary runs on any Linux distribution, whatever its C library. The TLS stack
-  is rustls, so there is no OpenSSL to link.
+  is rustls with the AWS-LC provider, whose C is compiled into the binary, so
+  there is no OpenSSL to link.
 - `x86_64-apple-darwin`, `aarch64-apple-darwin`.
 - `x86_64-pc-windows-msvc`, with the C runtime linked statically. Windows on ARM
   runs it under emulation.

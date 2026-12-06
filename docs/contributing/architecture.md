@@ -241,6 +241,16 @@ release workflow. Where a stand-in must be a real executable, as on Windows, the
 tests compile one from `tests/common/` once per run, and it reads the version it
 plays from a trailer appended to its own file.
 
+HTTPS fixtures are loopback servers whose certificates a fresh private CA
+issues for `localhost`. On Linux the HTTPS tests trust that CA through
+`SSL_CERT_FILE`. Trusting it through the platform's own store, with no such
+override, changes the machine: on Linux that happens in the
+[pristine machine](#the-pristine-machine), and on macOS and Windows in one test
+that is ignored by default. `task test:trust-store` runs it, and CI runs that on
+its disposable Windows runner. macOS asks someone at the machine to approve the
+change, which a hosted runner cannot, so that run is by hand on a disposable
+Mac. Do not run it elsewhere.
+
 Gate platform-specific execution tests together where practical; a test that
 needs symlink actions or a Unix shell is Unix-only. CI runs `task ci` on Linux
 and `task test` on macOS and on Windows, so the test suite, including the
@@ -268,6 +278,9 @@ overlay beside the Dockerfile. Each scenario runs in a fresh container of the
 same image: `scenario.sh` sets a machine up with the hosted installer's `clone`
 one-liner, and `stub-scenario.sh` with a plain `git clone` and the
 [leaf stub](../installer.md#leaf-stub) the leaf fixture carries.
+`tls-scenario.sh`, run as root, needs no repository: it fetches from an
+`openssl s_server` whose certificate a fresh private CA issued, before and after
+trusting that CA with `update-ca-trust`.
 
 The machine starts with no batfiles. The image assembles its binary into a
 release tree under `/srv/releases` with `dist/assemble.sh`, named as the

@@ -18,6 +18,7 @@ mod git_clone_action;
 mod git_remotes;
 mod github_release;
 mod groups;
+mod https;
 mod inclusion;
 mod inclusion_addresses;
 mod inclusion_clone_lists;
