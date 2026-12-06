@@ -7,6 +7,7 @@ mod http;
 mod manifests;
 #[path = "../../common/stand_in.rs"]
 mod stand_in;
+mod tls;
 mod tree;
 
 pub(crate) use archive::{
@@ -30,6 +31,7 @@ pub(crate) use manifests::{
     seeded_repository_in_the_home,
 };
 pub(crate) use stand_in::stand_in as compiled_stand_in;
+pub(crate) use tls::{Authority, Groups, HttpsServer, TrustedRoot};
 pub(crate) use tree::Tree;
 
 use assert_cmd::Command;

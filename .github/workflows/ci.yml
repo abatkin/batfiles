@@ -62,6 +62,11 @@ jobs:
       - name: task ci
         run: task ci
 
+      # A runner is disposable, so it may trust a test CA. Each platform's
+      # trust store is checked on its own runner.
+      - name: task test:trust-store
+        run: task test:trust-store
+
   # The test suite on macOS, where the installer's tests meet BSD awk, mktemp,
   # shasum, and macOS's /bin/sh rather than stand-ins for them. The container
   # test and the Windows cross-lint in `task ci` need Linux, so this runs
@@ -84,6 +89,11 @@ jobs:
       - name: task test
         run: task test
 
+      # A runner is disposable, so it may trust a test CA. Each platform's
+      # trust store is checked on its own runner.
+      - name: task test:trust-store
+        run: task test:trust-store
+
   # The test suite on Windows, natively: the PowerShell installer and stub run
   # under the runner's own pwsh, and `update` replaces a running batfiles.exe.
   # What needs symlink actions or `sh` is Unix-only and compiled out here.
@@ -105,3 +115,8 @@ jobs:
       # Every failing test target, not only the first.
       - name: task test
         run: task test -- --no-fail-fast
+
+      # A runner is disposable, so it may trust a test CA. Each platform's
+      # trust store is checked on its own runner.
+      - name: task test:trust-store
+        run: task test:trust-store

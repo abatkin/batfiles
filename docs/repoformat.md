@@ -385,8 +385,13 @@ Both fetching actions use these rules:
   reports both digests and installs nothing. Archives are verified before
   extraction, and compressed files before decompression.
 - No `Accept-Encoding` request header. Proxy environment variables are honored.
-- TLS certificates use the operating system's trust store, including corporate
-  CAs trusted by that machine.
+- TLS certificates are validated against the platform's trust store, including
+  private and corporate CAs the machine trusts, with no batfiles setting: the
+  Windows certificate store, Keychain trust settings on macOS, and the
+  distribution's CA bundle on Linux, which `SSL_CERT_FILE` and `SSL_CERT_DIR`
+  replace when set.
+- TLS 1.3 key exchange prefers the hybrid post-quantum group `X25519MLKEM768`,
+  and falls back to a classical group with a server that does not offer it.
 - Thirty seconds to connect, thirty seconds to receive response headers, and
   ten minutes total for the body.
 

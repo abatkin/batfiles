@@ -86,6 +86,9 @@ Correctness and CI checks hold at every commit.
 - `task test:docker`: the pristine-machine acceptance, in a container. Part of
   `task ci` and not of `task test`; a machine with no working container runtime
   says so and passes.
+- `task test:trust-store`: the test that installs a fresh private CA in this
+  machine's trust store, run by CI on each platform. Only on a disposable
+  machine; it needs administrator rights, through `sudo -n` on Unix.
 - `task fmt`: formatting check.
 - `task lint`: clippy with warnings denied, including the Windows target,
   `shellcheck` over the shell scripts, and PSScriptAnalyzer over the PowerShell

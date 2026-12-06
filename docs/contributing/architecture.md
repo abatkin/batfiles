@@ -241,6 +241,12 @@ release workflow. Where a stand-in must be a real executable, as on Windows, the
 tests compile one from `tests/common/` once per run, and it reads the version it
 plays from a trailer appended to its own file.
 
+HTTPS fixtures are loopback servers whose certificates a fresh private CA
+issues for `localhost`. On Linux the HTTPS tests trust that CA through
+`SSL_CERT_FILE`. One test instead installs it in the machine's own trust store
+and so is ignored by default: `task test:trust-store` runs it, and CI runs that
+on its disposable Linux, macOS, and Windows runners. Do not run it elsewhere.
+
 Gate platform-specific execution tests together where practical; a test that
 needs symlink actions or a Unix shell is Unix-only. CI runs `task ci` on Linux
 and `task test` on macOS and on Windows, so the test suite, including the
