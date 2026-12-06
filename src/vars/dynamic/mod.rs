@@ -22,7 +22,7 @@ use self::command::ResolvedCommand;
 pub(crate) use self::resolve::{
     CachePolicy, DynamicValueState, DynamicVarKey, MissingValueReason, ResolvedDynamicVar, age,
 };
-use self::resolve::{Capture, PendingDeclaration, resolve};
+use self::resolve::{Capture, Limits, PendingDeclaration, resolve};
 use crate::error::Error;
 use crate::location::MachineRoots;
 use crate::manifest::check::ValueRule;
@@ -65,8 +65,9 @@ struct Settings {
 #[derive(Default)]
 struct State {
     cache: Option<DynamicVarCache>,
-    /// Each declaration's resolutions so far, by what their fields resolved to.
-    resolved: BTreeMap<DynamicVarKey, Vec<(Provenance, ResolvedDynamicVar)>>,
+    /// Each declaration's resolutions so far, by what their fields resolved to and the limits
+    /// they were captured under.
+    resolved: BTreeMap<DynamicVarKey, Vec<(Provenance, Limits, ResolvedDynamicVar)>>,
     /// Whether anything was captured since the last save.
     changed: bool,
     /// Remotes already reported as not allowed to run their commands.
@@ -384,6 +385,7 @@ impl DynamicVarResolver {
     ) -> ResolvedDynamicVar {
         let identity = declaration.identity();
         let provenance = capture.provenance();
+        let limits = capture.limits(declaration.spec.cache);
         let memoized = self
             .state
             .borrow()
@@ -392,8 +394,8 @@ impl DynamicVarResolver {
             .and_then(|resolutions| {
                 resolutions
                     .iter()
-                    .find(|(resolved, _)| *resolved == provenance)
-                    .map(|(_, var)| var.clone())
+                    .find(|(resolved, within, _)| *resolved == provenance && *within == limits)
+                    .map(|(_, _, var)| var.clone())
             });
         if let Some(resolved) = memoized {
             return resolved;
@@ -425,11 +427,11 @@ impl DynamicVarResolver {
         };
         let resolution = resolve(&pending, cache, Timestamp::now, &self.settings.reporter);
         state.changed |= resolution.changed;
-        state
-            .resolved
-            .entry(identity)
-            .or_default()
-            .push((provenance, resolution.var.clone()));
+        state.resolved.entry(identity).or_default().push((
+            provenance,
+            limits,
+            resolution.var.clone(),
+        ));
         resolution.var
     }
 

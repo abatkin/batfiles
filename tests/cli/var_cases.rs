@@ -72,7 +72,10 @@ editor = { cases = [
 "#,
     );
     assert_eq!(
-        line(&list(&tree, &[]), "editor"),
+        line(
+            &list_with(&tree, &[], &[("BATFILES_TEST_DISPLAY", "")]),
+            "editor"
+        ),
         "editor = \"overlapping\" (batfiles.toml, case 3)"
     );
     assert_eq!(
@@ -548,6 +551,42 @@ probe = {{ cases = [
         "probe = \"false\" (batfiles.toml, case 2, cached just now)"
     );
     assert_eq!(runs(&tree), ["fast", "fast", "status"]);
+}
+
+#[test]
+fn cases_resolving_alike_share_a_capture_in_a_run_only_if_their_limits_agree() {
+    let command = logged("../../runs", "mail", "me@corp.example");
+    let origin = remote(&format!(
+        r#"pick = "long"
+mail = {{ cases = [
+  {{ when = "pick == 'long'", command = {command}, cache = "1h" }},
+  {{ when = "pick == 'default'", command = {command} }},
+  {{ when = "pick == 'day'", command = {command}, cache = "1d", command-timeout = "5s" }},
+  {{ command = {command}, cache = "0s" }},
+] }}
+"#
+    ));
+    let inclusions: String = ["long", "never", "long", "default", "day"]
+        .iter()
+        .enumerate()
+        .map(|(n, pick)| {
+            format!(
+                "\n[[actions]]\ntype = \"include-remote\"\nremote = \"corp\"\nid = \"i{n}\"\n\
+                 vars = {{ pick = \"{pick}\" }}\n"
+            )
+        })
+        .collect();
+    let tree = Tree::new();
+    tree.write_manifest(&format!(
+        "[remotes.corp]\ntype = \"git\"\nurl = \"{{origin}}\"\nallow-dynamic-vars = true\n\n\
+         [vars]\n{inclusions}"
+    ));
+    tree.point_at_origin(&origin);
+    let stderr = sync(&tree, &[]);
+    // `long` captures. `never` resolves alike, but its `0s` cache never serves an entry, so it
+    // captures again rather than taking `long`'s value. The second `long` shares the first's
+    // capture, and `default` and `day` find the entry `never` captured fresh.
+    assert_eq!(runs(&tree), ["mail", "mail"], "{stderr}");
 }
 
 #[test]

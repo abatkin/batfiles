@@ -169,6 +169,22 @@ impl Capture<'_> {
         }
     }
 
+    /// The `cache` duration and timeout this resolution is judged and captured by, `cache`
+    /// being its declaration's, with their defaults applied.
+    pub fn limits(&self, cache: Option<FriendlyDuration>) -> Limits {
+        let timeout = match self {
+            Self::Command { spec, .. } => spec.command_timeout.map(FriendlyDuration::get),
+            Self::Lookup { timeout, .. } => timeout.map(FriendlyDuration::get),
+        };
+        Limits {
+            cache: cache.map_or(DEFAULT_CACHE, FriendlyDuration::get),
+            timeout: timeout.unwrap_or(match self {
+                Self::Command { .. } => command::DEFAULT_TIMEOUT,
+                Self::Lookup { .. } => lookup::DEFAULT_TIMEOUT,
+            }),
+        }
+    }
+
     /// What an entry captured by this resolution records.
     pub fn provenance(&self) -> Provenance {
         match self {
@@ -206,6 +222,14 @@ impl Capture<'_> {
             }
         }
     }
+}
+
+/// How long a resolution's entry stays fresh, and how long its capture may take. Two resolutions
+/// with equal provenance share one capture in a command only if these agree too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Limits {
+    cache: Duration,
+    timeout: Duration,
 }
 
 /// What one capture produced.

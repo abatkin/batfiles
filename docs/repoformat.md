@@ -870,7 +870,10 @@ resolves to a different command, capture mode, repository, or host never
 serves another case's entry, including under `--no-refresh`, which reports
 `cached for a different declaration` rather than another case's value. Cases
 that resolve alike share an entry, as equal resolutions of one declaration
-do; freshness follows the chosen case's `cache`.
+do. Within one command they also share a capture, but only if their `cache`
+durations and timeouts agree, defaults included; otherwise each judges the
+entry by its own `cache` and captures within its own timeout, so a `0s` case
+captures again even after another case captured the same command.
 [`vars refresh <name>`](commands/vars.md#vars-refresh) marks every case's
 entries.
 

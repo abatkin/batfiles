@@ -392,8 +392,9 @@ evaluates there, with the declaring layer's `env` access and its own
 leaves the declaration with no value and no capture. Otherwise the resolved
 fields form its `Provenance`, and only then does the resolver run. One
 `DynamicVarResolver` per command owns the cache, and memoizes each result by
-key and then by `Provenance`, so equal resolutions in different scopes capture
-once. A cache entry records only the `Provenance` fingerprint, never the
+key and then by `Provenance` and `Limits`, the effective `cache` duration and
+timeout, so equal resolutions in different scopes capture once. The limits
+only differ between cases of one variable, which share a key. A cache entry records only the `Provenance` fingerprint, never the
 resolved fields. Scopes hold it by `Rc`, since layers are built before the scopes that
 prime them; it owns its settings, including a cloned `Reporter`, outside its one
 `RefCell` of mutable state. Neither the resolver's `RefCell` nor a scope's is
