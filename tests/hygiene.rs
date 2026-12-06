@@ -109,7 +109,8 @@ const FILESYSTEM_OWNERS: [Owner; 19] = [
     Owner {
         path: "src/source/git/process.rs",
         kind: Kind::Downstream,
-        reason: "launches Git for writing runs and the standalone clone and init commands",
+        reason: "launches Git for writing runs and the standalone clone and init commands, and \
+                 asks its credential helpers for a forge's token",
     },
     Owner {
         path: "src/action/symlink.rs",
@@ -340,7 +341,14 @@ enum NotAnInventory {
 
 /// Modules of the `feature/github-releases` branch whose code awaits callers later on that
 /// branch, as AGENTS.md describes. Empty before that branch merges.
-const AWAITING_CALLERS: [&str; 2] = ["src/manifest/release.rs", "src/source/release.rs"];
+const AWAITING_CALLERS: [&str; 6] = [
+    "src/manifest/release.rs",
+    "src/source/fetch.rs",
+    "src/source/forge.rs",
+    "src/source/git/credential.rs",
+    "src/source/git/process.rs",
+    "src/source/release.rs",
+];
 
 #[test]
 fn no_source_suppresses_dead_code() {

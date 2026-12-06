@@ -4,12 +4,13 @@
 // Built by the resolver, transfer, verifier, and installer still to come on this branch.
 #![expect(dead_code)]
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use thiserror::Error;
 
 use crate::manifest::item::ItemId;
-use crate::manifest::release::Credentials;
+use crate::manifest::release::{self, Credentials, GITHUB};
 
 /// A forge with its fields as declared, or the built-in github.com.
 #[derive(Debug, Clone)]
@@ -20,6 +21,37 @@ pub(crate) struct Forge {
     /// The API base, path prefix included, without a trailing `/`.
     pub api: String,
     pub credentials: Credentials,
+}
+
+impl Forge {
+    /// The forge a release names: `github`, the default, or a key of `declared`. `None` for a
+    /// name `declared` lacks, which validation refuses.
+    pub fn named(
+        name: Option<&ItemId>,
+        declared: &BTreeMap<ItemId, release::Forge>,
+    ) -> Option<Self> {
+        let trimmed = |url: &str| url.trim_end_matches('/').to_owned();
+        match name {
+            None => Some(Self::github()),
+            Some(name) if name.as_str() == GITHUB => Some(Self::github()),
+            Some(name) => declared.get(name).map(|forge| Self {
+                name: name.clone(),
+                origin: trimmed(&forge.origin),
+                api: trimmed(&forge.api),
+                credentials: forge.credentials,
+            }),
+        }
+    }
+
+    /// The built-in github.com.
+    fn github() -> Self {
+        Self {
+            name: ItemId::try_from(GITHUB.to_owned()).expect("`github` is an ID"),
+            origin: "https://github.com".to_owned(),
+            api: "https://api.github.com".to_owned(),
+            credentials: Credentials::Git,
+        }
+    }
 }
 
 /// A remote's `release`, with its templates resolved.
@@ -367,6 +399,41 @@ mod tests {
     use super::*;
 
     const API: &str = "https://api.github.com";
+
+    #[test]
+    fn a_forge_is_github_unless_named_and_has_no_trailing_slash() {
+        let corp = ItemId::try_from("corp".to_owned()).expect("an ID");
+        let declared = BTreeMap::from([(
+            corp.clone(),
+            toml::from_str::<release::Forge>(
+                "origin = \"https://ghe.example.com/\"\napi = \"https://ghe.example.com/api/v3/\"\n",
+            )
+            .expect("a forge"),
+        )]);
+        let github = Forge::named(None, &declared).expect("the built-in forge");
+        assert_eq!(
+            (
+                github.name.as_str(),
+                github.api.as_str(),
+                github.credentials
+            ),
+            (GITHUB, API, Credentials::Git)
+        );
+        let named = Forge::named(Some(&github.name), &declared).expect("the built-in forge");
+        assert_eq!(named.origin, "https://github.com");
+
+        let forge = Forge::named(Some(&corp), &declared).expect("a declared forge");
+        assert_eq!(
+            (forge.origin.as_str(), forge.api.as_str(), forge.credentials),
+            (
+                "https://ghe.example.com",
+                "https://ghe.example.com/api/v3",
+                Credentials::None
+            )
+        );
+        let other = ItemId::try_from("other".to_owned()).expect("an ID");
+        assert!(Forge::named(Some(&other), &declared).is_none());
+    }
 
     fn asset(repository: u64, release: u64, tag: &str, id: u64, name: &str) -> AssetIdentity {
         AssetIdentity {

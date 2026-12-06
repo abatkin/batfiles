@@ -336,14 +336,33 @@ credentials. An included manifest's `[forges]` is ignored, as its
 [`[remotes]`](actions/include-remote.md#an-included-manifests-own-remotes) is.
 
 A manifest holds no secret. With `credentials = "git"`, batfiles asks
-`git credential fill`, without prompting, for the origin's host and the path
-`OWNER/REPO.git` under it, as Git does for a clone. The answer goes only to the
-`api` URL's own scheme, host, and port, never across a redirect to another, and
-is never stored or printed. Without one, the requests are anonymous. So that a
-credential reaches only the server it was looked up for, `credentials = "git"`
-needs `https://` for both URLs, and an `api` on the origin's host and port; the
-one pair of hosts trusted as one forge is `https://github.com` with
-`https://api.github.com`.
+`git credential fill` for the origin's host and port and the path
+`OWNER/REPO.git` under the origin's path, as Git does for a clone. Git asks only
+its configured helpers, such as `store`, `cache`, or an OS keychain, and
+[never prompts](environment.md#variables-passed-on-to-git); whether a helper
+sees the path is `credential.useHttpPath`'s to decide.
+
+The `password` Git answers with is an API token, sent as
+`Authorization: Bearer <password>`; the username plays no part. It goes only to
+the `api` URL's own scheme, host, and port, and never past a redirect away from
+them: an asset's bytes, which a forge serves by redirecting to a short-lived
+signed URL, are fetched from there without it. It is never stored or printed,
+and neither is a redirect's URL: a failure names the API URL asked and, past a
+redirect, only the host it led to. Without a password the requests are
+anonymous, and a refusal says that Git had no credential for the repository's
+clone URL; a token the API refuses fails the request rather than being dropped.
+So that a credential reaches only the server it was looked up for,
+`credentials = "git"` needs `https://` for both URLs, and an `api` on the
+origin's host and port; the one pair of hosts trusted as one forge is
+`https://github.com` with `https://api.github.com`.
+
+To give batfiles a token for a forge, store it as the password for the origin's
+host in a helper, such as with `git credential approve`:
+
+```sh
+printf 'protocol=https\nhost=ghe.example.com\nusername=token\npassword=%s\n\n' "$TOKEN" |
+  git credential approve
+```
 
 ## Sources and destinations
 

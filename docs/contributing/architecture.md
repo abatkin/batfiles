@@ -36,12 +36,13 @@ where rendering requires it.
 
 **6. Shell out to Git.** Use the user's executable, configuration, credentials,
 and SSH agent. Keep Git's subprocess launch and environment handling in
-`source/git/process.rs`. The supported environment is specified in
-[environment.md](../environment.md#variables-passed-on-to-git). The only other
-subprocesses are the commands a manifest declares, built and stopped in
-`subprocess.rs`: a dynamic variable's, captured in `vars/dynamic/command.rs`, and
-a `run` action's, launched in `action/run.rs`; and in `commands/update.rs` the
-`version` of a release `update` has downloaded and, on Windows, the hidden
+`source/git/process.rs`, including `git credential fill`, which a forge's
+requests in `source/forge.rs` ask for their token. The supported environment is
+specified in [environment.md](../environment.md#variables-passed-on-to-git). The
+only other subprocesses are the commands a manifest declares, built and stopped
+in `subprocess.rs`: a dynamic variable's, captured in `vars/dynamic/command.rs`,
+and a `run` action's, launched in `action/run.rs`; and in `commands/update.rs`
+the `version` of a release `update` has downloaded and, on Windows, the hidden
 PowerShell that removes the executable it set aside.
 
 **7. Dry-run never simulates a filesystem.** Use the same action implementations
@@ -118,7 +119,7 @@ path; their replacement policy differs from seeds.
 | `action/` | Each action type's implementation, and dispatch. |
 | `manifest/` | The manifest and its declarations: items, conditions, templates, repository paths, entry filters, clone lists, and `disabled.toml`. |
 | `vars/` | Variable names, `vars.toml`, environment overrides, dynamic variables, and the resolved `VarScope`. |
-| `source/` | Downloads, archives, Git, and remote materialization. `source/fetch.rs` holds the one HTTP client, for downloads and for the release lookups `vars/dynamic/lookup.rs` makes. |
+| `source/` | Downloads, archives, Git, and remote materialization. `source/fetch.rs` holds the one HTTP client, for downloads, for the release lookups `vars/dynamic/lookup.rs` makes, and for `source/forge.rs`'s requests to a forge's release API. |
 | `filesystem/` | Path inspection, the write helpers, `RunMode`, and state-document replacement. |
 
 The crate root keeps `main.rs`, `app.rs` (parsing, and one dispatch call per
@@ -251,6 +252,10 @@ that is ignored by default. `task test:trust-store` runs it, and CI runs that on
 its disposable Windows runner. macOS asks someone at the machine to approve the
 change, which a hosted runner cannot, so that run is by hand on a disposable
 Mac. Do not run it elsewhere.
+
+The unit tests of a forge's credentialed requests, in `source/forge.rs`, change
+nothing either: they serve a self-signed certificate to a client that trusts it
+alone, and give Git a fake credential helper through `-c` settings.
 
 Gate platform-specific execution tests together where practical; a test that
 needs symlink actions or a Unix shell is Unix-only. CI runs `task ci` on Linux

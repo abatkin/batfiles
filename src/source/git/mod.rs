@@ -1,9 +1,10 @@
-//! Clone repositories, update existing clones conservatively, and read the origin a checkout
-//! records. Dry runs report clones and updates without running Git; reading an origin is a
-//! local query they make. Git configuration and credentials are inherited; repository
-//! redirects are cleared.
+//! Clone repositories, update existing clones conservatively, read the origin a checkout
+//! records, and ask Git's credential helpers for a forge's token. Dry runs report clones and
+//! updates without running Git; reading an origin is a local query they make. Git
+//! configuration and credentials are inherited; repository redirects are cleared.
 
 mod clone;
+pub(crate) mod credential;
 mod origin;
 mod process;
 mod update;
