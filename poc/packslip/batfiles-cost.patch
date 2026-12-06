@@ -1,0 +1,31 @@
+--- a/Cargo.toml	2026-12-06 08:02:50.000000000 +0000
++++ b/Cargo.toml	2026-12-06 15:07:29.910020674 +0000
+@@ -62,6 +62,8 @@
+ # The globs an entry filter's `include` and `exclude` are written in.
+ globset = { version = "0.4.20", default-features = false }
+ 
++packslip = { version = "=1.11.6", default-features = false }
++
+ [dev-dependencies]
+ # Inspect Rust imports and paths in the source-layer hygiene check.
+ proc-macro2 = "1"
+--- a/src/main.rs	2026-12-06 08:02:50.000000000 +0000
++++ b/src/main.rs	2026-12-06 15:07:29.910218740 +0000
+@@ -20,5 +20,17 @@
+ use std::process::ExitCode;
+ 
+ fn main() -> ExitCode {
++    if let Some(path) = std::env::var_os("BATFILES_POC_BUNDLE") {
++        let bundle = std::fs::read_to_string(path).unwrap_or_default();
++        let root = packslip::sigstore::trusted_root(None).expect("built-in root");
++        let options = packslip::Options { require_log: true, trusted_root: &root };
++        let project = std::env::var("BATFILES_POC_PROJECT").unwrap_or_default();
++        let expected = packslip::forge::Expected::new(&project);
++        match packslip::verify_forge(&bundle, &expected, options, &[]) {
++            Ok(a) => println!("accepted {} {}", a.verified.project, a.verified.version),
++            Err(e) => println!("refused: {e}"),
++        }
++        return ExitCode::SUCCESS;
++    }
+     app::run()
+ }
