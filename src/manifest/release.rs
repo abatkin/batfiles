@@ -183,22 +183,33 @@ impl Forge {
     }
 }
 
-/// Whether a credential looked up for `origin` may be sent to `api`: both name one host and
-/// port, or a [trusted pair](TRUSTED_API_HOSTS) on the default port. Both are release hosts.
+/// Whether a credential looked up for `origin` may be sent to `api`, two `https://` release
+/// hosts: both name one host, compared ignoring ASCII case, and one effective port, or they are
+/// a [trusted pair](TRUSTED_API_HOSTS) on port 443.
 fn api_trusted(origin: &str, api: &str) -> bool {
-    let authority = |url: &str| {
-        let (_, rest) = url.split_once("://").unwrap_or_default();
-        rest.split('/')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
+    let endpoint = |url: &str| {
+        url.parse::<ureq::http::Uri>().ok().and_then(|uri| {
+            let host = uri.host()?.to_ascii_lowercase();
+            Some((host, uri.port_u16().unwrap_or(HTTPS_PORT)))
+        })
     };
-    let (origin, api) = (authority(origin), authority(api));
-    origin == api
-        || TRUSTED_API_HOSTS
-            .iter()
-            .any(|(trusted_origin, trusted_api)| origin == *trusted_origin && api == *trusted_api)
+    let (Some((origin_host, origin_port)), Some((api_host, api_port))) =
+        (endpoint(origin), endpoint(api))
+    else {
+        return false;
+    };
+    origin_port == api_port
+        && (origin_host == api_host
+            || origin_port == HTTPS_PORT
+                && TRUSTED_API_HOSTS
+                    .iter()
+                    .any(|(trusted_origin, trusted_api)| {
+                        origin_host == *trusted_origin && api_host == *trusted_api
+                    }))
 }
+
+/// The port an `https://` URL that names none uses.
+const HTTPS_PORT: u16 = 443;
 
 /// `credentials`: where a forge's requests get a credential.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -331,6 +342,20 @@ mod tests {
         for (origin, api) in [
             ("https://ghe.example.com", "https://GHE.example.com/api/v3"),
             ("https://github.com", "https://api.github.com"),
+            (
+                "https://ghe.example.com",
+                "https://ghe.example.com:443/api/v3",
+            ),
+            (
+                "https://ghe.example.com:443",
+                "https://ghe.example.com/api/v3",
+            ),
+            ("https://github.com:443", "https://API.github.com"),
+            (
+                "https://ghe.example.com:8443",
+                "https://ghe.example.com:8443/api/v3",
+            ),
+            ("https://[::1]:8443", "https://[::1]:8443/api"),
         ] {
             assert!(
                 checked(
