@@ -13,7 +13,7 @@ use super::actions::{IncludeRemoteAction, RunAction};
 use super::remote::Remote;
 use super::trigger::{AfterTarget, Trigger};
 use crate::manifest::condition::{Condition, SyntaxError};
-use crate::manifest::entry_filter::GlobFilter;
+use crate::manifest::entry_filter::{GlobFilter, Pattern};
 use crate::manifest::item::ItemId;
 use crate::manifest::repo_path::{REMOTE_PREFIX, RepoPath};
 use crate::manifest::template::TemplateString;
@@ -292,6 +292,47 @@ pub(crate) enum ManifestError {
         source: Box<SyntaxError>,
     },
 
+    /// A file or archive remote that names both of its two sources, or neither.
+    #[error("{record}: writes {}; a file or archive remote takes its bytes from one of `url` and `release`", if *.both { "both `url` and `release`" } else { "neither `url` nor `release`" })]
+    RemoteSource { record: DeclarationName, both: bool },
+
+    /// A `release` naming a forge no `[forges]` entry declares.
+    #[error(
+        "{record}: release names forge `{forge}`, which this manifest does not declare; \
+         add a `[forges.{forge}]` record"
+    )]
+    ForgeUndeclared {
+        record: DeclarationName,
+        forge: ItemId,
+    },
+
+    /// A `[forges]` entry under the built-in forge's name.
+    #[error("forge `github` is built in and cannot be declared; name the forge something else")]
+    ForgeReserved,
+
+    /// A forge that asks Git for credentials, at a URL that would send them in the clear.
+    #[error(
+        "{record}: {field} is not https://, and a forge with `credentials = \"git\"` sends them only over https://"
+    )]
+    ForgeCredentialsNotHttps {
+        record: DeclarationName,
+        field: &'static str,
+    },
+
+    /// A forge that would send a credential looked up for its origin to another host.
+    #[error(
+        "{record}: api is not on the origin's host and port, so a forge with \
+         `credentials = \"git\"` would send the origin's credential elsewhere; only \
+         https://github.com may name https://api.github.com"
+    )]
+    ForgeCredentialsElsewhere { record: DeclarationName },
+
+    /// A `packslip` table under a release not verified by Packslip.
+    #[error(
+        "{record}: release has a `packslip` table, which applies only with `verify = \"packslip\"`"
+    )]
+    PackslipWithoutVerify { record: DeclarationName },
+
     /// A filter over direct children whose pattern could only match below one.
     #[error(
         "{record}: {field} pattern `{pattern}` contains `/`; this action's filters match \
@@ -318,6 +359,8 @@ pub(crate) enum ValueRule {
     GitRef,
     /// A SHA-256 digest.
     Digest,
+    /// A release asset's name, or a one-segment glob over asset names.
+    AssetName,
     /// The `http://` or `https://` base a release path is appended to: it names a host, and
     /// has no credentials, query, or fragment.
     ReleaseHost,
@@ -350,9 +393,13 @@ impl ValueRule {
             {
                 Err(ValueError::DigestNotSha256)
             }
-            Self::GitSource | Self::GitRef | Self::Digest | Self::GithubRepository | Self::Text => {
-                Ok(())
-            }
+            Self::AssetName if !is_asset_name(value) => Err(ValueError::NotAnAssetName),
+            Self::GitSource
+            | Self::GitRef
+            | Self::Digest
+            | Self::AssetName
+            | Self::GithubRepository
+            | Self::Text => Ok(()),
         }
     }
 }
@@ -403,6 +450,14 @@ pub(crate) enum ValueError {
          host, or `.git` suffix"
     )]
     NotARepository,
+
+    #[error("is not an asset name, or a glob over asset names, with no `/`")]
+    NotAnAssetName,
+}
+
+/// Whether `value` is an asset name or a glob that matches within one path segment.
+fn is_asset_name(value: &str) -> bool {
+    !value.contains('/') && Pattern::try_from(value.to_owned()).is_ok()
 }
 
 /// Whether `value` names a GitHub repository as `OWNER/REPO`.

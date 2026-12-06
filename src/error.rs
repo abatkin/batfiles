@@ -185,6 +185,10 @@ pub(crate) enum Error {
     )]
     RemoteNotMaterialized { remote: ItemId, path: PathBuf },
 
+    /// A file or archive remote following a forge release, which this build cannot install yet.
+    #[error("cannot materialize remote `{remote}`: release sources are not installed yet")]
+    ReleaseSourceUnbuilt { remote: ItemId },
+
     /// A file or archive materialization exists without a matching ownership stamp.
     #[error(
         "cannot materialize remote `{remote}`: {} is {found} that batfiles did not \

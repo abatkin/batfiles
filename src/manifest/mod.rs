@@ -11,6 +11,7 @@ pub(crate) mod disabled;
 pub(crate) mod duration;
 pub(crate) mod entry_filter;
 pub(crate) mod item;
+pub(crate) mod release;
 pub(crate) mod remote;
 pub(crate) mod repo_path;
 pub(crate) mod template;
@@ -29,6 +30,7 @@ use crate::manifest::actions::Action;
 use crate::manifest::check::{check_conditions, check_included_source, check_var};
 use crate::manifest::default_disabled::DefaultDisabled;
 use crate::manifest::item::{ItemAddress, ItemId, ItemKind};
+use crate::manifest::release::Forge;
 use crate::manifest::remote::Remote;
 use crate::manifest::vars::VarSpec;
 use crate::vars::name::VarName;
@@ -48,6 +50,8 @@ pub(crate) enum DeclarationName {
     },
     /// A `[remotes]` entry, by the ID it was declared under.
     Remote(ItemId),
+    /// A `[forges]` entry, by the name it was declared under.
+    Forge(ItemId),
     /// A `[vars]` entry, by its name.
     Var(VarName),
     /// One case of a `[vars]` entry, by the entry's name and the case's one-based position.
@@ -61,6 +65,7 @@ impl fmt::Display for DeclarationName {
             Self::Action(number) => write!(f, "action {number}"),
             Self::Candidate { kind, address } => write!(f, "default-disabled {kind} `{address}`"),
             Self::Remote(id) => write!(f, "remote `{id}`"),
+            Self::Forge(id) => write!(f, "forge `{id}`"),
             Self::Var(name) => write!(f, "variable `{name}`"),
             Self::VarCase { name, case } => write!(f, "variable `{name}` case {case}"),
         }
@@ -87,6 +92,10 @@ pub(crate) struct Manifest {
     /// including unreferenced ones.
     #[serde(default)]
     pub remotes: BTreeMap<ItemId, Remote>,
+
+    /// Forges a remote's `release` may name besides the built-in `github`.
+    #[serde(default)]
+    pub forges: BTreeMap<ItemId, Forge>,
 
     /// Actions in execution order.
     #[serde(default)]
@@ -128,12 +137,15 @@ impl Manifest {
 
     /// Apply per-record and cross-record validation for the manifest context.
     fn validate(&self, read_as: ReadAs) -> Result<(), ManifestError> {
-        // Ignore included remotes. Leaf remote IDs become directory names and must be unique
-        // ignoring ASCII case.
+        // Ignore included remotes and forges. Leaf remote IDs become directory names and must be
+        // unique ignoring ASCII case.
         if let ReadAs::Leaf = read_as {
+            for (id, forge) in &self.forges {
+                forge.validate(id)?;
+            }
             let mut directories: BTreeMap<String, &ItemId> = BTreeMap::new();
             for (id, remote) in &self.remotes {
-                remote.validate(id)?;
+                remote.validate(id, &self.forges)?;
                 if let Some(one) = directories.insert(id.as_str().to_ascii_lowercase(), id) {
                     return Err(ManifestError::RemotesShareOneDirectory {
                         one: one.clone(),

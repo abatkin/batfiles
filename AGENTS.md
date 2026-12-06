@@ -65,6 +65,16 @@ in the squash message, without recounting the branch's intermediate work. Delete
 the branch after merging unless instructed to keep it. A squash-merged branch may
 require `git branch -D`.
 
+### `feature/github-releases`
+
+The [#32](https://github.com/abatkin/batfiles/issues/32) branch and the issue
+branches made from it are one implementation. Architecture rules
+[1, 9, and 12](docs/contributing/architecture.md#rules) hold for its merge into
+`integration-0.3.0`, not for its commits: code may wait for callers in the
+modules `AWAITING_CALLERS` in `tests/hygiene.rs` lists, and the references may
+describe what the branch has yet to build. Before that merge, empty the list and
+remove this section.
+
 ### Definition of done
 
 - `task ci` passes, including source-hygiene checks.
