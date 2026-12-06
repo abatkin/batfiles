@@ -137,3 +137,15 @@ reinstall it when its resolved URL changes, as a file or archive remote does.
 `github-release` lookups run one at a time, like commands, so a network that
 drops packets costs up to `timeout` for each declaration. Lookups need no
 ordering and could run concurrently.
+
+## Checking macOS's trust store in CI
+
+CI checks that a privately trusted CA is accepted with no batfiles setting on
+Linux, in the pristine-machine container, and on Windows, with
+`task test:trust-store`. Nothing checks it on macOS, nor any HTTPS fetch there:
+a hosted macOS runner cannot trust the test CA, because macOS asks someone to
+approve the change in a dialog even under `sudo`, and the macOS 15 runner refuses
+the authorization-database change that once skipped it. A self-hosted Mac whose
+management profile allows trust changes could run that task on every change.
+Until then, it runs by hand on a disposable Mac, with someone to approve the
+dialog.
