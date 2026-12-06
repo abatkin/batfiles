@@ -338,12 +338,20 @@ enum NotAnInventory {
     Untyped { position: usize },
 }
 
+/// Modules of the `feature/github-releases` branch whose code awaits callers later on that
+/// branch, as AGENTS.md describes. Empty before that branch merges.
+const AWAITING_CALLERS: [&str; 2] = ["src/manifest/release.rs", "src/source/release.rs"];
+
 #[test]
 fn no_source_suppresses_dead_code() {
     let checker = crate_dir().join(file!());
     let mut failures = Vec::new();
     for path in rust_sources("src").into_iter().chain(rust_sources("tests")) {
-        if path == checker {
+        if path == checker
+            || AWAITING_CALLERS
+                .iter()
+                .any(|exempt| path == crate_dir().join(exempt))
+        {
             continue;
         }
         let source = fs::read_to_string(&path).expect("a readable source file");

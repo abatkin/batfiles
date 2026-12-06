@@ -37,10 +37,12 @@ when its inclusion opens, after the leaf's variables have resolved.
 
 ## Top-level schema
 
-All four sections are optional. There is no format-version field.
+All five sections are optional. There is no format-version field.
 
 ```toml
 [remotes]                  # map<ID, Remote>
+
+[forges]                   # map<ID, Forge>
 
 [[actions]]                # ordered list<Action>
 
@@ -52,7 +54,7 @@ groups = []                # list<address | Candidate>
 ```
 
 Records are closed: only documented fields and variants are accepted. Keys in
-`[remotes]` and `[vars]` are user-chosen names, validated by the rules below.
+`[remotes]`, `[forges]`, and `[vars]` are user-chosen names, validated by the rules below.
 
 ## Names and IDs
 
@@ -137,7 +139,8 @@ url = "https://raw.githubusercontent.com/tpope/vim-pathogen/master/autoload/path
 
 | Field    | Type   | Required | Description                                                     |
 |----------|--------|:--------:|-----------------------------------------------------------------|
-| `url`    | [template string](#templates) |   yes    | An `http://`, `https://`, or [`file://`](#file-urls) URL.       |
+| `url`    | [template string](#templates) |  one of  | An `http://`, `https://`, or [`file://`](#file-urls) URL.       |
+| `release` | string or table | one of | A [forge release](#release-sources) to take the file from.     |
 | `sha256` | [template string](#templates) |    no    | 64 hexadecimal digits: the digest the fetched bytes must have.  |
 | `executable` | boolean | no  | Whether the file lands executable. Defaults to `false`.         |
 | `decompress` | boolean | no  | Whether the download is a compressed stream holding the file, as for [`fetch-file`](actions/fetch-file.md#fetch-file). Defaults to `false`. |
@@ -171,7 +174,8 @@ archive-root = "*"
 
 | Field          | Type   | Required | Description                                                            |
 |----------------|--------|:--------:|------------------------------------------------------------------------|
-| `url`          | [template string](#templates) |   yes    | An `http://`, `https://`, or [`file://`](#file-urls) URL.              |
+| `url`          | [template string](#templates) |  one of  | An `http://`, `https://`, or [`file://`](#file-urls) URL.              |
+| `release`      | string or table | one of | A [forge release](#release-sources) to take the archive from.          |
 | `sha256`       | [template string](#templates) |    no    | 64 hexadecimal digits: the digest the fetched archive must have.       |
 | `archive-root` | string |    no    | A prefix every entry is written without, or `*` for the archive's single top-level directory. |
 | `include`      | glob or list | no | Entries to unpack, by their path once the root is stripped; absent, every entry. See [entry filters](#entry-filters). |
@@ -185,6 +189,68 @@ paths within it as within a Git clone, such as `@fzf/bin/fzf`.
 
 File and archive remotes have no manifest, so [`include-remote`](actions/include-remote.md#include-remote)
 cannot name them.
+
+### Release sources
+
+A file or archive remote takes its bytes from exactly one of `url` and
+`release`. A `release` follows a repository's releases on a [forge](#forges)
+and picks one asset from them. A string names a github.com repository; its
+latest release, the asset for this host, and the digest github.com publishes
+for it:
+
+```toml
+[remotes.fzf]
+type = "archive"
+release = "junegunn/fzf"
+```
+
+A table chooses the rest:
+
+| Field       | Type | Required | Description |
+|-------------|------|:--------:|-------------|
+| `repo`      | [template string](#templates) | yes | `OWNER/REPO`, by the rule a [`github-release`](#github-release-declarations) repository follows. |
+| `forge`     | string | no | A [`[forges]`](#forges) key. Defaults to `github`. |
+| `tag`       | [template string](#templates) | no | One exact tag. Absent, the forge's latest release: not a draft or a prerelease. |
+| `asset`     | [template string](#templates) | no | The asset's name, or a glob over names in [entry-filter syntax](#entry-filters) without `/`. Absent, chosen for this host. |
+| `verify`    | string | no | `digest` or `packslip`. Defaults to `digest`. |
+| `checksums` | [template string](#templates) | no | A checksum file in the same release, by name or glob. |
+| `packslip`  | table  | no | `signer`, `bundle`, and `project`; only with `verify = "packslip"`. |
+
+An `asset` or `checksums` must match exactly one asset of the release, and a
+failure lists the candidates. The remote's `sha256` pins the asset chosen.
+
+```toml
+[remotes.deploy]
+type = "file"
+executable = true
+sha256 = "22081ff92af408f11079f76879decb09a8120755b6564e09d52bf31c4bb05231"
+release = { forge = "corp", repo = "platform/deploy", tag = "v${deploy_version}", asset = "deploy-linux-amd64" }
+```
+
+The bytes are checked before they are decompressed, extracted, or published.
+Under `verify = "digest"` each source of a SHA-256 that is present must agree
+with them, and there must be one: the digest the forge publishes, the
+`checksums` entry for the asset's name, or `sha256`. A `checksums` file with no
+entry for the asset, or more than one, fails.
+
+Under `verify = "packslip"` the release's [Packslip](https://packslip.dev/)
+bundle, `packslip.sigstore.json` unless `bundle` names another asset, must be
+signed for `project` (the forge's host and `OWNER/REPO` by default), by
+`signer` or the signer this machine accepted before, for this release. Only
+then is an asset chosen, among those the bundle signs, and its bytes must have
+the signed name, size, and SHA-256, as well as agree with any other digest.
+
+```toml
+[remotes.hk]
+type = "archive"
+archive-root = "*"
+release = { repo = "jdx/hk", verify = "packslip" }
+```
+
+A release remote's [stamp](#materialization) records the asset by the
+repository, release, and asset IDs its forge assigned. An asset deleted and
+uploaded again under the same name and tag is a new asset, so the next `sync`
+fetches and verifies it, and keeps the earlier materialization if it fails.
 
 ### Materialization
 
@@ -241,6 +307,39 @@ remains; that tree is not deleted.
 An action sourcing an excluded remote fails naming the remote and reason.
 Usually it should carry the same condition. An inclusion of the excluded remote
 instead contributes nothing. See [exclusion reporting](cmdline.md#exclusion-reporting).
+
+## Forges
+
+A forge is a server with GitHub's release API. `github` is built in, as
+`origin = "https://github.com"`, `api = "https://api.github.com"`, and
+`credentials = "git"`. `[forges]` declares others:
+
+```toml
+[forges.corp]
+origin = "https://ghe.example.com"
+api = "https://ghe.example.com/api/v3"
+credentials = "git"
+```
+
+| Field         | Type   | Required | Description |
+|---------------|--------|:--------:|-------------|
+| `origin`      | string | yes | The URL the forge's repositories are cloned under. |
+| `api`         | string | yes | The URL API paths are appended to, path prefix included. |
+| `credentials` | string | no  | `git` or `none`. Defaults to `none`. |
+
+`origin` and `api` are literal `http://` or `https://` URLs naming a host, an
+optional port, and an optional path, with no credentials, query, or fragment.
+They are not templates: they decide where a credential is sent. `github` cannot
+be redeclared; declare github.com under another name to reach it without
+credentials. An included manifest's `[forges]` is ignored, as its
+[`[remotes]`](actions/include-remote.md#an-included-manifests-own-remotes) is.
+
+A manifest holds no secret. With `credentials = "git"`, which needs `https://`
+for both URLs, batfiles asks `git credential fill`, without prompting, for the
+origin's host and the path `OWNER/REPO.git` under it, as Git does for a clone.
+The answer goes only to the `api` URL's own scheme, host, and port, never
+across a redirect to another, and is never stored or printed. Without one, the
+requests are anonymous.
 
 ## Sources and destinations
 

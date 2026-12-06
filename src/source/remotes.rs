@@ -19,7 +19,7 @@ use crate::manifest::condition::{Bindings, Exclusion};
 use crate::manifest::entry_filter::{EntryFilter, ExecutableFilter, GlobFilter};
 use crate::manifest::item::ItemId;
 use crate::manifest::remote::{ArchiveRemote, FileRemote, Remote};
-use crate::manifest::template::{EnvAccess, Resolver};
+use crate::manifest::template::{EnvAccess, Resolver, TemplateString};
 use crate::output::Verb;
 use crate::source::archive;
 use crate::source::fetch;
@@ -103,7 +103,7 @@ pub(crate) fn materialize(
             }
             Remote::File(remote) => fetch(
                 id,
-                Stamp::file(remote, &fields)?,
+                Stamp::file(remote, url(id, remote.url.as_ref())?, &fields)?,
                 None,
                 None,
                 &dest,
@@ -113,7 +113,7 @@ pub(crate) fn materialize(
             Remote::Archive(remote) => {
                 let filter = EntryFilter::new(remote.include.as_ref(), remote.exclude.as_ref());
                 let executable = ExecutableFilter::new(remote.executable.as_ref());
-                let wanted = Stamp::archive(remote, &fields)?;
+                let wanted = Stamp::archive(remote, url(id, remote.url.as_ref())?, &fields)?;
                 fetch(id, wanted, filter, executable, &dest, refetch, tool_owned)?
             }
         };
@@ -122,6 +122,11 @@ pub(crate) fn materialize(
         }
     }
     Ok(())
+}
+
+/// A file or archive remote's `url`, which validation guarantees unless it names a `release`.
+fn url<'a>(id: &ItemId, url: Option<&'a TemplateString>) -> Result<&'a TemplateString, Error> {
+    url.ok_or_else(|| Error::ReleaseSourceUnbuilt { remote: id.clone() })
 }
 
 /// Fetch a file or archive unless its stamp matches `wanted` and `refetch` is false. Refuse
@@ -270,26 +275,30 @@ enum Stamp {
 }
 
 impl Stamp {
-    /// Create a file-remote stamp with its templates resolved by `fields` and a lowercase
-    /// digest.
-    fn file(remote: &FileRemote, fields: &Resolver<'_, '_>) -> Result<Self, Error> {
+    /// Create a file-remote stamp fetched from `url`, with its templates resolved by `fields`
+    /// and a lowercase digest.
+    fn file(
+        remote: &FileRemote,
+        url: &TemplateString,
+        fields: &Resolver<'_, '_>,
+    ) -> Result<Self, Error> {
         Ok(Self::File {
-            url: fields
-                .field("url", &remote.url, ValueRule::Url)?
-                .into_owned(),
+            url: fields.field("url", url, ValueRule::Url)?.into_owned(),
             sha256: digest(fields.optional("sha256", remote.sha256.as_ref(), ValueRule::Digest)?),
             executable: remote.executable,
             decompress: remote.decompress,
         })
     }
 
-    /// Create an archive-remote stamp with its templates resolved by `fields` and a lowercase
-    /// digest.
-    fn archive(remote: &ArchiveRemote, fields: &Resolver<'_, '_>) -> Result<Self, Error> {
+    /// Create an archive-remote stamp fetched from `url`, with its templates resolved by
+    /// `fields` and a lowercase digest.
+    fn archive(
+        remote: &ArchiveRemote,
+        url: &TemplateString,
+        fields: &Resolver<'_, '_>,
+    ) -> Result<Self, Error> {
         Ok(Self::Archive {
-            url: fields
-                .field("url", &remote.url, ValueRule::Url)?
-                .into_owned(),
+            url: fields.field("url", url, ValueRule::Url)?.into_owned(),
             sha256: digest(fields.optional("sha256", remote.sha256.as_ref(), ValueRule::Digest)?),
             archive_root: remote.archive_root.clone(),
             include: patterns_as_written(remote.include.as_ref()),
@@ -440,11 +449,15 @@ mod tests {
     }
 
     fn file_stamp(remote: &FileRemote) -> Stamp {
-        resolved(remote, Stamp::file)
+        resolved(remote, |remote, fields| {
+            Stamp::file(remote, remote.url.as_ref().expect("a url"), fields)
+        })
     }
 
     fn archive_stamp(remote: &ArchiveRemote) -> Stamp {
-        resolved(remote, Stamp::archive)
+        resolved(remote, |remote, fields| {
+            Stamp::archive(remote, remote.url.as_ref().expect("a url"), fields)
+        })
     }
 
     #[test]

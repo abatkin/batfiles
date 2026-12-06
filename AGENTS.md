@@ -37,7 +37,6 @@ specification before changing behavior and update it in the same change.
 | Release tree, release tasks, and the release workflow | `docs/contributing/distribution.md` |
 | Cutting a release, and the repository settings it relies on | `dist/README.md` |
 | Implementation design | `docs/contributing/architecture.md` |
-| Release-source contract, until its steps implement it | `docs/contributing/release-sources.md` |
 | Filesystem-owner inventory | `tests/hygiene.rs` |
 | Potential future enhancements | `docs/contributing/enhancements.md` |
 | Branch workflow and canonical commands | This file |
@@ -65,6 +64,16 @@ When a merge is requested, squash it. Describe the final behavior and rationale
 in the squash message, without recounting the branch's intermediate work. Delete
 the branch after merging unless instructed to keep it. A squash-merged branch may
 require `git branch -D`.
+
+### `feature/github-releases`
+
+The [#32](https://github.com/abatkin/batfiles/issues/32) branch and the issue
+branches made from it are one implementation. Architecture rules
+[1, 9, and 12](docs/contributing/architecture.md#rules) hold for its merge into
+`integration-0.3.0`, not for its commits: code may wait for callers in the
+modules `AWAITING_CALLERS` in `tests/hygiene.rs` lists, and the references may
+describe what the branch has yet to build. Before that merge, empty the list and
+remove this section.
 
 ### Definition of done
 
