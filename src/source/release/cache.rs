@@ -126,6 +126,18 @@ impl TryFrom<BTreeMap<String, Vec<CachedRelease>>> for ReleaseCache {
     fn try_from(entries: BTreeMap<String, Vec<CachedRelease>>) -> Result<Self, Self::Error> {
         for (key, list) in &entries {
             ItemId::try_from(key.clone()).map_err(|_| format!("`{key}` is not a remote's ID"))?;
+            let fingerprint = |from: &str| {
+                from.len() == 64
+                    && from
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            };
+            if list.iter().any(|entry| !fingerprint(&entry.from)) {
+                return Err(format!(
+                    "`{key}` holds a `from` that is not a fingerprint: 64 lowercase hexadecimal \
+                     digits"
+                ));
+            }
             let repeated = list
                 .iter()
                 .enumerate()

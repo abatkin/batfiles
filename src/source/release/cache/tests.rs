@@ -462,7 +462,8 @@ fn the_cache_round_trips_and_keeps_the_newest_entries_of_each_remote() {
 #[test]
 fn a_malformed_cache_is_refused() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let entry = "from = \"x\"\nresolved-at = \"2026-12-07T12:00:00Z\"\napi = \"a\"\n\
+    let entry = "from = \"0000000000000000000000000000000000000000000000000000000000000000\"\n\
+                 resolved-at = \"2026-12-07T12:00:00Z\"\napi = \"a\"\n\
                  repository-id = 1\nrepository = \"o/r\"\nrelease-id = 2\ntag = \"v1\"\n\
                  payload = { id = 3, name = \"n\", size = 4, download = \"d\" }\n";
     for (document, expected) in [
@@ -477,6 +478,13 @@ fn a_malformed_cache_is_refused() {
         (
             format!("[[tool]]\n{entry}token = \"x\"\n"),
             "unknown field `token`",
+        ),
+        (
+            format!(
+                "[[tool]]\n{}",
+                entry.replace(&"0".repeat(64), &"A".repeat(64))
+            ),
+            "a `from` that is not a fingerprint",
         ),
     ] {
         let path = directory.path().join(ReleaseCache::FILE_NAME);

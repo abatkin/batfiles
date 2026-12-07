@@ -49,7 +49,10 @@ The [leaf stub](../installer.md#leaf-stub) runs `sync --bootstrap`.
 
 `--refresh-remotes` rebuilds even materializations whose declarations still
 match their stamps. Remote conditions and ownership checks still apply; Git
-remotes are unaffected because normal synchronization already updates them.
+remotes are unaffected because normal synchronization already updates them. A
+[release remote](../repoformat.md#resolving-a-release) also asks its forge
+again rather than reusing the release cache, and fails if the forge cannot be
+asked.
 It cannot accompany `--dry-run`.
 
 See [global options](../cmdline.md#global-options) and
