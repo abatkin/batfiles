@@ -146,6 +146,14 @@ private repository, on github.com or an Enterprise Server, cannot be followed.
 A token read from the environment, sent as an `Authorization` header and never
 recorded in the cache, would reach them.
 
+## Reporting a forge token's outcome to Git
+
+A forge's requests ask `git credential fill` for a token and never tell Git how
+it fared. Git itself follows a request with `git credential approve`, or with
+`reject` when the server refuses it, so a helper that caches can keep a token
+that worked and forget one that was refused. Doing the same would let a stale
+token in a helper stop failing every release request until the user removes it.
+
 ## Refetching a seed when its URL changes
 
 A `fetch-file` or `fetch-archive` seed built from a `github-release` tag keeps

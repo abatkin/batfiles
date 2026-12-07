@@ -391,10 +391,11 @@ install.
 
 ## Variables passed on to `git`
 
-Git actions, clone lists, and Git remotes run the `git` on your `PATH` with
-batfiles' environment, so your Git setup keeps working: `GIT_CONFIG_GLOBAL`,
-`GIT_CONFIG_SYSTEM`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `SSH_AUTH_SOCK`, and the
-proxy variables pass through untouched. These are removed first:
+Git actions, clone lists, Git remotes, and forge credential lookups run the
+`git` on your `PATH` with batfiles' environment, so your Git setup keeps
+working: `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_SSH_COMMAND`,
+`GIT_ASKPASS`, `SSH_AUTH_SOCK`, and the proxy variables pass through untouched.
+These are removed first:
 
 ```text
 GIT_DIR  GIT_WORK_TREE  GIT_COMMON_DIR
@@ -413,6 +414,12 @@ repository directory, also sets `GIT_CONFIG_NOSYSTEM=1`, points
 `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` at `/dev/null`, sets `LC_ALL=C`, and
 removes `LANGUAGE`, so its answer depends only on the directory. Later commands
 see your configuration as usual.
+
+`git credential fill`, which asks for a [forge's](repoformat.md#forges) token,
+runs with `GIT_TERMINAL_PROMPT=0`, an empty `GIT_ASKPASS`, and
+`-c credential.interactive=false`, so Git and the helpers that honor that
+setting answer from what they hold and never ask: no terminal prompt, and
+neither `core.askPass` nor `SSH_ASKPASS` is run.
 
 ## Options without environment equivalents
 

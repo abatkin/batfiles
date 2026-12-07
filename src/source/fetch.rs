@@ -1,7 +1,8 @@
 //! Download HTTP or `file://` content into a caller-provided staging or scratch
 //! file, decompressing a fetched file whole where it is declared compressed. HTTP
 //! transfers require status 200; both verify an optional SHA-256 digest. Also make the
-//! single unfollowed request a release lookup asks.
+//! single unfollowed request a release lookup asks, and configure the client a forge's
+//! requests go through.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -28,7 +29,7 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const BODY_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Maximum number of HTTP redirects to follow.
-const MAX_REDIRECTS: u32 = 5;
+pub(super) const MAX_REDIRECTS: u32 = 5;
 
 /// The mode a fetched file lands with.
 #[cfg(unix)]
@@ -135,7 +136,7 @@ pub(crate) fn download_to_memory(url: &str) -> Result<Vec<u8>, Error> {
 
 /// Copy everything `reader` holds into `into`, returning its SHA-256.
 /// `unreadable` turns a failure reading the source into the caller's error.
-fn copy_hashed(
+pub(super) fn copy_hashed(
     mut reader: impl Read,
     into: &mut impl Write,
     built_at: &Path,
@@ -265,10 +266,37 @@ enum Transfer {
     Download,
     /// One request answered as it is, redirect or error status alike, within `timeout`.
     Lookup { timeout: Duration },
+    /// One request to a forge or where it redirects: a download's timeouts, with each redirect
+    /// and status answered to the caller, which decides what to send where.
+    #[cfg_attr(not(test), expect(dead_code))]
+    Forge,
+}
+
+/// The client a forge's requests go through, one at a time, each following no redirect and
+/// failing on no status.
+#[cfg_attr(not(test), expect(dead_code))]
+pub(super) fn forge_agent() -> ureq::Agent {
+    agent(Transfer::Forge)
+}
+
+/// The forge client, trusting only the DER `certificate`, for loopback HTTPS fixtures.
+#[cfg(all(test, unix))]
+pub(super) fn forge_agent_trusting(certificate: &[u8]) -> ureq::Agent {
+    let certificate = ureq::tls::Certificate::from_der(certificate).to_owned();
+    configured(
+        Transfer::Forge,
+        RootCerts::Specific(std::sync::Arc::new(vec![certificate])),
+    )
 }
 
 /// The client every request goes through.
 fn agent(transfer: Transfer) -> ureq::Agent {
+    // Use the OS trust store, including locally installed corporate CAs.
+    configured(transfer, RootCerts::PlatformVerifier)
+}
+
+/// The client for `transfer`, validating certificates against `roots`.
+fn configured(transfer: Transfer, roots: RootCerts) -> ureq::Agent {
     let builder = ureq::Agent::config_builder();
     let builder = match transfer {
         Transfer::Download => builder
@@ -280,15 +308,16 @@ fn agent(transfer: Transfer) -> ureq::Agent {
             .timeout_global(Some(timeout))
             .max_redirects(0)
             .http_status_as_error(false),
+        Transfer::Forge => builder
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_recv_response(Some(RESPONSE_TIMEOUT))
+            .timeout_recv_body(Some(BODY_TIMEOUT))
+            .max_redirects(0)
+            .http_status_as_error(false),
     };
     builder
         .user_agent(format!("batfiles/{}", crate::version::VERSION))
-        // Use the OS trust store, including locally installed corporate CAs.
-        .tls_config(
-            TlsConfig::builder()
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
+        .tls_config(TlsConfig::builder().root_certs(roots).build())
         .proxy(ureq::Proxy::try_from_env())
         .build()
         .new_agent()
@@ -309,7 +338,7 @@ fn failed(url: &str, error: ureq::Error) -> Error {
 }
 
 /// Encode digest bytes as lowercase hexadecimal.
-fn hex(digest: &[u8]) -> String {
+pub(super) fn hex(digest: &[u8]) -> String {
     digest.iter().fold(String::new(), |mut written, byte| {
         // Writing to a String cannot fail.
         let _ = write!(written, "{byte:02x}");

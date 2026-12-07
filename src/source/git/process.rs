@@ -1,8 +1,9 @@
 //! Launch Git with repository redirects cleared and decode its output.
 
 use std::ffi::OsStr;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use super::GitError;
 use crate::error::Error;
@@ -52,6 +53,34 @@ fn capture(mut command: Command) -> Result<Output, GitError> {
     command
         .output()
         .map_err(|source| GitError::Unavailable { source })
+}
+
+/// Run `git credential fill` with `query` on its standard input and `config` as `-c`
+/// settings, which apply after the user's own. Git asks its configured helpers and never the
+/// user: with none answering it exits non-zero rather than prompting at a terminal or through
+/// an askpass program. Standard output holds the answer, a secret.
+#[cfg_attr(not(test), expect(dead_code))]
+pub(super) fn credential_fill(query: &str, config: &[&str]) -> Result<Output, GitError> {
+    let mut args = vec!["-c", "credential.interactive=false"];
+    for setting in config {
+        args.extend(["-c", setting]);
+    }
+    args.extend(["credential", "fill"]);
+    let mut fill = command(None, &args);
+    fill.env("GIT_TERMINAL_PROMPT", "0")
+        // An empty askpass is none, so Git looks no further: not at `core.askPass`, nor at
+        // `SSH_ASKPASS`.
+        .env("GIT_ASKPASS", "")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let unavailable = |source| GitError::Unavailable { source };
+    let mut child = fill.spawn().map_err(unavailable)?;
+    if let Some(mut input) = child.stdin.take() {
+        // A Git that exits before reading the query says why in its status.
+        let _ = input.write_all(query.as_bytes());
+    }
+    child.wait_with_output().map_err(unavailable)
 }
 
 /// What git said about a failure, or the status it exited with when it said
