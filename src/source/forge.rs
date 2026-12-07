@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use thiserror::Error;
-use ureq::http::header::{ACCEPT, AUTHORIZATION, LOCATION};
+use ureq::http::header::{ACCEPT, AUTHORIZATION, HeaderMap, LINK, LOCATION, RETRY_AFTER};
 use ureq::http::{HeaderValue, Response, StatusCode, Uri};
 
 use crate::error::Error;
@@ -65,6 +65,15 @@ impl Credential {
     }
 }
 
+/// One page of the JSON the API answered with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Page {
+    pub body: Vec<u8>,
+    /// The path of the next page under the API base, from the answer's `Link: <...>;
+    /// rel="next"`, if any.
+    pub next: Option<String>,
+}
+
 /// What an asset transfer wrote: its SHA-256, as lowercase hexadecimal, and its length.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Transferred {
@@ -97,18 +106,33 @@ impl Client {
         }
     }
 
-    /// The JSON the API answers `path` with, such as `/repos/OWNER/REPO`.
-    pub fn metadata(&self, path: &str) -> Result<Vec<u8>, Error> {
+    /// The JSON the API answers `path` with, such as `/repos/OWNER/REPO`, and the path of the
+    /// page after it, which must be under the API base too.
+    pub fn metadata(&self, path: &str) -> Result<Page, Error> {
         let url = format!("{}{path}", self.api);
         let (mut response, at) = self.get(&url, JSON)?;
-        response.body_mut().read_to_vec().map_err(|error| {
-            ForgeError::Transport {
+        let next = match next_page(response.headers()) {
+            None => None,
+            Some(link) => {
+                let next = resolve(&url, &link).unwrap_or(link);
+                let path = next
+                    .strip_prefix(&self.api)
+                    .filter(|path| path.starts_with('/'))
+                    .map(str::to_owned);
+                Some(path.ok_or_else(|| ForgeError::PageElsewhere {
+                    url: url.clone(),
+                    host: host(&next),
+                })?)
+            }
+        };
+        let body = response.body_mut().read_to_vec().map_err(|error| {
+            Error::from(ForgeError::Transport {
                 reason: reason(&error),
                 url,
                 at,
-            }
-            .into()
-        })
+            })
+        })?;
+        Ok(Page { body, next })
     }
 
     /// Stream the asset `locator` names into `into`, the file at `built_at`, as the forge
@@ -177,6 +201,9 @@ impl Client {
                 return Err(ForgeError::Status {
                     url: url.to_owned(),
                     hint: self.hint(&at, status.as_u16()),
+                    limited: (at == At::Api)
+                        .then(|| RateLimit::of(status.as_u16(), response.headers()))
+                        .flatten(),
                     at,
                     status: status.as_u16(),
                 });
@@ -222,6 +249,66 @@ impl Client {
                 clone_url: clone_url.clone(),
             },
             _ => Hint::None,
+        }
+    }
+}
+
+/// The absolute URL a `Link` header names as `rel="next"`, if any.
+fn next_page(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(LINK)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .find_map(|link| {
+            let (target, parameters) = link.trim().strip_prefix('<')?.split_once('>')?;
+            parameters
+                .split(';')
+                .any(|parameter| {
+                    parameter
+                        .trim()
+                        .strip_prefix("rel=")
+                        .is_some_and(|rel| rel.trim_matches('"').split(' ').any(|r| r == "next"))
+                })
+                .then(|| target.to_owned())
+        })
+}
+
+/// What an API answer says about an exhausted rate limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RateLimit {
+    /// When the limit resets, from `x-ratelimit-reset`, in seconds since the Unix epoch.
+    pub reset: Option<i64>,
+    /// How long to wait, from `retry-after`, in seconds.
+    pub retry_after: Option<u64>,
+}
+
+impl RateLimit {
+    /// The limit a `403` or `429` answer reports exhausted: one carrying `retry-after`, or
+    /// `x-ratelimit-remaining: 0`. `None` for any other answer, such as access denied.
+    fn of(status: u16, headers: &HeaderMap) -> Option<Self> {
+        let header = |name| headers.get(name).and_then(|value| value.to_str().ok());
+        let retry_after = header(RETRY_AFTER.as_str()).and_then(|value| value.trim().parse().ok());
+        let exhausted = header("x-ratelimit-remaining").is_some_and(|value| value.trim() == "0");
+        (matches!(status, 403 | 429) && (exhausted || retry_after.is_some())).then(|| Self {
+            reset: header("x-ratelimit-reset").and_then(|value| value.trim().parse().ok()),
+            retry_after,
+        })
+    }
+}
+
+impl fmt::Display for RateLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("; its rate limit is exhausted")?;
+        if let Some(seconds) = self.retry_after {
+            write!(f, ", retry after {seconds}s")
+        } else if let Some(reset) = self
+            .reset
+            .and_then(|at| jiff::Timestamp::from_second(at).ok())
+        {
+            write!(f, " until {reset}")
+        } else {
+            Ok(())
         }
     }
 }
@@ -380,12 +467,17 @@ fn reason(error: &ureq::Error) -> String {
 /// Failures asking a forge's API.
 #[derive(Debug, Error)]
 pub(crate) enum ForgeError {
-    /// A status other than `200` and not a redirect.
-    #[error("could not fetch {url}{at}: the server answered {status}{hint}")]
+    /// A status other than `200` and not a redirect; `limited` when the API said its rate
+    /// limit is exhausted.
+    #[error(
+        "could not fetch {url}{at}: the server answered {status}{}{hint}",
+        limited.as_ref().map(ToString::to_string).unwrap_or_default()
+    )]
     Status {
         url: String,
         at: At,
         status: u16,
+        limited: Option<RateLimit>,
         hint: Hint,
     },
 
@@ -401,12 +493,30 @@ pub(crate) enum ForgeError {
         problem: RedirectProblem,
     },
 
+    /// A `Link` to a next page that is not under the API base.
+    #[error("could not page through {url}: its next page is on {host}, outside the API")]
+    PageElsewhere { url: String, host: String },
+
     /// A password from Git that cannot be sent in a header.
     #[error(
         "could not fetch {url}: the credential Git supplied for {origin} cannot be sent in an \
          HTTP header"
     )]
     CredentialUnusable { url: String, origin: String },
+}
+
+impl ForgeError {
+    /// Whether the API could not be asked now, rather than refusing or failing what was asked:
+    /// it could not be reached at all, or it reported its rate limit exhausted.
+    pub fn unavailable(&self) -> bool {
+        match self {
+            Self::Transport { at, .. } => *at == At::Api,
+            Self::Status { limited, .. } => limited.is_some(),
+            Self::Redirect { .. }
+            | Self::PageElsewhere { .. }
+            | Self::CredentialUnusable { .. } => false,
+        }
+    }
 }
 
 /// Where a request failed: at the API, or past a redirect away from it, to `host`.

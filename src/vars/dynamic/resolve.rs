@@ -19,7 +19,7 @@ use crate::vars::name::VarName;
 use crate::vars::scope::NoValue;
 
 /// `cache`'s default.
-const DEFAULT_CACHE: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const DEFAULT_CACHE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What an age below a second reads as.
 const JUST_NOW: &str = "just now";

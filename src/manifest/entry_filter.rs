@@ -100,6 +100,11 @@ impl Pattern {
         &self.written
     }
 
+    /// Whether the pattern, one segment, matches `name`, such as a release asset's.
+    pub fn matches_name(&self, name: &str) -> bool {
+        self.matches(&[OsStr::new(name)])
+    }
+
     /// Whether the pattern matches the path whose segments are `path`.
     fn matches(&self, path: &[&OsStr]) -> bool {
         matches_segments(&self.segments, path)

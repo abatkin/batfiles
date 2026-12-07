@@ -333,6 +333,16 @@ pub(crate) enum ManifestError {
     )]
     PackslipWithoutVerify { record: DeclarationName },
 
+    /// A host-selection field beside an explicit `asset`, which selection then never reads.
+    #[error(
+        "{record}: release has `{field}` and `asset`; `{field}` chooses among builds for this \
+         host, and an `asset` names the build itself"
+    )]
+    HostFieldWithAsset {
+        record: DeclarationName,
+        field: &'static str,
+    },
+
     /// A filter over direct children whose pattern could only match below one.
     #[error(
         "{record}: {field} pattern `{pattern}` contains `/`; this action's filters match \
@@ -366,6 +376,10 @@ pub(crate) enum ValueRule {
     ReleaseHost,
     /// A GitHub repository as `OWNER/REPO`, spelled as GitHub names them.
     GithubRepository,
+    /// A C library family to select a Linux build for: `auto`, `gnu`, or `musl`.
+    Libc,
+    /// A glibc version: dot-separated decimal components, such as `2.31`.
+    GlibcVersion,
     /// Any text, such as part of a command.
     Text,
 }
@@ -394,11 +408,15 @@ impl ValueRule {
                 Err(ValueError::DigestNotSha256)
             }
             Self::AssetName if !is_asset_name(value) => Err(ValueError::NotAnAssetName),
+            Self::Libc if !matches!(value, "auto" | "gnu" | "musl") => Err(ValueError::NotALibc),
+            Self::GlibcVersion if !is_glibc_version(value) => Err(ValueError::NotAGlibcVersion),
             Self::GitSource
             | Self::GitRef
             | Self::Digest
             | Self::AssetName
             | Self::GithubRepository
+            | Self::Libc
+            | Self::GlibcVersion
             | Self::Text => Ok(()),
         }
     }
@@ -453,6 +471,19 @@ pub(crate) enum ValueError {
 
     #[error("is not an asset name, or a glob over asset names, with no `/`")]
     NotAnAssetName,
+
+    #[error("is not `auto`, `gnu`, or `musl`")]
+    NotALibc,
+
+    #[error("is not a glibc version, such as `2.31`: decimal numbers separated by `.`")]
+    NotAGlibcVersion,
+}
+
+/// Whether `value` is a version of dot-separated decimal components, such as `2.31`.
+fn is_glibc_version(value: &str) -> bool {
+    value
+        .split('.')
+        .all(|component| !component.is_empty() && component.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Whether `value` is an asset name or a glob that matches within one path segment.

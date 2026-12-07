@@ -324,7 +324,7 @@ fn metadata_carries_the_token_on_the_api_and_never_after_leaving_it() {
     let client = client(&forge, &answering(), &certificate);
 
     let moved = client.metadata("/repos/owner/old").expect("the repository");
-    assert_eq!(moved, b"{\"id\":42}");
+    assert_eq!(moved.body, b"{\"id\":42}");
     let bearer = format!("Bearer {TOKEN}");
     for seen in api.seen() {
         assert_eq!(seen.header("authorization"), Some(&*bearer), "{seen:?}");
@@ -335,7 +335,7 @@ fn metadata_carries_the_token_on_the_api_and_never_after_leaving_it() {
     let paged = client
         .metadata("/repos/owner/paged")
         .expect("the next page");
-    assert_eq!(paged, b"{\"page\":2}");
+    assert_eq!(paged.body, b"{\"page\":2}");
     let seen = api.seen();
     let [.., first, next] = &seen[..] else {
         panic!("two requests for the pages: {seen:?}");
@@ -347,7 +347,7 @@ fn metadata_carries_the_token_on_the_api_and_never_after_leaving_it() {
     let returned = client
         .metadata("/repos/owner/away")
         .expect("the repository");
-    assert_eq!(returned, b"{\"id\":43}");
+    assert_eq!(returned.body, b"{\"id\":43}");
     let seen = api.seen();
     let [.., left, came_back] = &seen[..] else {
         panic!("six requests to the API: {seen:?}");

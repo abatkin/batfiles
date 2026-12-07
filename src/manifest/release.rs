@@ -1,7 +1,7 @@
 //! A file or archive remote's [`release`](../../docs/repoformat.md#release-sources) source,
 //! and the [`[forges]`](../../docs/repoformat.md#forges) it names.
 // Read by the release resolver, transfer, and verifier still to be built on this branch.
-#![expect(dead_code)]
+#![cfg_attr(not(test), expect(dead_code))]
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -34,6 +34,11 @@ pub(crate) struct Release {
     pub tag: Option<TemplateString>,
     /// An asset name or one-segment glob; absent, selected for this host.
     pub asset: Option<TemplateString>,
+    /// The C library family a Linux build is selected for: `auto`, `gnu`, or `musl`; absent,
+    /// `auto`. Only without `asset`.
+    pub libc: Option<TemplateString>,
+    /// The publisher's minimum glibc version for its GNU build. Only without `asset`.
+    pub glibc_min: Option<TemplateString>,
     /// Which evidence the asset's bytes must have.
     #[serde(default)]
     pub verify: Verify,
@@ -63,6 +68,8 @@ pub(crate) fn string_or_table<'de, D: Deserializer<'de>>(
                 forge: None,
                 tag: None,
                 asset: None,
+                libc: None,
+                glibc_min: None,
                 verify: Verify::default(),
                 checksums: None,
                 packslip: None,
@@ -78,8 +85,9 @@ pub(crate) fn string_or_table<'de, D: Deserializer<'de>>(
 }
 
 impl Release {
-    /// Check the release's templates, that `packslip` goes with `verify = "packslip"`, and
-    /// that `forge` names `github` or one of `forges`.
+    /// Check the release's templates, that `libc` and `glibc-min` go without `asset`, that
+    /// `packslip` goes with `verify = "packslip"`, and that `forge` names `github` or one of
+    /// `forges`.
     pub fn validate(
         &self,
         forges: &BTreeMap<ItemId, Forge>,
@@ -94,6 +102,23 @@ impl Release {
             ValueRule::AssetName,
             record,
         )?;
+        check_optional_template(self.libc.as_ref(), "libc", ValueRule::Libc, record)?;
+        check_optional_template(
+            self.glibc_min.as_ref(),
+            "glibc-min",
+            ValueRule::GlibcVersion,
+            record,
+        )?;
+        if self.asset.is_some() {
+            for (field, value) in [("libc", &self.libc), ("glibc-min", &self.glibc_min)] {
+                if value.is_some() {
+                    return Err(ManifestError::HostFieldWithAsset {
+                        record: record.clone(),
+                        field,
+                    });
+                }
+            }
+        }
         if self.packslip.is_some() && self.verify != Verify::Packslip {
             return Err(ManifestError::PackslipWithoutVerify {
                 record: record.clone(),
@@ -304,6 +329,22 @@ mod tests {
             (
                 "release = { repo = \"a/b\", checksums = \"\" }\n",
                 "checksums is",
+            ),
+            (
+                "release = { repo = \"a/b\", libc = \"glibc\" }\n",
+                "libc `glibc` is not `auto`, `gnu`, or `musl`",
+            ),
+            (
+                "release = { repo = \"a/b\", glibc-min = \"2.x\" }\n",
+                "is not a glibc version",
+            ),
+            (
+                "release = { repo = \"a/b\", asset = \"t-*\", libc = \"musl\" }\n",
+                "release has `libc` and `asset`",
+            ),
+            (
+                "release = { repo = \"a/b\", asset = \"t-*\", glibc-min = \"2.31\" }\n",
+                "release has `glibc-min` and `asset`",
             ),
             (
                 "release = { repo = \"a/b\", packslip = { signer = \"ps1_x\" } }\n",

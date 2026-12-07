@@ -62,6 +62,9 @@ jiff = { version = "1.0.0", default-features = false, features = ["std", "serde"
 # The globs an entry filter's `include` and `exclude` are written in.
 globset = { version = "0.4.20", default-features = false }
 
+# The JSON a forge's release API describes repositories, releases, and assets in.
+serde_json = "1"
+
 [dev-dependencies]
 # Inspect Rust imports and paths in the source-layer hygiene check.
 proc-macro2 = "1"
