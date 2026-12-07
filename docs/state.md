@@ -277,7 +277,7 @@ immutable = true
 id = 101
 name = "tool-x86_64-unknown-linux-gnu.tar.gz"
 size = 4813
-sha256 = "22081ff92af408f11079f76879decb09a8120755b6564e09d52bf31c4bb05231"
+digest = "sha256:22081ff92af408f11079f76879decb09a8120755b6564e09d52bf31c4bb05231"
 download = "https://github.com/owner/tool/releases/download/v1.0/tool-x86_64-unknown-linux-gnu.tar.gz"
 
 [tool.checksums]
@@ -298,9 +298,10 @@ download = "https://github.com/owner/tool/releases/download/v1.0/SHA256SUMS"
 | `payload` | yes | The asset chosen |
 | `checksums` | no | The `checksums` file, when the source names one |
 
-An asset holds its `id`, `name`, `size`, its forge's `download` page, and its
-`sha256` when the forge published one. The two are written together, from one
-answer, and replaced together.
+An asset holds its `id`, `name`, `size`, its forge's `download` page, and the
+`digest` the forge published for it, if any, under whatever algorithm it named,
+with a supported algorithm's name and digest lowercased. The two are written
+together, from one answer, and replaced together.
 
 `from` is the SHA-256 of the inputs the result depends on as they resolved:
 the forge's `api` and `origin`, the repository, the release (latest, or the

@@ -4,13 +4,11 @@
 //! single unfollowed request a release lookup asks, and configure the client a forge's
 //! requests go through.
 
-use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use ureq::tls::{RootCerts, TlsConfig};
 
@@ -18,6 +16,7 @@ use crate::error::Error;
 use crate::filesystem::install;
 use crate::output::Reporter;
 use crate::source::archive;
+use crate::source::digest::{Algorithm, Digest, Hashing};
 
 /// How long to wait for a connection before giving up.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -82,7 +81,7 @@ pub(crate) fn download(
     into: &mut impl Write,
     built_at: &Path,
 ) -> Result<(), Error> {
-    let digest = match file_url_path(url) {
+    let transferred = match file_url_path(url) {
         Some(path) => {
             let path = path.map_err(|source| Error::FileUrl {
                 url: url.to_owned(),
@@ -90,7 +89,7 @@ pub(crate) fn download(
             })?;
             let unreadable = Error::reading(&path);
             let file = fs::File::open(&path).map_err(unreadable)?;
-            copy_hashed(file, into, built_at, unreadable)?
+            copy_hashed(file, into, built_at, unreadable, &[Algorithm::Sha256])?
         }
         None => {
             let mut response = agent(Transfer::Download)
@@ -109,12 +108,17 @@ pub(crate) fn download(
                 into,
                 built_at,
                 |error: io::Error| failed(url, error.into()),
+                &[Algorithm::Sha256],
             )?
         }
     };
 
     if let Some(expected) = sha256 {
-        let actual = hex(&digest);
+        let actual = transferred
+            .digest(Algorithm::Sha256)
+            .expect("a SHA-256 was asked for")
+            .hex()
+            .to_owned();
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(Error::DigestMismatch {
                 url: url.to_owned(),
@@ -134,16 +138,35 @@ pub(crate) fn download_to_memory(url: &str) -> Result<Vec<u8>, Error> {
     Ok(body)
 }
 
-/// Copy everything `reader` holds into `into`, returning its SHA-256.
-/// `unreadable` turns a failure reading the source into the caller's error.
+/// What a transfer wrote: its digest under each algorithm asked for, and its length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Transferred {
+    pub digests: Vec<Digest>,
+    pub size: u64,
+}
+
+impl Transferred {
+    /// The digest under `algorithm`, if it was asked for.
+    pub fn digest(&self, algorithm: Algorithm) -> Option<&Digest> {
+        self.digests
+            .iter()
+            .find(|digest| digest.algorithm() == algorithm)
+    }
+}
+
+/// Copy everything `reader` holds into `into`, hashing it under each of `algorithms` as it
+/// passes. `unreadable` turns a failure reading the source into the caller's error; a failure
+/// writing `into` names `built_at`.
 pub(super) fn copy_hashed(
     mut reader: impl Read,
     into: &mut impl Write,
     built_at: &Path,
     unreadable: impl Fn(io::Error) -> Error,
-) -> Result<Vec<u8>, Error> {
+    algorithms: &[Algorithm],
+) -> Result<Transferred, Error> {
     let written = Error::writing(built_at);
-    let mut hasher = Sha256::new();
+    let mut hashing = Hashing::new(algorithms);
+    let mut size = 0_u64;
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let filled = reader.read(&mut buffer).map_err(&unreadable)?;
@@ -151,11 +174,15 @@ pub(super) fn copy_hashed(
             break;
         }
         let arrived = &buffer[..filled];
-        hasher.update(arrived);
+        hashing.update(arrived);
         into.write_all(arrived).map_err(written)?;
+        size += filled as u64;
     }
     into.flush().map_err(written)?;
-    Ok(hasher.finalize().to_vec())
+    Ok(Transferred {
+        digests: hashing.finish(),
+        size,
+    })
 }
 
 /// Why a `file://` URL names no file on this machine.
@@ -337,15 +364,6 @@ fn failed(url: &str, error: ureq::Error) -> Error {
     }
 }
 
-/// Encode digest bytes as lowercase hexadecimal.
-pub(super) fn hex(digest: &[u8]) -> String {
-    digest.iter().fold(String::new(), |mut written, byte| {
-        // Writing to a String cannot fail.
-        let _ = write!(written, "{byte:02x}");
-        written
-    })
-}
-
 /// Give the finished download the permissions a fetched file should have.
 #[cfg(unix)]
 fn set_download_permissions(
@@ -379,14 +397,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_digest_is_rendered_the_way_a_manifest_writes_one() {
-        assert_eq!(
-            hex(&Sha256::digest(b"")),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-    }
-
-    #[test]
     #[cfg(unix)]
     fn a_file_url_names_a_path_on_this_machine() {
         let path = |url: &str| file_url_path(url).expect("a file URL");
@@ -413,10 +423,5 @@ mod tests {
         assert_eq!(path("file://"), Err(FileUrlError::NotAbsolute));
         assert_eq!(path("file://localhost"), Err(FileUrlError::NotAbsolute));
         assert_eq!(path("file:///a%00b"), Err(FileUrlError::Undecodable));
-    }
-
-    #[test]
-    fn every_byte_is_two_digits_wide() {
-        assert_eq!(hex(&[0x00, 0x0f, 0xff]), "000fff");
     }
 }

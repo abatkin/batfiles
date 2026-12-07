@@ -13,8 +13,8 @@ use sha2::{Digest as _, Sha256};
 use super::resolve::{self, ResolvedRelease};
 use super::select::{Consumes, Host};
 use super::{
-    AssetIdentity, AssetLocator, AssetSelector, Libc, ReleaseIdentity, ReleaseSelector,
-    ReleaseSource, RepositoryIdentity, ResolvedAsset,
+    AssetIdentity, AssetLocator, AssetSelector, ForgeDigest, Libc, ReleaseIdentity,
+    ReleaseSelector, ReleaseSource, RepositoryIdentity, ResolvedAsset,
 };
 use crate::error::Error;
 use crate::filesystem::tomlfile;
@@ -185,9 +185,9 @@ struct CachedAsset {
     id: u64,
     name: String,
     size: u64,
-    /// The forge's SHA-256 digest, as lowercase hexadecimal.
+    /// The forge's `digest`, as [`ForgeDigest`] renders it, under any algorithm or none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sha256: Option<String>,
+    digest: Option<String>,
     /// The forge's download page for it.
     download: String,
 }
@@ -199,7 +199,7 @@ impl CachedRelease {
             id: resolved.asset.id,
             name: resolved.asset.name.clone(),
             size: resolved.size,
-            sha256: resolved.forge_digest.clone(),
+            digest: resolved.forge_digest.as_ref().map(ToString::to_string),
             download: resolved.locator.browser_url.clone(),
         };
         Self {
@@ -237,7 +237,7 @@ impl CachedRelease {
                 locator: AssetLocator::new(&identity, cached.download.clone()),
                 asset: identity,
                 size: cached.size,
-                forge_digest: cached.sha256.clone(),
+                forge_digest: cached.digest.as_deref().map(ForgeDigest::parse),
                 immutable: self.immutable,
             }
         };

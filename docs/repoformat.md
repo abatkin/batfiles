@@ -229,11 +229,10 @@ sha256 = "22081ff92af408f11079f76879decb09a8120755b6564e09d52bf31c4bb05231"
 release = { forge = "corp", repo = "platform/deploy", tag = "v${deploy_version}", asset = "deploy-linux-amd64" }
 ```
 
-The bytes are checked before they are decompressed, extracted, or published.
-Under `verify = "digest"` each source of a SHA-256 that is present must agree
-with them, and there must be one: the digest the forge publishes, the
-`checksums` entry for the asset's name, or `sha256`. A `checksums` file with no
-entry for the asset, or more than one, fails.
+The bytes are [verified](#verifying-a-release-asset) before they are
+decompressed, extracted, or published. Under `verify = "digest"` they must
+agree with the digest the forge publishes, the `checksums` entry for the
+asset's name, and `sha256`, and at least one of those must vouch for them.
 
 Under `verify = "packslip"` the release's [Packslip](https://packslip.dev/)
 bundle, `packslip.sigstore.json` unless `bundle` names another asset, must be
@@ -338,10 +337,10 @@ A release is resolved through its forge's API, with the
 [forge's credential](#forges): the repository, for its ID; the latest release,
 or the release of `tag`; every page of the release's assets, of which an upload
 still in progress is not one; and then the asset chosen, and the `checksums`
-file, from that same listing. The asset's size, the forge's `sha256:` digest if
-it publishes one, and whether the release is immutable come from the same
-answers; an asset with no digest, or a release that does not say, has none and
-is not immutable. A repository or tag that does not exist fails, saying which.
+file, from that same listing. The asset's size, the forge's `digest` if it
+publishes one, and whether the release is immutable come from the same answers;
+an asset with no digest, or a release that does not say, has none and is not
+immutable. A repository or tag that does not exist fails, saying which.
 
 Each result is kept in the [release cache](state.md#releasestoml-release-cache)
 for a day, the default [`cache`](#dynamic-variables) of a dynamic variable,
@@ -364,6 +363,50 @@ A release remote's [stamp](#materialization) records the asset by the
 repository, release, and asset IDs its forge assigned. An asset deleted and
 uploaded again under the same name and tag is a new asset, so the next `sync`
 fetches and verifies it, and keeps the earlier materialization if it fails.
+
+#### Verifying a release asset
+
+An asset's bytes are hashed as they arrive and checked before anything uses
+them. Each digest names its algorithm, and batfiles checks only those it
+supports: `sha256`, SHA-256.
+
+| Evidence | Its algorithm | Applies |
+| --- | --- | --- |
+| The forge's `digest` | Its prefix, as in `sha256:<hex>` | When the forge publishes one |
+| The `checksums` entry for the asset | SHA-256, which the format defines | Whenever `checksums` is set |
+| The remote's `sha256` | SHA-256 | Whenever it is set |
+| The signed artifact's digest | SHA-256, which Packslip defines | Under `verify = "packslip"` |
+
+The bytes must match every claim under its algorithm, their count must equal
+the size the forge lists, and at least one claim must remain; without one,
+nothing is fetched. A configured check always applies, under either `verify`,
+and one that gives a malformed digest, or a digest under an algorithm batfiles
+does not support, fails. The forge's digest is optional evidence: when it is
+missing, names no algorithm, or names one batfiles does not support, it
+vouches for nothing and the others must. But a digest naming a supported
+algorithm with a malformed value, such as `sha256:` followed by anything but
+64 hexadecimal digits, fails even when every other claim matches. The
+[release cache](state.md#releasestoml-release-cache) keeps the digest as the
+forge published it, so a result reused from it is judged the same way.
+
+A `checksums` file is in GNU `sha256sum` format:
+
+```text
+22081ff92af408f11079f76879decb09a8120755b6564e09d52bf31c4bb05231  deploy-linux-amd64
+8d5e957f297893487bd98fa830fa6413c2b7b9a5b1d8a3e7b6e5f2a1c0d9e8f7 *deploy-darwin-arm64
+```
+
+Each line ends at a line feed, with any carriage return before it ignored. A
+record is 64 hexadecimal digits, a space, a space (text mode) or `*` (binary
+mode), and a file name. The asset's entry is the record naming exactly the
+asset's name: `./deploy-linux-amd64`, a path, or a name that differs in case is
+another file, and BSD-style `SHA256 (name) = <hex>` records are not read. No
+entry, more than one even when they agree, or a line ending in the asset's
+name after a space, tab, or `*` that is not a record fails; other lines are
+not read. The file is fetched by the asset ID it resolved with, beside the
+asset, never looked up by name again, so a file deleted since fails rather than
+its replacement being read. A file larger than 1 MiB (1,048,576 bytes), as the
+forge lists it or as it arrives, fails.
 
 ### Materialization
 

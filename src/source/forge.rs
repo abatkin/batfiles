@@ -14,7 +14,8 @@ use ureq::http::{HeaderValue, Response, StatusCode, Uri};
 
 use crate::error::Error;
 use crate::manifest::release::Credentials;
-use crate::source::fetch;
+use crate::source::digest::Algorithm;
+use crate::source::fetch::{self, Transferred};
 use crate::source::git::credential::{self, Token};
 use crate::source::release::{AssetLocator, Forge};
 
@@ -74,13 +75,6 @@ pub(crate) struct Page {
     pub next: Option<String>,
 }
 
-/// What an asset transfer wrote: its SHA-256, as lowercase hexadecimal, and its length.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Transferred {
-    pub sha256: String,
-    pub size: u64,
-}
-
 impl Client {
     /// A client for `repository`, `OWNER/REPO`, on `forge`. A forge with
     /// `credentials = "git"` asks Git's helpers now, without prompting; without an answer, its
@@ -136,20 +130,21 @@ impl Client {
     }
 
     /// Stream the asset `locator` names into `into`, the file at `built_at`, as the forge
-    /// sends it: the API's answer or, usually, the short-lived URL it redirects to. Failure
-    /// may leave partial content in the sink; the caller must discard it.
+    /// sends it: the API's answer or, usually, the short-lived URL it redirects to. Return the
+    /// bytes' digest under each of `algorithms`, computed as they pass, and their count.
+    /// Failure may leave partial content in the sink; the caller must discard it.
     pub fn asset(
         &self,
         locator: &AssetLocator,
+        algorithms: &[Algorithm],
         into: &mut impl Write,
         built_at: &Path,
     ) -> Result<Transferred, Error> {
         let url = &locator.api_url;
         let (mut response, at) = self.get(url, BYTES)?;
-        let mut counted = Counted { into, size: 0_u64 };
-        let digest = fetch::copy_hashed(
+        fetch::copy_hashed(
             response.body_mut().as_reader(),
-            &mut counted,
+            into,
             built_at,
             |error: io::Error| {
                 ForgeError::Transport {
@@ -159,11 +154,8 @@ impl Client {
                 }
                 .into()
             },
-        )?;
-        Ok(Transferred {
-            sha256: fetch::hex(&digest),
-            size: counted.size,
-        })
+            algorithms,
+        )
     }
 
     /// Ask for `url`, an API URL, as `accept`, following redirects, and return the `200`
@@ -310,24 +302,6 @@ impl fmt::Display for RateLimit {
         } else {
             Ok(())
         }
-    }
-}
-
-/// A sink that counts what it accepts.
-struct Counted<'a, W> {
-    into: &'a mut W,
-    size: u64,
-}
-
-impl<W: Write> Write for Counted<'_, W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let written = self.into.write(buf)?;
-        self.size += written as u64;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.into.flush()
     }
 }
 

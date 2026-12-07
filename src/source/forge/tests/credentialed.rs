@@ -9,9 +9,9 @@ use std::time::Duration;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
-use sha2::{Digest as _, Sha256};
 
 use super::*;
+use crate::source::digest::{Algorithm, Digest};
 
 /// The password the fake helper supplies.
 const TOKEN: &str = "ghs_fixture0token0value";
@@ -21,6 +21,9 @@ const SIGNATURE: &str = "fixture0signature0value";
 
 /// What the asset holds.
 const ASSET: &[u8] = b"the asset's bytes\n";
+
+/// Its SHA-256.
+const ASSET_SHA256: &str = "cf9ae504a02cba45adc1a882af8271a24621775c90031866ee08128a32ca1038";
 
 /// The asset's ID, and its API path under the forge's API base.
 const ASSET_PATH: &str = "/repos/owner/tool/releases/assets/7";
@@ -272,14 +275,19 @@ fn a_private_asset_is_asked_for_with_the_token_and_taken_from_its_redirect_witho
 
     let mut received = Vec::new();
     let transferred = client(&forge, &answering(), &certificate)
-        .asset(&locator(&forge), &mut received, Path::new("staged"))
+        .asset(
+            &locator(&forge),
+            &[Algorithm::Sha256],
+            &mut received,
+            Path::new("staged"),
+        )
         .expect("the asset");
 
     assert_eq!(received, ASSET);
     assert_eq!(
         transferred,
         Transferred {
-            sha256: fetch::hex(&Sha256::digest(ASSET)),
+            digests: vec![Digest::parse(Algorithm::Sha256, ASSET_SHA256).expect("a SHA-256")],
             size: ASSET.len() as u64,
         }
     );
@@ -373,7 +381,7 @@ fn a_failure_past_the_redirect_names_neither_the_token_nor_the_signed_url() {
     let forge = forge(&api, Credentials::Git);
 
     let error = client(&forge, &answering(), &certificate)
-        .asset(&locator(&forge), &mut Vec::new(), Path::new("staged"))
+        .asset(&locator(&forge), &[], &mut Vec::new(), Path::new("staged"))
         .expect_err("the signed URL is refused");
 
     let message = error.to_string();
@@ -399,7 +407,7 @@ fn a_failure_past_the_redirect_names_neither_the_token_nor_the_signed_url() {
     let api = redirecting_api(&certificate, unreachable.clone());
     let forge = self::forge(&api, Credentials::Git);
     let error = client(&forge, &answering(), &certificate)
-        .asset(&locator(&forge), &mut Vec::new(), Path::new("staged"))
+        .asset(&locator(&forge), &[], &mut Vec::new(), Path::new("staged"))
         .expect_err("nothing answers at the signed URL");
     let message = error.to_string();
     assert!(message.contains("(redirected to localhost:"), "{message}");
