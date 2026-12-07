@@ -55,7 +55,12 @@ struct Owner {
 /// The modules that own filesystem access. Every other module under `src/` is
 /// forbidden from *naming* `std::fs`, a platform `fs` module, or
 /// `std::process::Command`.
-const FILESYSTEM_OWNERS: [Owner; 19] = [
+const FILESYSTEM_OWNERS: [Owner; 20] = [
+    Owner {
+        path: "src/facts/c_library.rs",
+        kind: Kind::ReadOnly,
+        reason: "looks for the C library's loaders and reads glibc's version from `libc.so.6`",
+    },
     Owner {
         path: "src/manifest/clone_list.rs",
         kind: Kind::ReadOnly,

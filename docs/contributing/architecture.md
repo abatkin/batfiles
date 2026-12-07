@@ -123,8 +123,8 @@ path; their replacement policy differs from seeds.
 | `filesystem/` | Path inspection, the write helpers, `RunMode`, and state-document replacement. |
 
 The crate root keeps `main.rs`, `app.rs` (parsing, and one dispatch call per
-command), and the shared `env`, `error`, `location`, `output`, `release`,
-`subprocess`, and `version`.
+command), and the shared `env`, `error`, `facts`, `location`, `output`,
+`release`, `subprocess`, and `version`.
 
 ### Vocabulary
 
