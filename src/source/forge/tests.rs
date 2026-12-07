@@ -63,6 +63,14 @@ fn a_location_resolves_against_the_url_it_answered() {
         );
     }
     assert_eq!(resolve(base, "ftp://cdn.example.com/x"), None);
+    // A scheme names an absolute URL, which takes no host from the base.
+    for hostless in ["https:/assets/42", "https:assets/42", "HTTPS:/assets/42"] {
+        assert_eq!(resolve(base, hostless), None, "{hostless}");
+    }
+    assert_eq!(
+        resolve(base, "/assets/42").as_deref(),
+        Some("https://api.example.com/assets/42")
+    );
 
     // RFC 3986's examples, section 5.4.
     let base = "http://a/b/c/d;p?q";

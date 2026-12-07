@@ -281,15 +281,13 @@ fn resolve(base: &str, location: &str) -> Option<String> {
         Some((reference, query)) => (reference, Some(query)),
         None => (reference, None),
     };
-    let (scheme, reference) = match scheme_of(reference) {
-        Some((scheme, rest)) => (scheme, rest),
-        None => (base_scheme, reference),
-    };
+    let named = scheme_of(reference);
+    let (scheme, reference) = named.unwrap_or((base_scheme, reference));
     let (authority, path, query) = if let Some(rest) = reference.strip_prefix("//") {
         let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
         (authority, remove_dot_segments(path), query)
-    } else if scheme != base_scheme {
-        // A scheme other than the base's needs an authority of its own.
+    } else if named.is_some() {
+        // A reference with a scheme is an absolute URL, which takes no host from the base.
         return None;
     } else {
         let authority = base.authority()?.as_str();
