@@ -426,3 +426,94 @@ fn variants_are_left_out() {
         Ok("tool-linux-x64.tar.gz")
     );
 }
+
+#[test]
+fn a_compressed_file_must_hold_a_file_a_file_remote_installs() {
+    let linux = host("linux", "x86_64", "gnu", "2.39");
+    let both = ["tool-linux-x64.gz", "tool-linux-x64.sha256.gz"];
+    assert_eq!(
+        chosen(&both, &linux, Consumes::Compressed, &auto()),
+        Ok("tool-linux-x64.gz")
+    );
+    let checksum_only = ["tool-linux-x64.sha256.gz", "tool-linux-x64.tar.gz"];
+    assert!(
+        matches!(
+            chosen(&checksum_only, &linux, Consumes::Compressed, &auto()),
+            Err(SelectError::NoneFits { .. })
+        ),
+        "a compressed checksum is never the payload"
+    );
+    let windows = host("windows", "x86_64", "", "");
+    let exe = ["tool-windows-x64.exe.gz", "tool-windows-x64.zip"];
+    assert_eq!(
+        chosen(&exe, &windows, Consumes::Compressed, &auto()),
+        Ok("tool-windows-x64.exe.gz")
+    );
+    assert!(chosen(&exe, &linux, Consumes::Compressed, &auto()).is_err());
+}
+
+#[test]
+fn an_android_build_is_not_a_linux_build() {
+    let release = [
+        "tool-aarch64-linux-android.tar.gz",
+        "tool-armv7-linux-androideabi.tar.gz",
+        "tool-linux.tar.gz",
+    ];
+    assert_eq!(
+        chosen(
+            &release,
+            &host("linux", "aarch64", "gnu", "2.39"),
+            Consumes::Archive,
+            &auto()
+        ),
+        Ok("tool-linux.tar.gz")
+    );
+    assert_eq!(
+        chosen(
+            &release,
+            &host("android", "aarch64", "", ""),
+            Consumes::Archive,
+            &auto()
+        ),
+        Ok("tool-aarch64-linux-android.tar.gz")
+    );
+    assert_eq!(
+        chosen(
+            &release,
+            &host("android", "arm", "", ""),
+            Consumes::Archive,
+            &auto()
+        ),
+        Ok("tool-armv7-linux-androideabi.tar.gz")
+    );
+}
+
+#[test]
+fn powerpc_builds_are_chosen_by_the_host_byte_order() {
+    let release = ["tool-linux-ppc64le.tar.gz", "tool-linux-ppc64.tar.gz"];
+    let powerpc = |little_endian| Host {
+        little_endian,
+        ..host("linux", "powerpc64", "gnu", "2.39")
+    };
+    assert_eq!(
+        chosen(&release, &powerpc(true), Consumes::Archive, &auto()),
+        Ok("tool-linux-ppc64le.tar.gz")
+    );
+    assert_eq!(
+        chosen(&release, &powerpc(false), Consumes::Archive, &auto()),
+        Ok("tool-linux-ppc64.tar.gz")
+    );
+    let error = chosen(
+        &["tool-linux-ppc64.tar.gz"],
+        &powerpc(true),
+        Consumes::Archive,
+        &auto(),
+    )
+    .expect_err("a little-endian host cannot run a big-endian build");
+    assert!(
+        error
+            .to_string()
+            .starts_with("no asset fits linux powerpc64le with glibc 2.39"),
+        "{error}"
+    );
+}

@@ -306,7 +306,8 @@ answer, and replaced together.
 the forge's `api` and `origin`, the repository, the release (latest, or the
 tag), the `checksums` pattern, and the asset's name or glob; or, for an asset
 chosen for the host, `libc`, `glibc-min`, what the remote's type installs, and
-the host's `facts.os`, `facts.arch`, `facts.libc`, and `facts.glibc`. An entry
+the host's `facts.os`, `facts.arch` (`powerpc64le` for a little-endian
+`powerpc64`), `facts.libc`, and `facts.glibc`. An entry
 serves only the lookup its `from` fingerprints; the remote's other entries
 belong to other inputs and count as absent.
 

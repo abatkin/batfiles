@@ -41,7 +41,8 @@ impl fmt::Display for Consumes {
     }
 }
 
-/// The facts selection reads, from the host's `facts`: `os`, `arch`, `libc`, and `glibc`.
+/// The facts selection reads, from the host's `facts`: `os`, `arch`, `libc`, and `glibc`;
+/// and the host's byte order, which `facts.arch` does not say.
 #[derive(Debug, Clone)]
 pub(crate) struct Host {
     pub os: String,
@@ -50,6 +51,7 @@ pub(crate) struct Host {
     pub libc: String,
     /// glibc's version, when known.
     pub glibc: Option<Version>,
+    pub little_endian: bool,
 }
 
 impl Host {
@@ -61,13 +63,25 @@ impl Host {
             arch: fact("arch"),
             libc: fact("libc"),
             glibc: Version::parse(&fact("glibc")),
+            // Batfiles runs natively, so its own byte order is the host's.
+            little_endian: cfg!(target_endian = "little"),
+        }
+    }
+
+    /// The architecture as asset names tell it apart: `facts.arch`, except that a
+    /// little-endian `powerpc64` is `powerpc64le`, whose executables a big-endian host cannot
+    /// run, nor the reverse.
+    pub fn architecture(&self) -> &str {
+        match self.arch.as_str() {
+            "powerpc64" if self.little_endian => "powerpc64le",
+            arch => arch,
         }
     }
 }
 
 impl fmt::Display for Host {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.os, self.arch)?;
+        write!(f, "{} {}", self.os, self.architecture())?;
         if self.os != LINUX {
             return Ok(());
         }
@@ -159,6 +173,7 @@ const WORDS: &[(&str, &[Says])] = &[
     ("illumos", &[Says::Os("illumos")]),
     ("solaris", &[Says::Os("solaris")]),
     ("android", &[Says::Os("android")]),
+    ("androideabi", &[Says::Os("android"), Says::Arch("arm")]),
     ("x86_64", &[Says::Arch("x86_64")]),
     ("x86-64", &[Says::Arch("x86_64")]),
     ("amd64", &[Says::Arch("x86_64")]),
@@ -188,9 +203,11 @@ const WORDS: &[(&str, &[Says])] = &[
     ("musleabihf", &[Says::Arch("arm"), Says::Musl]),
     ("riscv64", &[Says::Arch("riscv64")]),
     ("riscv64gc", &[Says::Arch("riscv64")]),
-    ("ppc64le", &[Says::Arch("powerpc64")]),
+    ("ppc64le", &[Says::Arch("powerpc64le")]),
+    ("ppc64el", &[Says::Arch("powerpc64le")]),
+    ("powerpc64le", &[Says::Arch("powerpc64le")]),
     ("ppc64", &[Says::Arch("powerpc64")]),
-    ("powerpc64le", &[Says::Arch("powerpc64")]),
+    ("ppc64be", &[Says::Arch("powerpc64")]),
     ("powerpc64", &[Says::Arch("powerpc64")]),
     ("s390x", &[Says::Arch("s390x")]),
     ("loongarch64", &[Says::Arch("loongarch64")]),
@@ -358,6 +375,10 @@ impl Described {
                 }
             }
         }
+        // Android's target triples say `linux` too, as in `aarch64-linux-android`.
+        if described.os.contains(&"android") {
+            described.os.retain(|os| *os != LINUX);
+        }
         described.left_out = stem
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|word| LEFT_OUT.contains(&word));
@@ -422,19 +443,34 @@ fn format(name: &str, consumes: Consumes, host: &Host) -> Option<(usize, String)
             };
             (rank, stem)
         }),
-        Consumes::Compressed if archive.is_none() => ranked(COMPRESSED),
-        Consumes::File
-            if archive.is_none()
-                && ranked(COMPRESSED).is_none()
-                && !NOT_INSTALLED.iter().any(|suffix| lower.ends_with(suffix)) =>
-        {
-            match lower.strip_suffix(".exe") {
-                Some(stem) if host.os == "windows" => Some((0, stem.to_owned())),
-                Some(_) => None,
-                None => Some((1, lower)),
-            }
+        Consumes::Compressed if archive.is_none() => {
+            // The stream holds one file, which must be one a file remote installs.
+            let (rank, inner) = ranked(COMPRESSED)?;
+            let (file_rank, stem) = file(&inner, host)?;
+            Some((rank * 2 + file_rank, stem))
         }
+        Consumes::File if archive.is_none() && ranked(COMPRESSED).is_none() => file(&lower, host),
         Consumes::Compressed | Consumes::File => None,
+    }
+}
+
+/// The preference rank of `lower`, a lowercase name that is neither an archive nor compressed,
+/// as a file a file remote installs on `host`, and the name without any `.exe`; `None` if it is
+/// another archive format, a package, a signature, a checksum, a script, a document, or off
+/// Windows an `.exe`.
+fn file(lower: &str, host: &Host) -> Option<(usize, String)> {
+    let archive = ARCHIVES
+        .iter()
+        .chain(COMPRESSED)
+        .flat_map(|suffixes| suffixes.iter())
+        .any(|suffix| lower.ends_with(suffix));
+    if archive || NOT_INSTALLED.iter().any(|suffix| lower.ends_with(suffix)) {
+        return None;
+    }
+    match lower.strip_suffix(".exe") {
+        Some(stem) if host.os == "windows" => Some((0, stem.to_owned())),
+        Some(_) => None,
+        None => Some((1, lower.to_owned())),
     }
 }
 
@@ -491,7 +527,7 @@ pub(crate) fn select(
             } else {
                 return None;
             };
-            let arch = if described.arch.contains(&host.arch.as_str()) {
+            let arch = if described.arch.contains(&host.architecture()) {
                 2
             } else if described.arch.is_empty() && !described.universal {
                 0

@@ -258,12 +258,18 @@ between characters that are not ASCII letters or digits, ignoring case, and
 each has its aliases: `darwin`, `apple`, `osx`, and `mac` say macOS; `amd64`
 and `x64` say `x86_64`; `arm64` says `aarch64`; `armv7` and `armhf` say `arm`;
 `i686` and `386` say `x86`; and `universal` says every macOS architecture. The
-names are those of [`facts.os` and `facts.arch`](environment.md#host-facts).
+names are those of [`facts.os` and `facts.arch`](environment.md#host-facts),
+with two exceptions. A name saying `android` is an Android build, even when its
+target triple also says `linux`, as `aarch64-linux-android` does. And byte
+order tells PowerPC builds apart: `ppc64le` and `powerpc64le` fit only a
+little-endian `powerpc64` host, and `ppc64` and `powerpc64` only a big-endian
+one.
 
 1. **Format.** The remote takes only what it installs. An archive remote takes
    a tar, plain or compressed with gzip, bzip2, xz, or zstd, or a zip. A file
    remote takes a file as it is; one with `decompress` takes a `.gz`, `.bz2`,
-   `.xz`, or `.zst` file that is not a tar. Packages (`.deb`, `.rpm`, `.msi`,
+   `.xz`, or `.zst` file that is not a tar, whose name without that suffix is
+   one a file remote takes as it is. Packages (`.deb`, `.rpm`, `.msi`,
    `.dmg`), other archive formats, checksums, signatures, scripts, documents,
    and, off Windows, `.exe` files are never chosen.
 2. **Variants.** A name with a word such as `debug`, `baseline`, `fips`,

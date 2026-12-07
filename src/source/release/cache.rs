@@ -50,7 +50,8 @@ impl Lookup<'_> {
     /// UTF-8 byte length as a little-endian `u64` followed by its bytes: the forge's API base
     /// and origin, the repository, the release, the asset selector, and the checksum pattern;
     /// and for an asset selected for the host, its `libc` and `glibc-min`, what the remote
-    /// installs, and the host's OS, architecture, C library, and glibc version.
+    /// installs, and the host's OS, architecture (with its byte order where names tell it),
+    /// C library, and glibc version.
     fn fingerprint(&self) -> String {
         let mut hasher = Sha256::new();
         let mut field = |text: &str| {
@@ -89,7 +90,7 @@ impl Lookup<'_> {
                 );
                 field(self.consumes.as_str());
                 field(&self.host.os);
-                field(&self.host.arch);
+                field(self.host.architecture());
                 field(&self.host.libc);
                 field(
                     &self
