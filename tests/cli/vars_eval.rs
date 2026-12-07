@@ -240,7 +240,11 @@ fn facts_list_prints_every_fact_without_a_repository() {
         .lines()
         .map(|line| line.split_whitespace().next().unwrap_or_default())
         .collect();
-    assert_eq!(keys, ["arch", "family", "hostname", "os"], "{stdout}");
+    assert_eq!(
+        keys,
+        ["arch", "family", "glibc", "hostname", "libc", "os"],
+        "{stdout}"
+    );
     assert!(
         stdout.contains(&format!("os       = \"{}\"\n", std::env::consts::OS)),
         "{stdout}"
@@ -251,15 +255,59 @@ fn facts_list_prints_every_fact_without_a_repository() {
     );
 }
 
+/// The value `facts list` gives `key`, unquoted.
+fn listed_fact(listed: &str, key: &str) -> String {
+    let line = listed
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(key))
+        .unwrap_or_else(|| panic!("no `{key}` in {listed}"));
+    let (_, value) = line.split_once(" = ").expect("a `key = value` line");
+    value.trim_matches('"').to_owned()
+}
+
+#[test]
+fn the_c_library_facts_are_empty_off_linux_and_agree_with_getconf_on_it() {
+    let tree = Tree::roots();
+    let listed = stdout_of(&tree.batfiles().args(["facts", "list"]).assert().success());
+    let (libc, glibc) = (listed_fact(&listed, "libc"), listed_fact(&listed, "glibc"));
+    if !cfg!(target_os = "linux") {
+        assert_eq!((libc.as_str(), glibc.as_str()), ("", ""), "{listed}");
+        return;
+    }
+    assert!(["gnu", "musl", ""].contains(&libc.as_str()), "{listed}");
+    if libc != "gnu" {
+        assert_eq!(glibc, "", "{listed}");
+    }
+    // Where glibc's own `getconf` answers, the probe must reach the same version without it.
+    let getconf = std::process::Command::new("getconf")
+        .arg("GNU_LIBC_VERSION")
+        .output();
+    if let Ok(output) = getconf
+        && output.status.success()
+        && let Some(version) = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .strip_prefix("glibc ")
+    {
+        assert_eq!(
+            (libc.as_str(), glibc.as_str()),
+            ("gnu", version),
+            "{listed}"
+        );
+    }
+}
+
 #[test]
 fn facts_list_agrees_with_what_a_template_reads() {
     let tree = leaf(LEAF);
     let listed = stdout_of(&tree.batfiles().args(["facts", "list"]).assert().success());
-    let hostname = eval(&tree, &["${facts.hostname}"]).0;
-    assert!(
-        listed.contains(&format!("hostname = \"{}\"\n", hostname.trim_end())),
-        "{listed}"
-    );
+    for key in ["hostname", "libc", "glibc"] {
+        let read = eval(&tree, &[&format!("[${{facts.{key}}}]")]).0;
+        assert_eq!(
+            read.trim_end(),
+            format!("[{}]", listed_fact(&listed, key)),
+            "{listed}"
+        );
+    }
 }
 
 /// Dynamic variables, captured through `sh`.

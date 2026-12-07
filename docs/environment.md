@@ -280,10 +280,12 @@ Member and index access both work: `facts.os` or `facts["os"]`.
 | `facts.arch` | Target architecture, such as `x86_64` or `aarch64` |
 | `facts.family` | `unix` or `windows` |
 | `facts.hostname` | Platform-reported host name |
+| `facts.libc` | `gnu` or `musl` on Linux, by [the C library](#the-c-library) found; otherwise empty |
+| `facts.glibc` | GNU libc's version, such as `2.39`, when `facts.libc` is `gnu` and its version can be read; otherwise empty |
 
-Unknown keys return the empty string; later versions may add keys. macOS uses
-`macos`, not `darwin`. [`facts list`](commands/facts.md#facts-list) prints this
-machine's values.
+Unknown keys return the empty string; later versions may add keys. A known key
+whose value is unknown is also empty. macOS uses `macos`, not `darwin`.
+[`facts list`](commands/facts.md#facts-list) prints this machine's values.
 
 On Unix, the hostname retains any configured domain: `silver.example.net` is
 not truncated to `silver`. On Windows it is the short physical DNS hostname,
@@ -291,6 +293,37 @@ without the suffix, even on domain-joined machines. A condition shared by Unix
 and Windows machines should compare the short name, or test the domain
 separately. A qualified Windows name is tracked in
 [enhancements](https://github.com/abatkin/batfiles/blob/main/docs/contributing/enhancements.md#fully-qualified-windows-host-name).
+
+### The C library
+
+On Linux, `facts.libc` names the C library this machine's programs load, found
+by its dynamic loader at the path the platform's ABI fixes for it, such as
+`/lib64/ld-linux-x86-64.so.2` for GNU libc and `/lib/ld-musl-x86_64.so.1` for
+musl on `x86_64`. Batfiles probes only those paths, following symbolic links;
+it runs no command, such as `getconf`, and lists no directory, so the result
+does not depend on what else is installed or the order a directory lists in.
+
+| Found | `facts.libc` |
+| --- | --- |
+| The GNU libc loader, unless it stands in for musl's | `gnu` |
+| Otherwise, the musl loader | `musl` |
+| Neither, or an architecture with no known loader | Empty |
+
+A file at the GNU libc loader's path stands in for musl's when it is a musl
+loader under another name, or when its contents name a musl loader
+(`ld-musl-`), as the stub that Alpine's `gcompat` installs there does to start
+musl's; GNU libc's own loader never does. A machine with gcompat is therefore
+`musl`, and a machine with both real loaders is `gnu`, as a glibc distribution
+with musl's development tools installed is. Off Linux both facts are empty.
+
+`facts.glibc` is the release version stated in the banner of the `libc.so.6`
+beside the GNU libc loader, in the directory its links lead to or the one it is
+named in: the version `getconf GNU_LIBC_VERSION` reports. When that file is
+missing, unreadable, or states no version, the machine is still `gnu` and
+`facts.glibc` is empty.
+
+Expressions compare these values as strings: `facts.glibc == '2.28'` works,
+but no operator orders versions, so `'2.9' < '2.31'` is false.
 
 ## Host environment
 

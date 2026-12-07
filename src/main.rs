@@ -6,6 +6,7 @@ mod cli;
 mod commands;
 mod env;
 mod error;
+mod facts;
 mod filesystem;
 mod location;
 mod manifest;

@@ -177,3 +177,25 @@ the authorization-database change that once skipped it. A self-hosted Mac whose
 management profile allows trust changes could run that task on every change.
 Until then, it runs by hand on a disposable Mac, with someone to approve the
 dialog.
+
+## Ordering versions in expressions
+
+Let conditions order versions, so that a condition can test whether
+[`facts.glibc`](../environment.md#the-c-library) is older than a release needs.
+Expressions compare strings lexically today, which puts `2.9` after `2.31`.
+Decide between a function in
+[Simple Expressions](https://github.com/abatkin/expressions-rs), which has
+upstream lead time and serves every version a template reads, and one Batfiles
+binds itself. Define how it treats suffixes such as `2.39.9000` and values that
+are not versions, including the empty string.
+
+## Checking a GNU binary's glibc requirement
+
+Before installing a GNU libc build that Batfiles downloaded or unpacked, read
+the highest `GLIBC_2.x` symbol version its ELF dynamic section needs and compare
+it with [`facts.glibc`](../environment.md#the-c-library), refusing the build or
+falling back to a musl one instead of installing a program that fails to start.
+Publishers rarely state the floor, so this is often the only way to learn it.
+It needs an ELF reader, applies only to binaries Batfiles installs, and has to
+decide what to do when the host's version is unknown. macOS minimum versions
+(`LC_BUILD_VERSION`) are the same problem, and rarer.

@@ -257,4 +257,13 @@ BATFILES_BASE=file:///nonexistent one_liner "$again" version ||
 reported "$again" "using batfiles"
 contains "$again" "$("$batfiles" version)" "the installed batfiles did not run"
 
+step "the host facts name this machine's C library and glibc's version"
+
+# glibc's own getconf says what the probe has to find without running it.
+facts=$(mktemp)
+"$batfiles" facts list >"$facts" || fail "facts list failed"
+contains "$facts" 'libc     = "gnu"' "a glibc machine was not recognized as gnu"
+contains "$facts" "glibc    = \"$(getconf GNU_LIBC_VERSION | sed 's/^glibc //')\"" \
+    "the glibc version is not the one getconf reports"
+
 echo "pristine-machine acceptance: $checks checks passed"
