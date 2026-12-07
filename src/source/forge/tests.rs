@@ -49,6 +49,12 @@ fn a_location_resolves_against_the_url_it_answered() {
             "https://api.example.com/api/v3/repositories/1",
         ),
         ("b2", "https://api.example.com/api/v3/repos/a/b2"),
+        (
+            "?download=1",
+            "https://api.example.com/api/v3/repos/a/b?download=1",
+        ),
+        ("", "https://api.example.com/api/v3/repos/a/b?page=2"),
+        ("#top", "https://api.example.com/api/v3/repos/a/b?page=2"),
     ] {
         assert_eq!(
             resolve(base, location).as_deref(),
@@ -57,4 +63,41 @@ fn a_location_resolves_against_the_url_it_answered() {
         );
     }
     assert_eq!(resolve(base, "ftp://cdn.example.com/x"), None);
+
+    // RFC 3986's examples, section 5.4.
+    let base = "http://a/b/c/d;p?q";
+    for (location, expected) in [
+        ("g", "http://a/b/c/g"),
+        ("./g", "http://a/b/c/g"),
+        ("g/", "http://a/b/c/g/"),
+        ("/g", "http://a/g"),
+        ("//g", "http://g"),
+        ("?y", "http://a/b/c/d;p?y"),
+        ("g?y", "http://a/b/c/g?y"),
+        ("g#s", "http://a/b/c/g"),
+        (";x", "http://a/b/c/;x"),
+        ("", "http://a/b/c/d;p?q"),
+        (".", "http://a/b/c/"),
+        ("./", "http://a/b/c/"),
+        ("..", "http://a/b/"),
+        ("../g", "http://a/b/g"),
+        ("../..", "http://a/"),
+        ("../../g", "http://a/g"),
+        ("../../../g", "http://a/g"),
+        ("/./g", "http://a/g"),
+        ("/../g", "http://a/g"),
+        ("g.", "http://a/b/c/g."),
+        ("..g", "http://a/b/c/..g"),
+        ("./../g", "http://a/b/g"),
+        ("g/./h", "http://a/b/c/g/h"),
+        ("g/../h", "http://a/b/c/h"),
+        ("g;x=1/../y", "http://a/b/c/y"),
+        ("http://a/b/../g", "http://a/g"),
+    ] {
+        assert_eq!(
+            resolve(base, location).as_deref(),
+            Some(expected),
+            "{location}"
+        );
+    }
 }

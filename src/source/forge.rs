@@ -271,28 +271,81 @@ impl Endpoint {
     }
 }
 
-/// The absolute `http://` or `https://` URL a `Location` names, relative to `base`.
+/// The absolute `http://` or `https://` URL a `Location` names, resolved against `base` as
+/// RFC 3986 resolves a reference, without its fragment, which is never sent.
 fn resolve(base: &str, location: &str) -> Option<String> {
     let base = base.parse::<Uri>().ok()?;
-    let scheme = base.scheme_str()?;
-    let authority = base.authority()?;
-    let next = if location.starts_with("//") {
-        format!("{scheme}:{location}")
-    } else if location.starts_with('/') {
-        format!("{scheme}://{authority}{location}")
-    } else if location
-        .parse::<Uri>()
-        .is_ok_and(|uri| uri.scheme().is_some())
-    {
-        location.to_owned()
-    } else {
-        let path = base.path();
-        format!(
-            "{scheme}://{authority}{}{location}",
-            &path[..=path.rfind('/')?]
-        )
+    let base_scheme = base.scheme_str()?;
+    let reference = location.split('#').next().unwrap_or_default();
+    let (reference, query) = match reference.split_once('?') {
+        Some((reference, query)) => (reference, Some(query)),
+        None => (reference, None),
     };
+    let (scheme, reference) = match scheme_of(reference) {
+        Some((scheme, rest)) => (scheme, rest),
+        None => (base_scheme, reference),
+    };
+    let (authority, path, query) = if let Some(rest) = reference.strip_prefix("//") {
+        let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
+        (authority, remove_dot_segments(path), query)
+    } else if scheme != base_scheme {
+        // A scheme other than the base's needs an authority of its own.
+        return None;
+    } else {
+        let authority = base.authority()?.as_str();
+        if reference.is_empty() {
+            (authority, base.path().to_owned(), query.or(base.query()))
+        } else if reference.starts_with('/') {
+            (authority, remove_dot_segments(reference), query)
+        } else {
+            let directory = &base.path()[..=base.path().rfind('/').unwrap_or(0)];
+            let merged = if directory.is_empty() {
+                format!("/{reference}")
+            } else {
+                format!("{directory}{reference}")
+            };
+            (authority, remove_dot_segments(&merged), query)
+        }
+    };
+    let query = query.map(|query| format!("?{query}")).unwrap_or_default();
+    let next = format!("{scheme}://{authority}{path}{query}");
     Endpoint::of(&next).map(|_| next)
+}
+
+/// The scheme a reference starts with, and the rest after its `:`.
+fn scheme_of(reference: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = reference.split_once(':')?;
+    let mut characters = scheme.chars();
+    let valid = characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && characters
+            .all(|character| character.is_ascii_alphanumeric() || "+-.".contains(character));
+    valid.then_some((scheme, rest))
+}
+
+/// An absolute path with its `.` and `..` segments removed, as RFC 3986 removes them.
+fn remove_dot_segments(path: &str) -> String {
+    let Some(relative) = path.strip_prefix('/') else {
+        return path.to_owned();
+    };
+    let segments: Vec<&str> = relative.split('/').collect();
+    let last = segments.len() - 1;
+    let mut kept: Vec<&str> = Vec::new();
+    for (index, segment) in segments.into_iter().enumerate() {
+        match segment {
+            "." | ".." => {
+                if segment == ".." {
+                    kept.pop();
+                }
+                if index == last {
+                    kept.push("");
+                }
+            }
+            segment => kept.push(segment),
+        }
+    }
+    format!("/{}", kept.join("/"))
 }
 
 /// The host and any port `url` names, without the rest of it.

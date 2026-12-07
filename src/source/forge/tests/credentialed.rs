@@ -315,6 +315,8 @@ fn metadata_carries_the_token_on_the_api_and_never_after_leaving_it() {
         "/api/v3/repositories/42" => Answer::ok(b"{\"id\":42}"),
         "/api/v3/repos/owner/away" => Answer::redirect(away.clone()),
         "/api/v3/repositories/43" => Answer::ok(b"{\"id\":43}"),
+        "/api/v3/repos/owner/paged" => Answer::redirect("?page=2".to_owned()),
+        "/api/v3/repos/owner/paged?page=2" => Answer::ok(b"{\"page\":2}"),
         _ => Answer::status(404),
     });
     *returning.lock().expect("the API") = format!("{}/api/v3/repositories/43", api.address);
@@ -329,13 +331,26 @@ fn metadata_carries_the_token_on_the_api_and_never_after_leaving_it() {
         assert_eq!(seen.header("accept"), Some(JSON), "{seen:?}");
     }
 
+    // A redirect to a query alone keeps the path it answered.
+    let paged = client
+        .metadata("/repos/owner/paged")
+        .expect("the next page");
+    assert_eq!(paged, b"{\"page\":2}");
+    let seen = api.seen();
+    let [.., first, next] = &seen[..] else {
+        panic!("two requests for the pages: {seen:?}");
+    };
+    assert_eq!(first.target, "/api/v3/repos/owner/paged");
+    assert_eq!(next.target, "/api/v3/repos/owner/paged?page=2");
+    assert_eq!(next.header("authorization"), Some(&*bearer), "{next:?}");
+
     let returned = client
         .metadata("/repos/owner/away")
         .expect("the repository");
     assert_eq!(returned, b"{\"id\":43}");
     let seen = api.seen();
     let [.., left, came_back] = &seen[..] else {
-        panic!("four requests to the API: {seen:?}");
+        panic!("six requests to the API: {seen:?}");
     };
     assert_eq!(left.header("authorization"), Some(&*bearer), "{left:?}");
     assert_eq!(came_back.target, "/api/v3/repositories/43");

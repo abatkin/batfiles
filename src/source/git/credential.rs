@@ -46,7 +46,8 @@ fn ask(origin: &str, repository: &str, config: &[&str]) -> Option<Token> {
 /// The `git credential` input for `repository` under `origin`: its protocol, its host and port
 /// as written, and the path `<prefix>/OWNER/REPO.git`, percent-decoded and without a leading
 /// `/`, as Git describes a clone URL. `credential.useHttpPath` decides whether helpers see the
-/// path.
+/// path. `None` if a field holds a carriage return, line feed, or NUL, which would end it early
+/// and could name another credential.
 fn query(origin: &str, repository: &str) -> Option<String> {
     let uri = origin.parse::<ureq::http::Uri>().ok()?;
     let protocol = uri.scheme_str()?.to_ascii_lowercase();
@@ -59,6 +60,13 @@ fn query(origin: &str, repository: &str) -> Option<String> {
     } else {
         format!("{prefix}/{repository}.git")
     };
+    let fields = [protocol.as_str(), host, path.as_str()];
+    if fields
+        .iter()
+        .any(|field| field.contains(['\r', '\n', '\0']))
+    {
+        return None;
+    }
     Some(format!("protocol={protocol}\nhost={host}\npath={path}\n\n"))
 }
 
@@ -86,6 +94,17 @@ mod tests {
             query("HTTPS://ghe.example.com:8443/git%20hub/", "platform/deploy").as_deref(),
             Some("protocol=https\nhost=ghe.example.com:8443\npath=git hub/platform/deploy.git\n\n")
         );
+    }
+
+    #[test]
+    fn a_field_that_would_break_a_line_skips_the_query() {
+        for origin in [
+            "https://ghe.example.com/a%0Ahost=other.example.com",
+            "https://ghe.example.com/a%0Db",
+            "https://ghe.example.com/a%00b",
+        ] {
+            assert_eq!(query(origin, "platform/deploy"), None, "{origin}");
+        }
     }
 
     #[test]
@@ -136,6 +155,30 @@ mod tests {
 
         let (input, _) = asked("ghp_x", true);
         assert!(input.contains("path=git/platform/deploy.git\n"), "{input}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_decoded_line_break_asks_no_helper() {
+        use std::io::Read as _;
+
+        let log = tempfile::NamedTempFile::new().expect("a log file");
+        let helper = format!(
+            "credential.helper=!f() {{ cat >'{}'; echo password=ghp_x; }}; f",
+            log.path().display()
+        );
+        let token = fill_with(
+            "https://ghe.example.com/git%0Ahost=other.example.com",
+            "platform/deploy",
+            &["credential.helper=", &helper],
+        );
+        assert!(token.is_none());
+        let mut input = String::new();
+        log.reopen()
+            .expect("the log")
+            .read_to_string(&mut input)
+            .expect("the log's contents");
+        assert_eq!(input, "", "a helper was asked");
     }
 
     #[cfg(unix)]
