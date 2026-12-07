@@ -178,6 +178,15 @@ management profile allows trust changes could run that task on every change.
 Until then, it runs by hand on a disposable Mac, with someone to approve the
 dialog.
 
+## Choosing a release asset for another platform
+
+[Host selection](../repoformat.md#selecting-an-asset-for-the-host) reads
+`facts.os` and `facts.arch` and offers no override, so a Mac on Apple silicon
+cannot choose an `x86_64` build to run under Rosetta, and a project's own word
+for a platform that the alias tables lack needs an `asset` pattern. Optional
+`os` and `arch` fields beside `libc`, or extra aliases, would cover both; any
+override must join the release cache's fingerprint.
+
 ## Ordering versions in expressions
 
 Let conditions order versions, so that a condition can test whether

@@ -20,7 +20,8 @@ use self::cache::Provenance;
 pub(crate) use self::cache::{CachedVar, DynamicVarCache};
 use self::command::ResolvedCommand;
 pub(crate) use self::resolve::{
-    CachePolicy, DynamicValueState, DynamicVarKey, MissingValueReason, ResolvedDynamicVar, age,
+    CachePolicy, DEFAULT_CACHE, DynamicValueState, DynamicVarKey, MissingValueReason,
+    ResolvedDynamicVar, age,
 };
 use self::resolve::{Capture, Limits, PendingDeclaration, resolve};
 use crate::error::Error;

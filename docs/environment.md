@@ -324,6 +324,8 @@ missing, unreadable, or states no version, the machine is still `gnu` and
 
 Expressions compare these values as strings: `facts.glibc == '2.28'` works,
 but no operator orders versions, so `'2.9' < '2.31'` is false.
+[Selecting a release asset](repoformat.md#selecting-an-asset-for-the-host)
+reads both facts and compares glibc versions numerically itself.
 
 ## Host environment
 

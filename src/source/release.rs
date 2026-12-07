@@ -4,13 +4,24 @@
 // Built by the resolver, transfer, verifier, and installer still to come on this branch.
 #![expect(dead_code)]
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 
 use thiserror::Error;
 
+use crate::error::Error as CrateError;
+use crate::manifest::check::ValueRule;
 use crate::manifest::item::ItemId;
-use crate::manifest::release::{self, Credentials, GITHUB};
+use crate::manifest::release::{self, Credentials, GITHUB, Verify};
+use crate::manifest::template::{Resolver, TemplateString};
+
+pub(crate) mod cache;
+pub(crate) mod resolve;
+pub(crate) mod select;
+
+/// The bundle a Packslip release publishes unless `bundle` names another.
+const DEFAULT_BUNDLE: &str = "packslip.sigstore.json";
 
 /// A forge with its fields as declared, or the built-in github.com.
 #[derive(Debug, Clone)]
@@ -65,6 +76,87 @@ pub(crate) struct ReleaseSource {
     pub policy: Policy,
 }
 
+impl ReleaseSource {
+    /// The source `release` declares, its templates resolved by `fields`, on its forge among
+    /// `forges`, pinned by the remote's resolved `sha256`, if any.
+    pub fn new(
+        release: &release::Release,
+        sha256: Option<&str>,
+        forges: &BTreeMap<ItemId, release::Forge>,
+        fields: &Resolver<'_, '_>,
+    ) -> Result<Self, CrateError> {
+        let forge = Forge::named(release.forge.as_ref(), forges)
+            .expect("validation refuses a release naming an undeclared forge");
+        let repository = fields
+            .field("repo", &release.repo, ValueRule::GithubRepository)?
+            .into_owned();
+        let optional = |field, value: Option<&TemplateString>, rule| {
+            fields
+                .optional(field, value, rule)
+                .map(|value| value.map(std::borrow::Cow::into_owned))
+        };
+        let tag = optional("tag", release.tag.as_ref(), ValueRule::GitRef)?;
+        let asset = match optional("asset", release.asset.as_ref(), ValueRule::AssetName)? {
+            Some(pattern) => AssetSelector::Pattern(pattern),
+            None => AssetSelector::Host {
+                libc: match optional("libc", release.libc.as_ref(), ValueRule::Libc)?.as_deref() {
+                    Some("gnu") => Libc::Gnu,
+                    Some("musl") => Libc::Musl,
+                    _ => Libc::Auto,
+                },
+                glibc_min: optional(
+                    "glibc-min",
+                    release.glibc_min.as_ref(),
+                    ValueRule::GlibcVersion,
+                )?
+                .as_deref()
+                .and_then(Version::parse),
+            },
+        };
+        let checksums = optional(
+            "checksums",
+            release.checksums.as_ref(),
+            ValueRule::AssetName,
+        )?;
+        let pin = sha256.map(str::to_ascii_lowercase);
+        let policy = match (release.verify, &release.packslip) {
+            (Verify::Packslip, options) => Policy::Packslip {
+                signer: options.as_ref().and_then(|options| options.signer.clone()),
+                bundle: options
+                    .as_ref()
+                    .and_then(|options| options.bundle.clone())
+                    .unwrap_or_else(|| DEFAULT_BUNDLE.to_owned()),
+                project: options
+                    .as_ref()
+                    .and_then(|options| options.project.clone())
+                    .unwrap_or_else(|| {
+                        let host = forge.origin.split_once("://").map_or("", |(_, rest)| rest);
+                        format!("{host}/{repository}")
+                    }),
+                checksums,
+                pin,
+            },
+            (Verify::Digest, _) => Policy::Digest { checksums, pin },
+        };
+        Ok(Self {
+            forge,
+            repository,
+            release: tag.map_or(ReleaseSelector::Latest, ReleaseSelector::Tag),
+            asset,
+            policy,
+        })
+    }
+
+    /// The checksum file's pattern, under either policy.
+    pub fn checksums(&self) -> Option<&str> {
+        match &self.policy {
+            Policy::Digest { checksums, .. } | Policy::Packslip { checksums, .. } => {
+                checksums.as_deref()
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReleaseSelector {
     /// The forge's designated latest: not a draft, not a prerelease.
@@ -74,11 +166,81 @@ pub(crate) enum ReleaseSelector {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AssetSelector {
-    /// Chosen from this host's facts and the formats the remote consumes.
-    Host,
+    /// Chosen from this host's facts and the formats the remote consumes, preferring a Linux
+    /// build for `libc`, and taking `glibc_min` as the least glibc the GNU build needs.
+    Host {
+        libc: Libc,
+        glibc_min: Option<Version>,
+    },
     /// A name or one-segment glob that must match exactly one asset.
     Pattern(String),
 }
+
+/// `libc`: the C library family a Linux build is selected for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Libc {
+    /// The host's, preferring it and falling back as selection describes.
+    Auto,
+    Gnu,
+    Musl,
+}
+
+/// A version of dot-separated decimal components, such as glibc's `2.39.9000`, ordered
+/// numerically one component at a time, a missing component counting as zero.
+#[derive(Debug, Clone)]
+pub(crate) struct Version(Vec<String>);
+
+impl Version {
+    /// `text` as a version, or `None` unless it is decimal components separated by `.`.
+    pub fn parse(text: &str) -> Option<Self> {
+        text.split('.')
+            .map(|component| {
+                (!component.is_empty() && component.bytes().all(|byte| byte.is_ascii_digit()))
+                    .then(|| component.trim_start_matches('0').to_owned())
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(Self)
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let components: Vec<&str> = self
+            .0
+            .iter()
+            .map(|component| if component.is_empty() { "0" } else { component })
+            .collect();
+        f.write_str(&components.join("."))
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let length = self.0.len().max(other.0.len());
+        let component = |version: &Self, at: usize| -> (usize, String) {
+            let digits = version.0.get(at).cloned().unwrap_or_default();
+            (digits.len(), digits)
+        };
+        (0..length)
+            .map(|at| component(self, at).cmp(&component(other, at)))
+            .find(|ordering| ordering.is_ne())
+            .unwrap_or(Ordering::Equal)
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Version {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Version {}
 
 /// What [`Expected`] must hold for a remote's asset. Each requested check must produce its
 /// claim; `pin` is the remote's `sha256`.
@@ -433,6 +595,119 @@ mod tests {
         );
         let other = ItemId::try_from("other".to_owned()).expect("an ID");
         assert!(Forge::named(Some(&other), &declared).is_none());
+    }
+
+    /// The source `document`, a remote's `release`, declares with `arch` declared as
+    /// `aarch64`.
+    fn declared(document: &str, sha256: Option<&str>) -> Result<ReleaseSource, CrateError> {
+        use crate::env::Environment;
+        use crate::manifest::condition::{Bindings, HostNamespaces};
+        use crate::manifest::template::EnvAccess;
+        use crate::vars::name::VarName;
+        use crate::vars::scope::{VarScope, VarValue};
+
+        #[derive(serde::Deserialize)]
+        struct Holder {
+            #[serde(deserialize_with = "release::string_or_table")]
+            release: Option<release::Release>,
+        }
+        let release = toml::from_str::<Holder>(document)
+            .expect("a release")
+            .release
+            .expect("a release");
+        let arch = VarName::try_from("arch".to_owned()).expect("valid name");
+        let host =
+            HostNamespaces::capture(&Environment::from_pairs(std::iter::empty::<(&str, &str)>()));
+        let scope = VarScope::layered(
+            BTreeMap::from([(arch, VarValue::Static("aarch64".to_owned()))]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            &[],
+            &host,
+        )
+        .expect("literal values prime");
+        let bindings = Bindings::new(&scope, &host);
+        let fields = Resolver::new("remote tool", &bindings, EnvAccess::Allowed);
+        ReleaseSource::new(&release, sha256, &BTreeMap::new(), &fields)
+    }
+
+    #[test]
+    fn a_shorthand_follows_the_latest_release_and_selects_for_the_host() {
+        let source = declared("release = \"junegunn/fzf\"\n", None).expect("a source");
+        assert_eq!(source.forge.api, API);
+        assert_eq!(source.repository, "junegunn/fzf");
+        assert_eq!(source.release, ReleaseSelector::Latest);
+        assert_eq!(
+            source.asset,
+            AssetSelector::Host {
+                libc: Libc::Auto,
+                glibc_min: None
+            }
+        );
+        assert!(matches!(
+            source.policy,
+            Policy::Digest {
+                checksums: None,
+                pin: None
+            }
+        ));
+    }
+
+    #[test]
+    fn host_fields_resolve_their_templates_and_a_pin_is_lowercased() {
+        let source = declared(
+            "release = { repo = \"a/b\", tag = \"v1\", checksums = \"SHA256SUMS\", \
+             libc = \"${{'aarch64': 'musl', 'x86_64': 'gnu'}[arch]}\", \
+             glibc-min = \"${{'aarch64': '2.31', 'x86_64': '2.17'}[arch]}\" }\n",
+            Some("AB"),
+        )
+        .expect("a source");
+        assert_eq!(source.release, ReleaseSelector::Tag("v1".to_owned()));
+        assert_eq!(
+            source.asset,
+            AssetSelector::Host {
+                libc: Libc::Musl,
+                glibc_min: Version::parse("2.31")
+            }
+        );
+        assert_eq!(source.checksums(), Some("SHA256SUMS"));
+        assert!(matches!(source.policy, Policy::Digest { pin: Some(ref pin), .. } if pin == "ab"));
+
+        let message = declared("release = { repo = \"a/b\", libc = \"${arch}\" }\n", None)
+            .expect_err("`aarch64` is not a libc")
+            .to_string();
+        assert!(
+            message.contains("remote tool") && message.contains("libc"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_packslip_project_defaults_to_the_origin_host_and_repository() {
+        let source = declared(
+            "release = { repo = \"jdx/hk\", verify = \"packslip\" }\n",
+            None,
+        )
+        .expect("a source");
+        assert!(matches!(
+            source.policy,
+            Policy::Packslip { ref project, ref bundle, .. }
+                if project == "github.com/jdx/hk" && bundle == DEFAULT_BUNDLE
+        ));
+    }
+
+    #[test]
+    fn versions_compare_numerically_one_component_at_a_time() {
+        let version = |text| Version::parse(text).expect("a version");
+        assert!(version("2.9") < version("2.31"));
+        assert!(version("2.39.9000") > version("2.39"));
+        assert_eq!(version("2.31"), version("2.31.0"));
+        assert_eq!(version("02.031"), version("2.31"));
+        assert!(version("2.100000000000000000000") > version("2.99999999999999999999"));
+        assert_eq!(version("2.031.0").to_string(), "2.31.0");
+        for invalid in ["", "2.", ".2", "2.x", "v2"] {
+            assert!(Version::parse(invalid).is_none(), "{invalid}");
+        }
     }
 
     fn asset(repository: u64, release: u64, tag: &str, id: u64, name: &str) -> AssetIdentity {

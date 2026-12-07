@@ -8,6 +8,7 @@ and defaults are defined by [location precedence](environment.md#location-select
 | [`disabled.toml`](#disabledtoml-disabled-actions-and-groups) | Config | Persistent action/group choices | Clears choices |
 | [`vars.toml`](#varstoml-machine-local-variables) | Config | Machine variable values | Clears values |
 | [`dynamic-vars.toml`](#dynamic-varstoml-dynamic-variable-cache) | Cache | Captured command results and release tags | Yes; regenerated |
+| [`releases.toml`](#releasestoml-release-cache) | Cache | What each release remote's source last resolved to | Yes; resolved again |
 | [`run.lock`](#run-lock) | Cache | Empty advisory-lock file | Only while no run is active |
 | [`runs.toml`](#runstoml-run-action-history) | State | When actions and remotes last changed, and when each stateful `run` action last succeeded | Yes; stateful `run` commands run again and `every` intervals restart |
 
@@ -248,6 +249,81 @@ same terms.
   warns rather than fails, and the values captured still decide that run.
   Saving the marks `vars refresh` adds is the command's whole purpose, so a
   failure to write exits 1 and reports nothing as marked.
+
+## `releases.toml`: release cache
+
+Stores what each [release source](repoformat.md#release-sources) last resolved
+to, so that a `sync` need not ask the forge again; the
+[resolving rules](repoformat.md#resolving-a-release) decide when an entry is
+used.
+
+### Schema
+
+Keys are the leaf's `[remotes]` IDs. Each holds an array of entries, one for
+each set of inputs the remote's source has resolved with:
+
+```toml
+[[tool]]
+from = "4b1c8e0f2a9d7b6c5e3f1a0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b"
+resolved-at = "2026-12-07T12:00:00Z"
+api = "https://api.github.com"
+repository-id = 922514152
+repository = "owner/tool"
+release-id = 7
+tag = "v1.0"
+immutable = true
+
+[tool.payload]
+id = 101
+name = "tool-x86_64-unknown-linux-gnu.tar.gz"
+size = 4813
+sha256 = "22081ff92af408f11079f76879decb09a8120755b6564e09d52bf31c4bb05231"
+download = "https://github.com/owner/tool/releases/download/v1.0/tool-x86_64-unknown-linux-gnu.tar.gz"
+
+[tool.checksums]
+id = 102
+name = "SHA256SUMS"
+size = 88
+download = "https://github.com/owner/tool/releases/download/v1.0/SHA256SUMS"
+```
+
+| Field | Required | Holds |
+| --- | :---: | --- |
+| `from` | yes | A fingerprint of the inputs: 64 lowercase hexadecimal digits |
+| `resolved-at` | yes | When the forge answered, as an RFC 3339 timestamp string |
+| `api` | yes | The forge's API base |
+| `repository-id`, `repository` | yes | The repository's ID and its `OWNER/REPO`, as the forge gave them |
+| `release-id`, `tag` | yes | The release's ID and tag |
+| `immutable` | no | `true` when the forge said the release is immutable; absent means `false` |
+| `payload` | yes | The asset chosen |
+| `checksums` | no | The `checksums` file, when the source names one |
+
+An asset holds its `id`, `name`, `size`, its forge's `download` page, and its
+`sha256` when the forge published one. The two are written together, from one
+answer, and replaced together.
+
+`from` is the SHA-256 of the inputs the result depends on as they resolved:
+the forge's `api` and `origin`, the repository, the release (latest, or the
+tag), the `checksums` pattern, and the asset's name or glob; or, for an asset
+chosen for the host, `libc`, `glibc-min`, what the remote's type installs, and
+the host's `facts.os`, `facts.arch` (`powerpc64le` for a little-endian
+`powerpc64`), `facts.libc`, and `facts.glibc`. An entry
+serves only the lookup its `from` fingerprints; the remote's other entries
+belong to other inputs and count as absent.
+
+A key that is not a remote ID, two entries of one key with the same `from`, an
+unknown field, or a malformed value makes the document malformed, and a command
+that needs it fails. A remote keeps at most eight entries in the file: when the
+cache is written, the eight with the newest `resolved-at` stay. Using an entry
+does not renew its timestamp, including when it is used because the forge could
+not be asked.
+
+### Lifecycle
+
+A missing file is an empty cache. The file is written only when a forge
+answered, in dry runs too, and nothing else removes an entry. Deleting the file
+is always safe: the next `sync` asks each forge again, which counts against its
+rate limit.
 
 ## `runs.toml`: run-action history
 

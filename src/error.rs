@@ -18,6 +18,7 @@ use crate::source::archive;
 use crate::source::fetch;
 use crate::source::forge;
 use crate::source::git;
+use crate::source::release::resolve;
 use crate::source::remotes;
 use crate::vars::name::{VarName, VarNameError};
 
@@ -384,6 +385,10 @@ pub(crate) enum Error {
     /// A request to a forge's release API failed.
     #[error(transparent)]
     Forge(#[from] forge::ForgeError),
+
+    /// A forge's release, or the asset chosen from it, could not be resolved.
+    #[error(transparent)]
+    ReleaseResolve(#[from] resolve::ResolveError),
 
     /// A Git operation failed.
     #[error(transparent)]

@@ -211,7 +211,9 @@ A table chooses the rest:
 | `repo`      | [template string](#templates) | yes | `OWNER/REPO`, by the rule a [`github-release`](#github-release-declarations) repository follows. |
 | `forge`     | string | no | A [`[forges]`](#forges) key. Defaults to `github`. |
 | `tag`       | [template string](#templates) | no | One exact tag. Absent, the forge's latest release: not a draft or a prerelease. |
-| `asset`     | [template string](#templates) | no | The asset's name, or a glob over names in [entry-filter syntax](#entry-filters) without `/`. Absent, chosen for this host. |
+| `asset`     | [template string](#templates) | no | The asset's name, or a glob over names in [entry-filter syntax](#entry-filters) without `/`. Absent, [chosen for this host](#selecting-an-asset-for-the-host). |
+| `libc`      | [template string](#templates) | no | `auto`, `gnu`, or `musl`: the C library of the Linux build chosen for this host. Defaults to `auto`. Not with `asset`. |
+| `glibc-min` | [template string](#templates) | no | The least glibc version the release's GNU build needs, such as `2.31`. Not with `asset`. |
 | `verify`    | string | no | `digest` or `packslip`. Defaults to `digest`. |
 | `checksums` | [template string](#templates) | no | A checksum file in the same release, by name or glob. |
 | `packslip`  | table  | no | `signer`, `bundle`, and `project`; only with `verify = "packslip"`. |
@@ -247,6 +249,116 @@ type = "archive"
 archive-root = "*"
 release = { repo = "jdx/hk", verify = "packslip" }
 ```
+
+#### Selecting an asset for the host
+
+Without `asset`, batfiles chooses the asset by what its name says: its OS, its
+architecture, its C library, and its format. Words in a name are read whole,
+between characters that are not ASCII letters or digits, ignoring case, and
+each has its aliases: `darwin`, `apple`, `osx`, and `mac` say macOS; `amd64`
+and `x64` say `x86_64`; `arm64` says `aarch64`; `armv7` and `armhf` say `arm`;
+`i686` and `386` say `x86`; and `universal` says every macOS architecture. The
+names are those of [`facts.os` and `facts.arch`](environment.md#host-facts),
+with two exceptions. A name saying `android` is an Android build, even when its
+target triple also says `linux`, as `aarch64-linux-android` does. And byte
+order tells PowerPC builds apart: `ppc64le` and `powerpc64le` fit only a
+little-endian `powerpc64` host, and `ppc64` and `powerpc64` only a big-endian
+one.
+
+1. **Format.** The remote takes only what it installs. An archive remote takes
+   a tar, plain or compressed with gzip, bzip2, xz, or zstd, or a zip. A file
+   remote takes a file as it is; one with `decompress` takes a `.gz`, `.bz2`,
+   `.xz`, or `.zst` file that is not a tar, whose name without that suffix is
+   one a file remote takes as it is. Packages (`.deb`, `.rpm`, `.msi`,
+   `.dmg`), other archive formats, checksums, signatures, scripts, documents,
+   and, off Windows, `.exe` files are never chosen.
+2. **Variants.** A name with a word such as `debug`, `baseline`, `fips`,
+   `installer`, `source`, `src`, `checksums`, or `completions` names something
+   other than the program for everyone, and is never chosen.
+3. **Fit.** An asset fits when each OS and architecture its name says is the
+   host's, or it says none. Once any asset that remains says an OS or an
+   architecture, one that says neither does not fit, so a release's source
+   tarball is never taken for a missing build.
+4. **C library.** On Linux, `libc` decides among what fits, as below.
+5. **Best fit.** The asset whose name says the most that matches the host
+   wins: an OS, an architecture (`universal` counts for less), the C library
+   chosen, and on Windows `msvc`. Among those, the preferred format wins: for
+   an archive, `.tar.gz`, then `.tar.xz`, `.tar.zst`, `.tar.bz2`, `.tar`, and
+   `.zip`, but `.zip` first on Windows; for a compressed file, `.gz`, then
+   `.xz`, `.zst`, and `.bz2`; for a file on Windows, an `.exe` first.
+
+Anything still tied fails, listing the tied assets, and so does a release where
+nothing fits, listing every asset. Name the one wanted with `asset`.
+
+The C library comes from [`facts.libc` and `facts.glibc`](environment.md#the-c-library).
+A name saying `gnu`, `glibc`, `gnueabihf`, or `manylinux` is a GNU build; one
+saying `musl` or `musleabihf` is a musl build; one saying neither, or both,
+names no C library.
+
+| `libc` | Host | Chosen among |
+| --- | --- | --- |
+| `auto` | GNU | GNU builds that run and builds naming no C library; if there are none, musl builds |
+| `auto` | musl | musl builds and builds naming no C library |
+| `auto` | Unknown | Everything that fits; the C library counts for nothing, so a GNU and a musl build tie |
+| `gnu` | Any | GNU builds that run |
+| `musl` | Any | musl builds |
+
+A GNU build runs unless both its minimum glibc and the host's version are
+known and the minimum is newer. Its minimum is the higher of `glibc-min` and a
+version its name states, as `glibc2.31`, `glibc-2.31`, `glibc_2_31`,
+`manylinux_2_28`, or `manylinux2014` (glibc 2.17) do. Versions compare
+numerically one dot-separated component at a time, so `2.9` is older than
+`2.31`, and `2.39.9000` is newer than `2.39`. When nothing remains, selection
+fails, listing what fit otherwise. A musl name does not say a build is static;
+a GNU build may still need more of the host than the name says. Off Linux,
+`libc` and `glibc-min` are not read.
+
+Both fields are templates, so they can differ by architecture. Here a GNU build
+on a machine whose glibc is older than 2.31 gives way to the musl build:
+
+```toml
+[remotes.tool]
+type = "archive"
+archive-root = "*"
+release = { repo = "owner/tool", glibc-min = "${{'x86_64': '2.31', 'aarch64': '2.35'}[facts.arch]}" }
+```
+
+and here the musl build is required whatever the host:
+
+```toml
+[remotes.tool]
+type = "file"
+executable = true
+release = { repo = "owner/tool", libc = "musl" }
+```
+
+#### Resolving a release
+
+A release is resolved through its forge's API, with the
+[forge's credential](#forges): the repository, for its ID; the latest release,
+or the release of `tag`; every page of the release's assets, of which an upload
+still in progress is not one; and then the asset chosen, and the `checksums`
+file, from that same listing. The asset's size, the forge's `sha256:` digest if
+it publishes one, and whether the release is immutable come from the same
+answers; an asset with no digest, or a release that does not say, has none and
+is not immutable. A repository or tag that does not exist fails, saying which.
+
+Each result is kept in the [release cache](state.md#releasestoml-release-cache)
+for a day, the default [`cache`](#dynamic-variables) of a dynamic variable,
+whether `tag` is set or not, and a later `sync` within it asks the forge
+nothing. What the result depends on, such as the repository, `tag`, `asset`,
+`libc`, `checksums`, the remote's type, or for an asset chosen for this host
+the host's facts, selects its own entry, so changing any of them, or upgrading
+glibc, resolves again. When the forge cannot be reached, or answers that its
+rate limit is exhausted, the remote's entry for the same inputs is used at any
+age, with a warning giving its age, and asked about again next time; without
+one the run fails. Any other failure, such as a refusal or a missing tag, fails
+the run. An entry used this way names the asset but does not hold its bytes:
+a materialization that already holds that asset is kept, and one that does not
+still needs them fetched. [`sync --refresh-remotes`](commands/sync.md#sync)
+always asks the forge, and a failure fails the run, leaving the earlier
+materialization and cache entry in place. Dry runs resolve releases too, and
+apply commands use the materializations already present.
 
 A release remote's [stamp](#materialization) records the asset by the
 repository, release, and asset IDs its forge assigned. An asset deleted and
@@ -327,6 +439,24 @@ credentials = "git"
 | `origin`      | string | yes | The URL the forge's repositories are cloned under. |
 | `api`         | string | yes | The URL API paths are appended to, path prefix included. |
 | `credentials` | string | no  | `git` or `none`. Defaults to `none`. |
+
+Batfiles asks a forge's API for these, each under `api` and answered with
+GitHub's JSON, `Accept: application/vnd.github+json`:
+
+| Request | Read from the answer |
+| --- | --- |
+| `GET /repos/OWNER/REPO` | `id`, `full_name` |
+| `GET /repos/OWNER/REPO/releases/latest` | `id`, `tag_name`, and `immutable` if present |
+| `GET /repos/OWNER/REPO/releases/tags/TAG` | The same; `404` when there is no such release |
+| `GET /repos/OWNER/REPO/releases/ID/assets?per_page=100` | Each asset's `id`, `name`, `size`, `browser_download_url`, and `digest` and `state` if present; the next page from `Link: <URL>; rel="next"`, under `api` |
+| `GET /repos/OWNER/REPO/releases/assets/ID`, `Accept: application/octet-stream` | The asset's bytes, or a redirect to them |
+
+A `403` or `429` answer with `retry-after`, or with
+`x-ratelimit-remaining: 0`, says the rate limit is exhausted; any other refusal
+denies access. These are the operations of github.com and of GitHub Enterprise
+Server, whose API sits under a path such as `/api/v3`, and batfiles' tests
+exercise them both ways. Another server that answers them the same way can be
+declared as a forge; no other product is claimed until tests exercise it.
 
 `origin` and `api` are literal `http://` or `https://` URLs naming a host, an
 optional port, and an optional path, with no credentials, query, or fragment.

@@ -119,7 +119,7 @@ path; their replacement policy differs from seeds.
 | `action/` | Each action type's implementation, and dispatch. |
 | `manifest/` | The manifest and its declarations: items, conditions, templates, repository paths, entry filters, clone lists, and `disabled.toml`. |
 | `vars/` | Variable names, `vars.toml`, environment overrides, dynamic variables, and the resolved `VarScope`. |
-| `source/` | Downloads, archives, Git, and remote materialization. `source/fetch.rs` holds the one HTTP client, for downloads, for the release lookups `vars/dynamic/lookup.rs` makes, and for `source/forge.rs`'s requests to a forge's release API. |
+| `source/` | Downloads, archives, Git, and remote materialization. `source/fetch.rs` holds the one HTTP client, for downloads, for the release lookups `vars/dynamic/lookup.rs` makes, and for `source/forge.rs`'s requests to a forge's release API. `source/release/` resolves a release source: `select.rs` chooses an asset by its name alone, `resolve.rs` asks the forge, and `cache.rs` keeps each result in `releases.toml`. |
 | `filesystem/` | Path inspection, the write helpers, `RunMode`, and state-document replacement. |
 
 The crate root keeps `main.rs`, `app.rs` (parsing, and one dispatch call per
@@ -323,9 +323,10 @@ per-child output, and reporting limits, is owned by
 [cmdline.md](../cmdline.md#dry-run-behavior). Batfiles bookkeeping runs in both
 modes: the state documents `filesystem/tomlfile.rs` rewrites, except `runs.toml`, which
 `run/history.rs` leaves alone in a dry run, and the
-dynamic-variable commands `vars/dynamic/command.rs` runs and the release
-lookups `vars/dynamic/lookup.rs` makes, which never consult `RunMode` because
-the plan itself depends on their values.
+dynamic-variable commands `vars/dynamic/command.rs` runs, the release
+lookups `vars/dynamic/lookup.rs` makes, and the release resolutions
+`source/release/cache.rs` records, which never consult `RunMode` because the
+plan itself depends on their values.
 
 ### Filesystem ownership checks
 
