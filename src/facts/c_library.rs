@@ -47,8 +47,12 @@ const LOADERS: [(&str, &[&str], &[&str]); 8] = [
     ),
 ];
 
-/// The most of `libc.so.6` read looking for glibc's banner.
+/// The most of a loader or of `libc.so.6` read looking for what it says.
 const LIBRARY_LIMIT: u64 = 64 << 20;
+
+/// What every musl loader's name holds, which a stand-in that starts musl's loader names and
+/// glibc's loader never does.
+const MUSL_LOADER: &[u8] = b"ld-musl-";
 
 /// The C library a probe found.
 #[derive(Debug, PartialEq, Eq)]
@@ -80,9 +84,10 @@ impl CLibrary {
     }
 }
 
-/// Probe under `root` for the C library of `arch`. A glibc loader is GNU libc unless it is one
-/// of the musl loaders under another name, as a glibc compatibility layer installs it; then any
-/// musl loader is musl. Loaders are probed in [`LOADERS`] order, and a symbolic link's target
+/// Probe under `root` for the C library of `arch`. A glibc loader is GNU libc unless it is a
+/// stand-in for musl's: one of the musl loaders under another name, or a file that names a musl
+/// loader, as the stub a glibc compatibility layer installs does to start it. Otherwise any musl
+/// loader is musl. Loaders are probed in [`LOADERS`] order, and a symbolic link's target
 /// resolves on the real filesystem, so one under `root` should be relative.
 pub(super) fn probe(root: &Path, arch: &str) -> CLibrary {
     let Some((_, gnu, musl)) = LOADERS.iter().find(|(name, ..)| *name == arch) else {
@@ -96,6 +101,7 @@ pub(super) fn probe(root: &Path, arch: &str) -> CLibrary {
         let named = root.join(path);
         if let Some(resolved) = loader(&named)
             && !musl.contains(&resolved)
+            && !read(&resolved).is_some_and(|bytes| find(&bytes, MUSL_LOADER).is_some())
         {
             return CLibrary::Gnu(glibc_version(&resolved, &named));
         }
@@ -119,15 +125,18 @@ fn glibc_version(resolved: &Path, named: &Path) -> Option<String> {
     [resolved, named]
         .into_iter()
         .filter_map(Path::parent)
-        .find_map(|directory| {
-            let mut bytes = Vec::new();
-            File::open(directory.join("libc.so.6"))
-                .ok()?
-                .take(LIBRARY_LIMIT)
-                .read_to_end(&mut bytes)
-                .ok()?;
-            banner_version(&bytes)
-        })
+        .find_map(|directory| banner_version(&read(&directory.join("libc.so.6"))?))
+}
+
+/// Up to [`LIBRARY_LIMIT`] bytes of the file at `path`, if it can be read.
+fn read(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(LIBRARY_LIMIT)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
 }
 
 /// The version in the first glibc banner in `bytes` that gives one:
@@ -272,6 +281,19 @@ mod tests {
         assert_eq!(probe_x86_64(&[musl, glibc]), CLibrary::Gnu(None));
     }
 
+    /// A stand-in loader, as gcompat builds one: a musl program that starts the musl loader.
+    const GCOMPAT_LOADER: &[u8] = b"\x7fELF\0/lib/ld-musl-x86_64.so.1\0\0";
+
+    #[test]
+    fn a_glibc_loader_that_starts_the_musl_loader_is_musl() {
+        let found = probe_x86_64(&[
+            ("lib/ld-musl-x86_64.so.1", b"musl"),
+            ("lib64/ld-linux-x86-64.so.2", GCOMPAT_LOADER),
+            ("lib64/libc.so.6", b"libgcompat"),
+        ]);
+        assert_eq!((found.name(), found.glibc_version()), ("musl", ""));
+    }
+
     #[test]
     fn no_loader_an_unlisted_architecture_or_a_directory_is_unknown() {
         assert_eq!(probe_x86_64(&[]), CLibrary::Unknown);
@@ -334,6 +356,26 @@ mod tests {
             )
             .expect("a link");
             assert_eq!(probe(root.path(), "x86_64"), CLibrary::Musl);
+        }
+
+        /// Alpine's `gcompat` package: its own loader in `/lib`, linked from `/lib64`, and
+        /// `libc.so.6` linked to `libgcompat.so.0`.
+        #[test]
+        fn alpine_gcompat_as_packaged_is_musl() {
+            let root = root(&[
+                ("lib/ld-musl-x86_64.so.1", b"musl"),
+                ("lib/ld-linux-x86-64.so.2", GCOMPAT_LOADER),
+                ("lib/libgcompat.so.0", b"libgcompat"),
+            ]);
+            fs::create_dir(root.path().join("lib64")).expect("lib64");
+            symlink(
+                "../lib/ld-linux-x86-64.so.2",
+                root.path().join("lib64/ld-linux-x86-64.so.2"),
+            )
+            .expect("a link");
+            symlink("libgcompat.so.0", root.path().join("lib/libc.so.6")).expect("a link");
+            let found = probe(root.path(), "x86_64");
+            assert_eq!((found.name(), found.glibc_version()), ("musl", ""));
         }
 
         #[test]

@@ -305,14 +305,16 @@ does not depend on what else is installed or the order a directory lists in.
 
 | Found | `facts.libc` |
 | --- | --- |
-| The GNU libc loader, unless it is the musl loader under another name | `gnu` |
+| The GNU libc loader, unless it stands in for musl's | `gnu` |
 | Otherwise, the musl loader | `musl` |
 | Neither, or an architecture with no known loader | Empty |
 
-A machine with both loaders is therefore `gnu`, as a glibc distribution with
-musl's development tools installed is. A compatibility layer that installs the
-GNU libc loader's name as a link to musl's, as Alpine's `gcompat` does, leaves
-the machine `musl`. Off Linux both facts are empty.
+A file at the GNU libc loader's path stands in for musl's when it is a musl
+loader under another name, or when its contents name a musl loader
+(`ld-musl-`), as the stub that Alpine's `gcompat` installs there does to start
+musl's; GNU libc's own loader never does. A machine with gcompat is therefore
+`musl`, and a machine with both real loaders is `gnu`, as a glibc distribution
+with musl's development tools installed is. Off Linux both facts are empty.
 
 `facts.glibc` is the release version stated in the banner of the `libc.so.6`
 beside the GNU libc loader, in the directory its links lead to or the one it is
