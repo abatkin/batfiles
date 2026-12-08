@@ -1,6 +1,7 @@
 //! The contract between resolving a forge release, transferring its asset, verifying the
-//! bytes, and installing them through a file or archive remote. Digests are lowercase
-//! hexadecimal SHA-256, as stamps record them.
+//! bytes, and installing them through a file or archive remote. Every digest names its
+//! [algorithm](Algorithm); see
+//! [verifying a release asset](../../docs/repoformat.md#verifying-a-release-asset).
 // Built by the resolver, transfer, verifier, and installer still to come on this branch.
 #![expect(dead_code)]
 
@@ -15,10 +16,14 @@ use crate::manifest::check::ValueRule;
 use crate::manifest::item::ItemId;
 use crate::manifest::release::{self, Credentials, GITHUB, Verify};
 use crate::manifest::template::{Resolver, TemplateString};
+use crate::source::digest::{Algorithm, Digest};
+use crate::source::fetch::Transferred;
 
 pub(crate) mod cache;
+pub(crate) mod checksums;
 pub(crate) mod resolve;
 pub(crate) mod select;
+pub(crate) mod verify;
 
 /// The bundle a Packslip release publishes unless `bundle` names another.
 const DEFAULT_BUNDLE: &str = "packslip.sigstore.json";
@@ -259,6 +264,15 @@ pub(crate) enum Policy {
     },
 }
 
+impl Policy {
+    /// The remote's `sha256`, under either policy.
+    pub fn pin(&self) -> Option<&str> {
+        match self {
+            Self::Digest { pin, .. } | Self::Packslip { pin, .. } => pin.as_deref(),
+        }
+    }
+}
+
 /// A repository, by the ID its forge assigned. A rename or transfer keeps it; a repository
 /// re-created under an old name is another.
 #[derive(Debug, Clone)]
@@ -343,10 +357,65 @@ pub(crate) struct ResolvedAsset {
     pub asset: AssetIdentity,
     pub locator: AssetLocator,
     pub size: u64,
-    /// The API's `digest`, when it is a SHA-256.
-    pub forge_digest: Option<String>,
+    /// The API's `digest`, when it gives one.
+    pub forge_digest: Option<ForgeDigest>,
     /// The release's `immutable` flag, false when absent.
     pub immutable: bool,
+}
+
+/// What a forge's `digest` for an asset says, as `<algorithm>:<hex>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ForgeDigest {
+    /// A digest under a supported algorithm.
+    Supported(Digest),
+    /// A digest under an algorithm batfiles does not support, or naming none, as given: it
+    /// vouches for nothing, and other evidence must.
+    Unsupported(String),
+    /// A digest naming a supported algorithm whose value is not one of its digests:
+    /// verification fails, whatever else vouches for the asset.
+    Malformed { algorithm: Algorithm, value: String },
+}
+
+impl ForgeDigest {
+    /// What `text`, an API's `digest`, says.
+    pub fn parse(text: &str) -> Self {
+        match text.split_once(':') {
+            Some((name, value)) => match tagged(name, value) {
+                Ok(digest) => Self::Supported(digest),
+                Err(Unusable::Unsupported) => Self::Unsupported(text.to_owned()),
+                Err(Unusable::Malformed(algorithm)) => Self::Malformed {
+                    algorithm,
+                    value: value.to_owned(),
+                },
+            },
+            None => Self::Unsupported(text.to_owned()),
+        }
+    }
+}
+
+/// The text it was parsed from, its algorithm's name and a supported digest lowercased, which
+/// parses to it again.
+impl fmt::Display for ForgeDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Supported(digest) => digest.fmt(f),
+            Self::Unsupported(text) => f.write_str(text),
+            Self::Malformed { algorithm, value } => write!(f, "{}:{value}", algorithm.name()),
+        }
+    }
+}
+
+/// Why an algorithm's name and a value are not a digest batfiles can check.
+enum Unusable {
+    Unsupported,
+    /// The algorithm is supported; the value is not one of its digests.
+    Malformed(Algorithm),
+}
+
+/// The digest `value` under the algorithm `name` names.
+fn tagged(name: &str, value: &str) -> Result<Digest, Unusable> {
+    let algorithm = Algorithm::named(name).ok_or(Unusable::Unsupported)?;
+    Digest::parse(algorithm, value).ok_or(Unusable::Malformed(algorithm))
 }
 
 /// A release's Packslip bundle, verified for the expected project, signer, and release.
@@ -360,7 +429,7 @@ pub(crate) struct SignedRelease {
     pub artifacts: Vec<SignedArtifact>,
 }
 
-/// One artifact a verified bundle signs.
+/// One artifact a verified bundle signs, with the SHA-256 Packslip's metadata gives it.
 #[derive(Debug, Clone)]
 pub(crate) struct SignedArtifact {
     pub name: String,
@@ -373,8 +442,13 @@ pub(crate) struct SignedArtifact {
 pub(crate) enum Evidence {
     /// The forge's published `digest`.
     ForgeDigest,
-    /// The entry for the asset in a publisher's checksum file.
-    ChecksumFile { asset: AssetIdentity, entry: String },
+    /// The entry for the asset in a publisher's checksum file `asset`: the record `entry`, on
+    /// line `line`, counted from 1.
+    ChecksumFile {
+        asset: AssetIdentity,
+        line: usize,
+        entry: String,
+    },
     /// The remote's `sha256`.
     ManifestPin,
     /// The artifact's digest in a verified bundle.
@@ -388,53 +462,95 @@ impl fmt::Display for Evidence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ForgeDigest => f.write_str("the forge's digest"),
-            Self::ChecksumFile { asset, .. } => write!(f, "checksum file `{}`", asset.name),
+            Self::ChecksumFile { asset, line, .. } => {
+                write!(f, "line {line} of checksum file `{}`", asset.name)
+            }
             Self::ManifestPin => f.write_str("the remote's sha256"),
             Self::Packslip { bundle, .. } => write!(f, "signed bundle `{}`", bundle.name),
         }
     }
 }
 
-/// One source's claim of an asset's SHA-256.
-#[derive(Debug, Clone)]
+/// One source's claim of an asset's digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Claim {
-    pub sha256: String,
+    pub digest: Digest,
     pub evidence: Evidence,
 }
 
-/// What an asset's staged bytes must be, gathered before they are transferred.
+impl Claim {
+    /// What a requested check, `evidence`, claims: that the asset's digest under the algorithm
+    /// named `algorithm` is `value`. An algorithm batfiles does not support, or a value that is
+    /// not one of its digests, fails.
+    fn requested(evidence: Evidence, algorithm: &str, value: &str) -> Result<Self, Mismatch> {
+        match tagged(algorithm, value) {
+            Ok(digest) => Ok(Self { digest, evidence }),
+            Err(Unusable::Unsupported) => Err(Mismatch::Unsupported {
+                evidence: Box::new(evidence),
+                algorithm: algorithm.to_owned(),
+            }),
+            Err(Unusable::Malformed(algorithm)) => Err(Mismatch::Malformed {
+                evidence: Box::new(evidence),
+                algorithm,
+                value: value.to_owned(),
+            }),
+        }
+    }
+}
+
+/// What an asset's staged bytes must be, gathered before they are transferred, and where they
+/// are requested: the asset's own locator, so that they are always the bytes of the asset the
+/// claims are about.
 #[derive(Debug, Clone)]
 pub(crate) struct Expected {
     pub asset: AssetIdentity,
+    pub locator: AssetLocator,
     pub size: Option<u64>,
     pub claims: Vec<Claim>,
+    /// A forge digest under an algorithm batfiles does not support, which vouched for nothing.
+    pub ignored: Option<String>,
     pub immutable: bool,
     pub signer: Option<String>,
 }
 
 impl Expected {
-    /// What `resolved` must be from its forge's word and the remote's `pin`.
-    pub fn new(resolved: &ResolvedAsset, pin: Option<&str>) -> Self {
+    /// What `resolved` must be from its forge's word and the remote's `pin`, a SHA-256. A
+    /// forge digest under an unsupported algorithm is ignored; one naming a supported
+    /// algorithm with a malformed value fails, as does a malformed `pin`.
+    pub fn new(resolved: &ResolvedAsset, pin: Option<&str>) -> Result<Self, Mismatch> {
         let mut claims: Vec<Claim> = Vec::new();
-        if let Some(sha256) = &resolved.forge_digest {
-            claims.push(Claim {
-                sha256: sha256.clone(),
+        let mut ignored = None;
+        match &resolved.forge_digest {
+            None => {}
+            Some(ForgeDigest::Supported(digest)) => claims.push(Claim {
+                digest: digest.clone(),
                 evidence: Evidence::ForgeDigest,
-            });
+            }),
+            Some(ForgeDigest::Unsupported(text)) => ignored = Some(text.clone()),
+            Some(ForgeDigest::Malformed { algorithm, value }) => {
+                return Err(Mismatch::Malformed {
+                    evidence: Box::new(Evidence::ForgeDigest),
+                    algorithm: *algorithm,
+                    value: value.clone(),
+                });
+            }
         }
         if let Some(pin) = pin {
-            claims.push(Claim {
-                sha256: pin.to_ascii_lowercase(),
-                evidence: Evidence::ManifestPin,
-            });
+            claims.push(Claim::requested(
+                Evidence::ManifestPin,
+                Algorithm::Sha256.name(),
+                pin,
+            )?);
         }
-        Self {
+        Ok(Self {
             asset: resolved.asset.clone(),
+            locator: resolved.locator.clone(),
             size: Some(resolved.size),
             claims,
+            ignored,
             immutable: resolved.immutable,
             signer: None,
-        }
+        })
     }
 
     /// What `resolved` must be as the artifact `signed` signs under its name: the signed size
@@ -471,44 +587,80 @@ impl Expected {
                 actual: resolved.size,
             });
         }
-        let mut expected = Self::new(resolved, pin);
-        expected.claims.insert(
-            0,
-            Claim {
-                sha256: artifact.sha256.clone(),
-                evidence: Evidence::Packslip {
-                    bundle: signed.bundle.clone(),
-                    signer: signed.signer.clone(),
-                },
+        let claim = Claim::requested(
+            Evidence::Packslip {
+                bundle: signed.bundle.clone(),
+                signer: signed.signer.clone(),
             },
-        );
+            Algorithm::Sha256.name(),
+            &artifact.sha256,
+        )?;
+        let mut expected = Self::new(resolved, pin)?;
+        expected.claims.insert(0, claim);
         expected.signer = Some(signed.signer.clone());
         Ok(expected)
     }
 
-    /// Check the staged bytes' `sha256` and `size`: at least one claim, every claim equal to
-    /// the digest, and any known size equal to the count.
-    pub fn verify(self, sha256: &str, size: u64) -> Result<Verified, Mismatch> {
+    /// Add `claim`, such as a checksum file's entry for the asset.
+    pub fn claim(&mut self, claim: Claim) {
+        self.claims.push(claim);
+    }
+
+    /// The algorithms the claims use, each once, which a transfer must hash under.
+    pub fn algorithms(&self) -> Vec<Algorithm> {
+        let mut algorithms: Vec<Algorithm> = self
+            .claims
+            .iter()
+            .map(|claim| claim.digest.algorithm())
+            .collect();
+        algorithms.sort_unstable();
+        algorithms.dedup();
+        algorithms
+    }
+
+    /// Whether anything vouches for the asset: at least one claim.
+    pub fn vouched(&self) -> Result<(), Mismatch> {
         if self.claims.is_empty() {
-            return Err(Mismatch::NoEvidence);
+            return Err(Mismatch::NoEvidence {
+                ignored: self.ignored.clone(),
+            });
         }
-        if let Some(expected) = self.size.filter(|expected| *expected != size) {
+        Ok(())
+    }
+
+    /// Check what the staged bytes' transfer computed: at least one claim, any known size equal
+    /// to the count, and every claim equal to the digest computed under its algorithm.
+    pub fn verify(self, transferred: &Transferred) -> Result<Verified, Mismatch> {
+        self.vouched()?;
+        if let Some(expected) = self.size.filter(|expected| *expected != transferred.size) {
             return Err(Mismatch::Size {
                 expected,
-                actual: size,
+                actual: transferred.size,
             });
         }
-        if let Some(claim) = self.claims.iter().find(|claim| claim.sha256 != sha256) {
-            return Err(Mismatch::Digest {
-                evidence: Box::new(claim.evidence.clone()),
-                expected: claim.sha256.clone(),
-                actual: sha256.to_owned(),
-            });
+        for claim in &self.claims {
+            let algorithm = claim.digest.algorithm();
+            let actual = transferred
+                .digest(algorithm)
+                .ok_or(Mismatch::NotComputed { algorithm })?;
+            if *actual != claim.digest {
+                return Err(Mismatch::Digest {
+                    evidence: Box::new(claim.evidence.clone()),
+                    expected: claim.digest.clone(),
+                    actual: actual.clone(),
+                });
+            }
         }
+        let algorithms = self.algorithms();
         Ok(Verified {
             asset: self.asset,
-            sha256: sha256.to_owned(),
-            size,
+            digests: transferred
+                .digests
+                .iter()
+                .filter(|digest| algorithms.contains(&digest.algorithm()))
+                .cloned()
+                .collect(),
+            size: transferred.size,
             evidence: self
                 .claims
                 .into_iter()
@@ -520,13 +672,51 @@ impl Expected {
     }
 }
 
+/// `algorithms`' names, separated by commas.
+fn names(algorithms: &[Algorithm]) -> String {
+    let names: Vec<&str> = algorithms
+        .iter()
+        .map(|algorithm| algorithm.name())
+        .collect();
+    names.join(", ")
+}
+
 /// Why an asset is not what its evidence says.
 #[derive(Debug, Error)]
 pub(crate) enum Mismatch {
     #[error(
-        "nothing vouches for its bytes: the forge publishes no digest, and no checksum file or sha256 is configured"
+        "nothing vouches for its bytes: {}, and no checksum file or sha256 is configured",
+        match ignored {
+            Some(digest) => format!(
+                "the forge's digest `{digest}` is not under an algorithm batfiles checks ({})",
+                names(&Algorithm::SUPPORTED)
+            ),
+            None => "the forge publishes no digest".to_owned(),
+        }
     )]
-    NoEvidence,
+    NoEvidence { ignored: Option<String> },
+
+    #[error(
+        "{evidence} gives a digest under `{algorithm}`, which batfiles does not check; it checks {}",
+        names(&Algorithm::SUPPORTED)
+    )]
+    Unsupported {
+        evidence: Box<Evidence>,
+        algorithm: String,
+    },
+
+    #[error("{evidence} is malformed: `{value}` is not a {algorithm} digest")]
+    Malformed {
+        evidence: Box<Evidence>,
+        algorithm: Algorithm,
+        value: String,
+    },
+
+    #[error(
+        "`verify = \"packslip\"` requires it to be checked against signed bundle `{bundle}`, \
+         which was not verified"
+    )]
+    Unbundled { bundle: String },
 
     #[error("the signed bundle is release `{bundle}`'s, not release `{asset}`'s")]
     OtherRelease { bundle: String, asset: String },
@@ -537,20 +727,29 @@ pub(crate) enum Mismatch {
     #[error("it is {actual} bytes, not the {expected} expected")]
     Size { expected: u64, actual: u64 },
 
-    #[error("its SHA-256 is {actual}, not the {expected} that {evidence} gives")]
+    #[error(
+        "its {} is {}, not the {} that {evidence} gives",
+        .expected.algorithm(), .actual.hex(), .expected.hex()
+    )]
     Digest {
         evidence: Box<Evidence>,
-        expected: String,
-        actual: String,
+        expected: Digest,
+        actual: Digest,
     },
+
+    /// A transfer that was not asked to hash under an algorithm a claim uses.
+    #[error("its transfer computed no {algorithm} digest")]
+    NotComputed { algorithm: Algorithm },
 }
 
 /// An asset whose staged bytes matched every claim, which the installer records with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Verified {
     pub asset: AssetIdentity,
-    pub sha256: String,
+    /// The bytes' digest under each algorithm a claim used.
+    pub digests: Vec<Digest>,
     pub size: u64,
+    /// What vouched for them, in the order of [`Expected::claims`].
     pub evidence: Vec<Evidence>,
     pub immutable: bool,
     pub signer: Option<String>,
@@ -731,9 +930,21 @@ mod tests {
             locator: AssetLocator::new(&asset, String::new()),
             asset,
             size,
-            forge_digest: forge_digest.map(str::to_owned),
+            forge_digest: forge_digest.map(|hex| ForgeDigest::parse(&format!("sha256:{hex}"))),
             immutable: false,
         }
+    }
+
+    /// What a transfer of `size` bytes whose SHA-256 is `sha256` computed.
+    fn transferred(sha256: &str, size: u64) -> Transferred {
+        Transferred {
+            digests: vec![sha(sha256)],
+            size,
+        }
+    }
+
+    fn sha(hex: &str) -> Digest {
+        Digest::parse(Algorithm::Sha256, hex).expect("a SHA-256")
     }
 
     const NAME: &str = "hk-x86_64-unknown-linux-gnu.tar.gz";
@@ -792,18 +1003,26 @@ mod tests {
 
         let verified = expected
             .clone()
-            .verify(SIGNED, 4)
+            .verify(&transferred(SIGNED, 4))
             .expect("the signed digest and size match");
         assert_eq!(verified.signer.as_deref(), Some("ps1_example"));
         assert!(matches!(verified.evidence[..], [Evidence::Packslip { .. }]));
 
-        let message = expected.clone().verify(OTHER, 4).unwrap_err().to_string();
-        assert!(
-            message.contains("signed bundle `packslip.sigstore.json`"),
-            "{message}"
+        assert_eq!(verified.digests, [sha(SIGNED)]);
+        let message = expected
+            .clone()
+            .verify(&transferred(OTHER, 4))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            message,
+            format!(
+                "its SHA-256 is {OTHER}, not the {SIGNED} that signed bundle \
+                 `packslip.sigstore.json` gives"
+            )
         );
         assert!(matches!(
-            expected.verify(SIGNED, 5),
+            expected.verify(&transferred(SIGNED, 5)),
             Err(Mismatch::Size { expected: 4, .. })
         ));
 
@@ -841,21 +1060,142 @@ mod tests {
         let expected = Expected::signed(&candidate, &signed, None)
             .expect("the asset carries the signed name and size");
         assert!(
-            expected.verify(SIGNED, 4).is_err(),
+            expected.verify(&transferred(SIGNED, 4)).is_err(),
             "a forge digest that disagrees with the signature fails"
         );
 
-        let unvouched = Expected::new(&candidate_without_digest(), None);
+        let unvouched = Expected::new(&candidate_without_digest(), None).expect("no evidence");
         assert!(matches!(
-            unvouched.verify(SIGNED, 4),
-            Err(Mismatch::NoEvidence)
+            unvouched.verify(&transferred(SIGNED, 4)),
+            Err(Mismatch::NoEvidence { ignored: None })
         ));
-        let pinned = Expected::new(&candidate_without_digest(), Some(&SIGNED.to_uppercase()));
-        let verified = pinned.verify(SIGNED, 4).expect("the pin matches");
+        let pinned = Expected::new(&candidate_without_digest(), Some(&SIGNED.to_uppercase()))
+            .expect("a pin");
+        let verified = pinned
+            .verify(&transferred(SIGNED, 4))
+            .expect("the pin matches");
         assert_eq!(verified.evidence, [Evidence::ManifestPin]);
     }
 
     fn candidate_without_digest() -> ResolvedAsset {
         resolved(asset(922_514_152, 7, "v2.15.0", 101, NAME), 4, None)
+    }
+
+    fn with_forge_digest(text: &str) -> ResolvedAsset {
+        let mut candidate = candidate_without_digest();
+        candidate.forge_digest = Some(ForgeDigest::parse(text));
+        candidate
+    }
+
+    #[test]
+    fn a_forge_digest_is_supported_unsupported_or_malformed_and_renders_as_it_parsed() {
+        let upper = format!("SHA256:{}", SIGNED.to_uppercase());
+        assert_eq!(
+            ForgeDigest::parse(&upper),
+            ForgeDigest::Supported(sha(SIGNED))
+        );
+        for unsupported in ["sha512:abc", "md5:", "aa00", ""] {
+            assert_eq!(
+                ForgeDigest::parse(unsupported),
+                ForgeDigest::Unsupported(unsupported.to_owned()),
+                "{unsupported}"
+            );
+        }
+        for malformed in ["sha256:abc", "sha256:", &format!("sha256:{SIGNED}0")] {
+            assert!(
+                matches!(
+                    ForgeDigest::parse(malformed),
+                    ForgeDigest::Malformed {
+                        algorithm: Algorithm::Sha256,
+                        ..
+                    }
+                ),
+                "{malformed}"
+            );
+        }
+        for text in [&upper, "sha512:abc", "SHA256:xyz"] {
+            let parsed = ForgeDigest::parse(text);
+            assert_eq!(
+                ForgeDigest::parse(&parsed.to_string()),
+                parsed,
+                "rendered again, {text} parses the same"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unsupported_forge_digest_gives_way_to_other_evidence() {
+        let candidate = with_forge_digest("sha512:abc");
+        let pinned = Expected::new(&candidate, Some(SIGNED)).expect("the digest is ignored");
+        assert_eq!(pinned.algorithms(), [Algorithm::Sha256]);
+        let verified = pinned
+            .verify(&transferred(SIGNED, 4))
+            .expect("the pin vouches for it");
+        assert_eq!(verified.evidence, [Evidence::ManifestPin]);
+
+        let alone = Expected::new(&candidate, None).expect("the digest is ignored");
+        let message = alone.vouched().unwrap_err().to_string();
+        assert_eq!(
+            message,
+            "nothing vouches for its bytes: the forge's digest `sha512:abc` is not under an \
+             algorithm batfiles checks (sha256), and no checksum file or sha256 is configured"
+        );
+    }
+
+    #[test]
+    fn a_malformed_supported_forge_digest_fails_even_beside_a_matching_pin() {
+        let candidate = with_forge_digest("sha256:abc");
+        let message = Expected::new(&candidate, Some(SIGNED))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            message,
+            "the forge's digest is malformed: `abc` is not a SHA-256 digest"
+        );
+        assert!(
+            Expected::signed(&candidate, &signed_release(), None).is_err(),
+            "nor beside a signature"
+        );
+    }
+
+    #[test]
+    fn a_requested_check_needs_a_supported_algorithm_and_a_well_formed_digest() {
+        let message = Claim::requested(Evidence::ManifestPin, "sha512", SIGNED)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            message,
+            "the remote's sha256 gives a digest under `sha512`, which batfiles does not check; \
+             it checks sha256"
+        );
+        assert!(matches!(
+            Expected::new(&candidate_without_digest(), Some("abc")),
+            Err(Mismatch::Malformed { .. })
+        ));
+
+        let mut malformed = signed_release();
+        malformed.artifacts[0].sha256 = "abc".to_owned();
+        let message = Expected::signed(&candidate_without_digest(), &malformed, None)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            message,
+            "signed bundle `packslip.sigstore.json` is malformed: `abc` is not a SHA-256 digest"
+        );
+    }
+
+    #[test]
+    fn a_claim_whose_algorithm_the_transfer_did_not_hash_fails() {
+        let pinned = Expected::new(&candidate_without_digest(), Some(SIGNED)).expect("a pin");
+        let unhashed = Transferred {
+            digests: Vec::new(),
+            size: 4,
+        };
+        assert!(matches!(
+            pinned.verify(&unhashed),
+            Err(Mismatch::NotComputed {
+                algorithm: Algorithm::Sha256
+            })
+        ));
     }
 }

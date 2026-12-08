@@ -119,6 +119,15 @@ GitHub publishes a digest for each release asset. A download built from a
 `github-release` tag that follows every new release unattended has no fixed
 `sha256` to pin, but it could be checked against that published digest.
 
+## More checksum formats and digest algorithms
+
+A release source's [`checksums`](../repoformat.md#verifying-a-release-asset)
+file is read only in GNU `sha256sum` format, and only SHA-256 is checked. BSD
+tagged records (`SHA256 (name) = <hex>`), `./name` entries, GNU's escaped
+names, and files of SHA-512 or other digests are refused or not read. Each
+would add a format or an algorithm to the allowlist, with the algorithm taken
+from the format or a configured field, and tests of its records.
+
 ## Signed release bundles
 
 A release can publish a [Packslip](https://packslip.dev/) bundle: a statement,

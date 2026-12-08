@@ -18,7 +18,7 @@ use crate::source::archive;
 use crate::source::fetch;
 use crate::source::forge;
 use crate::source::git;
-use crate::source::release::resolve;
+use crate::source::release::{Mismatch, checksums, resolve};
 use crate::source::remotes;
 use crate::vars::name::{VarName, VarNameError};
 
@@ -389,6 +389,22 @@ pub(crate) enum Error {
     /// A forge's release, or the asset chosen from it, could not be resolved.
     #[error(transparent)]
     ReleaseResolve(#[from] resolve::ResolveError),
+
+    /// A release's checksum file could not be read for its entry.
+    #[error("checksum file `{file}` of release `{tag}`: {source}")]
+    Checksums {
+        file: String,
+        tag: String,
+        source: checksums::ChecksumError,
+    },
+
+    /// A release asset is not what its evidence says.
+    #[error("asset `{asset}` of release `{tag}`: {source}")]
+    ReleaseVerify {
+        asset: String,
+        tag: String,
+        source: Mismatch,
+    },
 
     /// A Git operation failed.
     #[error(transparent)]

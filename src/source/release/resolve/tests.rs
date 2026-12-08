@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::manifest::item::ItemId;
 use crate::manifest::release::Credentials;
-use crate::source::release::{Forge, Libc, Policy};
+use crate::source::digest::{Algorithm, Digest};
+use crate::source::release::{Forge, ForgeDigest, Libc, Policy};
 
 /// What the fixture API answers a request with: a status, headers, and a JSON body.
 pub(in crate::source::release) type Reply = (u16, Vec<(&'static str, String)>, String);
@@ -149,7 +150,11 @@ fn enterprise() -> Api {
             "[{},{},{}]",
             asset(103, "SHA256SUMS", ",\"digest\":\"sha1:abc\""),
             asset(104, "tool-linux-amd64.zip", ",\"state\":\"open\""),
-            asset(105, "tool-windows-amd64.zip", "")
+            asset(
+                105,
+                "tool-windows-amd64.zip",
+                ",\"digest\":\"sha256:not-hexadecimal\""
+            )
         )),
         _ => not_found(),
     })
@@ -179,7 +184,13 @@ fn an_enterprise_release_resolves_across_pages_under_its_path_prefix() {
     );
     assert_eq!(payload.asset.release.tag, "v1.0");
     assert_eq!(payload.size, 23);
-    assert_eq!(payload.forge_digest.as_deref(), Some(DIGEST), "lowercased");
+    assert_eq!(
+        payload.forge_digest,
+        Some(ForgeDigest::Supported(
+            Digest::parse(Algorithm::Sha256, DIGEST).expect("a SHA-256")
+        )),
+        "lowercased"
+    );
     assert!(payload.immutable);
     assert_eq!(
         payload.locator.api_url,
@@ -195,8 +206,31 @@ fn an_enterprise_release_resolves_across_pages_under_its_path_prefix() {
         (checksums.asset.id, checksums.asset.name.as_str()),
         (103, "SHA256SUMS")
     );
-    assert_eq!(checksums.forge_digest, None, "only a SHA-256 digest counts");
+    assert_eq!(
+        checksums.forge_digest,
+        Some(ForgeDigest::Unsupported("sha1:abc".to_owned())),
+        "a digest under another algorithm is kept as the forge gave it"
+    );
     assert_eq!(api.asked().len(), 4, "{:?}", api.asked());
+}
+
+#[test]
+fn a_malformed_digest_under_a_supported_algorithm_is_told_apart_from_none() {
+    let api = enterprise();
+    let source = source(
+        &api.forge,
+        ReleaseSelector::Tag("v1.0".to_owned()),
+        AssetSelector::Pattern("tool-windows-*".to_owned()),
+    );
+    let resolved =
+        resolve(&api.client(), &source, &linux(), Consumes::Archive).expect("the release resolves");
+    assert_eq!(
+        resolved.payload.forge_digest,
+        Some(ForgeDigest::Malformed {
+            algorithm: Algorithm::Sha256,
+            value: "not-hexadecimal".to_owned()
+        })
+    );
 }
 
 #[test]

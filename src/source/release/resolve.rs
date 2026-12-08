@@ -9,8 +9,8 @@ use thiserror::Error;
 
 use super::select::{self, Consumes, Host, LibcChoice, SelectError};
 use super::{
-    AssetIdentity, AssetLocator, AssetSelector, ReleaseIdentity, ReleaseSelector, ReleaseSource,
-    RepositoryIdentity, ResolvedAsset,
+    AssetIdentity, AssetLocator, AssetSelector, ForgeDigest, ReleaseIdentity, ReleaseSelector,
+    ReleaseSource, RepositoryIdentity, ResolvedAsset,
 };
 use crate::error::Error;
 use crate::manifest::entry_filter::Pattern;
@@ -135,7 +135,7 @@ pub(crate) fn resolve(
             locator: AssetLocator::new(&identity, asset.browser_download_url.clone()),
             asset: identity,
             size: asset.size,
-            forge_digest: asset.digest.as_deref().and_then(sha256),
+            forge_digest: asset.digest.as_deref().map(ForgeDigest::parse),
             immutable: release.immutable,
         }
     };
@@ -218,16 +218,6 @@ fn matching(
 
 fn owned(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
-}
-
-/// The lowercase hexadecimal SHA-256 a `digest` of `sha256:<hex>` carries; `None` for any
-/// other algorithm or form.
-fn sha256(digest: &str) -> Option<String> {
-    let (algorithm, hex) = digest.split_once(':')?;
-    (algorithm.eq_ignore_ascii_case("sha256")
-        && hex.len() == 64
-        && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    .then(|| hex.to_ascii_lowercase())
 }
 
 /// `names`, quoted and separated by commas.

@@ -4,7 +4,7 @@ use super::*;
 use crate::source::release::resolve::tests::{
     Api, DIGEST, Reply, asset, for_host, linux, not_found, ok, source,
 };
-use crate::source::release::{Forge, Version};
+use crate::source::release::{Forge, ForgeDigest, Version};
 
 fn tool() -> ItemId {
     ItemId::try_from("tool".to_owned()).expect("an ID")
@@ -136,7 +136,14 @@ fn a_fresh_entry_is_reused_without_asking_the_forge() {
         )
         .expect("a fresh entry");
     assert_eq!(ids(&reused), ids(&first));
-    assert_eq!(reused.payload.forge_digest.as_deref(), Some(DIGEST));
+    assert_eq!(
+        reused
+            .payload
+            .forge_digest
+            .as_ref()
+            .map(ToString::to_string),
+        Some(format!("sha256:{DIGEST}"))
+    );
     assert!(reused.payload.immutable);
     assert_eq!(
         reused.payload.locator.api_url,
@@ -457,6 +464,44 @@ fn the_cache_round_trips_and_keeps_the_newest_entries_of_each_remote() {
     let unchanged = directory.path().join("unchanged.toml");
     missing.save(&unchanged).expect("nothing to write");
     assert!(!unchanged.exists(), "an unchanged cache is not written");
+}
+
+#[test]
+fn a_forge_digest_round_trips_as_supported_unsupported_malformed_or_absent() {
+    let fixture = Fixture::new();
+    let remote = tool();
+    let mut cache = ReleaseCache::default();
+    let mut resolved = cache
+        .resolve(
+            &fixture.lookup(&remote),
+            Refresh::IfStale,
+            at(NOW),
+            &reporter(),
+            fixture.client(),
+        )
+        .expect("the release resolves");
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join(ReleaseCache::FILE_NAME);
+    for digest in [
+        Some(format!("sha256:{DIGEST}")),
+        Some("sha512:abc".to_owned()),
+        Some("sha256:abc".to_owned()),
+        None,
+    ] {
+        resolved.payload.forge_digest = digest.as_deref().map(ForgeDigest::parse);
+        let entry = CachedRelease::new("0".repeat(64), at(NOW), &resolved);
+        let cache = ReleaseCache {
+            entries: BTreeMap::from([("tool".to_owned(), vec![entry])]),
+            changed: true,
+        };
+        cache.save(&path).expect("the cache is written");
+        let loaded = ReleaseCache::load(&path).expect("the cache reads back");
+        assert_eq!(
+            loaded.entries["tool"][0].resolved().payload.forge_digest,
+            resolved.payload.forge_digest,
+            "{digest:?}"
+        );
+    }
 }
 
 #[test]
