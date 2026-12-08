@@ -55,6 +55,8 @@ mod inclusion_composition;
 #[cfg(unix)]
 mod linking;
 #[cfg(unix)]
+mod release_remotes;
+#[cfg(unix)]
 mod remote_origins;
 // Commands run through `sh`.
 #[cfg(unix)]

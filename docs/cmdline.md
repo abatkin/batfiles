@@ -297,7 +297,7 @@ one for a whole installed tree. Exclusion reports are identical in both modes.
 | Seed | Report keeping an occupied destination, or the intended copy/download |
 | `--refresh-content` | Build and fetch nothing; report the refresh that differing content would require, without testing equality |
 | Git clone/update | Run no Git, including read-only commands; report cloning at a vacant destination or updating a directory |
-| File/archive remote | Inspect node and stamp to decide whether to fetch, refetch, keep, or refuse |
+| File/archive remote | Resolve a [release source](repoformat.md#resolving-a-release), asking its forge only for metadata, then inspect node and stamp to decide whether to fetch, refetch, keep, or refuse |
 | Source inside a remote | Read the existing materialization, however stale; fail if missing or excluded |
 | Included manifest | Read the existing materialization, first [verifying a permitted checkout's origin](safety.md#permissions-follow-the-origin) with a local Git query; if absent, warn and mark the [plan partial](#plan-completeness) |
 

@@ -106,8 +106,30 @@ pub(crate) enum Groups {
     Classical,
 }
 
-/// A loopback HTTPS server answering one path with one body, which records the key exchange group
-/// of every handshake it completes.
+/// One request a loopback HTTPS server received: its target and its headers, names in
+/// lowercase.
+pub(crate) struct Request {
+    pub(crate) target: String,
+    #[cfg(target_os = "linux")]
+    headers: Vec<(String, String)>,
+}
+
+#[cfg(target_os = "linux")]
+impl Request {
+    /// The value of the header `name`, given in lowercase.
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(seen, _)| seen == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// What a loopback HTTPS server answers a request with: a status and a body.
+pub(crate) type Answer = (u16, Vec<u8>);
+
+/// A loopback HTTPS server, which records the key exchange group of every handshake it
+/// completes.
 pub(crate) struct HttpsServer {
     address: String,
     negotiated: Arc<Mutex<Vec<NamedGroup>>>,
@@ -120,6 +142,23 @@ impl HttpsServer {
         groups: Groups,
         path: &'static str,
         body: &[u8],
+    ) -> Self {
+        let body = body.to_vec();
+        Self::answering(authority, groups, move |request| {
+            if request.target == path {
+                (200, body.clone())
+            } else {
+                (404, b"no such file\n".to_vec())
+            }
+        })
+    }
+
+    /// Answer each request with what `answer` gives for it, with a certificate `authority`
+    /// issues for `localhost`.
+    pub(crate) fn answering(
+        authority: &Authority,
+        groups: Groups,
+        answer: impl Fn(&Request) -> Answer + Send + 'static,
     ) -> Self {
         let mut provider = aws_lc_rs::default_provider();
         if let Groups::Classical = groups {
@@ -140,11 +179,10 @@ impl HttpsServer {
         let negotiated = Arc::new(Mutex::new(Vec::new()));
         {
             let negotiated = Arc::clone(&negotiated);
-            let body = body.to_vec();
             // Serve until the test process exits.
             std::thread::spawn(move || {
                 for socket in listener.incoming().flatten() {
-                    serve(&config, socket, path, &body, &negotiated);
+                    serve(&config, socket, &answer, &negotiated);
                 }
             });
         }
@@ -169,8 +207,7 @@ impl HttpsServer {
 fn serve(
     config: &Arc<ServerConfig>,
     mut socket: TcpStream,
-    path: &str,
-    body: &[u8],
+    answer: &impl Fn(&Request) -> Answer,
     negotiated: &Mutex<Vec<NamedGroup>>,
 ) {
     let _ = socket.set_read_timeout(Some(IDLE));
@@ -190,32 +227,38 @@ fn serve(
     }
 
     let mut stream = BufReader::new(StreamOwned::new(connection, socket));
-    let mut request = String::new();
-    if stream.read_line(&mut request).is_err() {
+    let mut line = String::new();
+    if stream.read_line(&mut line).is_err() {
         return;
     }
-    // The headers, which nothing here needs.
+    let mut headers = Vec::new();
     loop {
         let mut header = String::new();
         match stream.read_line(&mut header) {
             Ok(0) | Err(_) => return,
             Ok(_) if header == "\r\n" => break,
-            Ok(_) => {}
+            Ok(_) => {
+                if let Some((name, value)) = header.split_once(':') {
+                    headers.push((name.to_ascii_lowercase(), value.trim().to_owned()));
+                }
+            }
         }
     }
-    let wanted = request.split(' ').nth(1) == Some(path);
-    let (status, body) = if wanted {
-        ("200 OK", body)
-    } else {
-        ("404 Not Found", &b"no such file\n"[..])
+    #[cfg(not(target_os = "linux"))]
+    drop(headers);
+    let request = Request {
+        target: line.split(' ').nth(1).unwrap_or_default().to_owned(),
+        #[cfg(target_os = "linux")]
+        headers,
     };
+    let (status, body) = answer(&request);
     let stream = stream.get_mut();
     let _ = write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(body);
+    let _ = stream.write_all(&body);
     stream.conn.send_close_notify();
     let _ = stream.flush();
 }

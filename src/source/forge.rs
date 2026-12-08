@@ -2,7 +2,6 @@
 //! repository goes only to the API's own scheme, host, and port, and never past a redirect
 //! away from them. Metadata is read into memory; an asset streams into the caller's sink.
 //! Diagnostics name the API URL asked and, past a redirect, only the host it led to.
-#![cfg_attr(not(all(test, unix)), expect(dead_code))]
 
 use std::fmt;
 use std::io::{self, Write};
@@ -137,7 +136,7 @@ impl Client {
         &self,
         locator: &AssetLocator,
         algorithms: &[Algorithm],
-        into: &mut impl Write,
+        into: &mut (impl Write + ?Sized),
         built_at: &Path,
     ) -> Result<Transferred, Error> {
         let url = &locator.api_url;

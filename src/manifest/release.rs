@@ -1,7 +1,5 @@
 //! A file or archive remote's [`release`](../../docs/repoformat.md#release-sources) source,
 //! and the [`[forges]`](../../docs/repoformat.md#forges) it names.
-// Read by the release resolver, transfer, and verifier still to be built on this branch.
-#![cfg_attr(not(test), expect(dead_code))]
 
 use std::collections::BTreeMap;
 use std::fmt;

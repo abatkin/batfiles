@@ -59,7 +59,6 @@ fn capture(mut command: Command) -> Result<Output, GitError> {
 /// settings, which apply after the user's own. Git asks its configured helpers and never the
 /// user: with none answering it exits non-zero rather than prompting at a terminal or through
 /// an askpass program. Standard output holds the answer, a secret.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(super) fn credential_fill(query: &str, config: &[&str]) -> Result<Output, GitError> {
     let mut args = vec!["-c", "credential.interactive=false"];
     for setting in config {

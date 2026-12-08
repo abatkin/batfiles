@@ -361,8 +361,12 @@ apply commands use the materializations already present.
 
 A release remote's [stamp](#materialization) records the asset by the
 repository, release, and asset IDs its forge assigned. An asset deleted and
-uploaded again under the same name and tag is a new asset, so the next `sync`
-fetches and verifies it, and keeps the earlier materialization if it fails.
+uploaded again under the same name and tag is a new asset, so the first `sync`
+that resolves the release again fetches and verifies it, and keeps the earlier
+materialization if that fails. A new `checksums` file alone changes nothing
+installed. A resolution reused from the cache can name an asset deleted since,
+whose download then fails until the release is resolved again; `--refresh-remotes`
+does that at once.
 
 #### Verifying a release asset
 
@@ -436,6 +440,31 @@ is staged and verified; a failed fetch leaves the old materialization and stamp
 in place and fails the run. [`sync --refresh-remotes`](commands/sync.md#sync) forces
 refetching when a declaration is unchanged.
 
+A [release source](#release-sources) is first [resolved](#resolving-a-release),
+from the release cache or its forge, and its stamp holds the source in place of
+a URL: the forge and its API base, the repository, `tag`, `asset` or `libc` and
+`glibc-min`, `checksums`, and `verify` with its `packslip` options, as they
+resolved, beside the remote's other fields; and the payload by the IDs its forge
+assigned. A materialization is current when both match, so a cached resolution
+keeps it with the forge unreachable, and a different payload ID refetches even
+under the same name and tag. To install, the asset's bytes are fetched by its
+ID and [verified](#verifying-a-release-asset) as they are staged, the
+`checksums` file first if one is set, and only then decompressed or extracted.
+The stamp then records what verified them: their size and digests, each
+check's evidence, including the checksum file's asset and the line and record
+for the asset in it, whether the release is immutable, and the signer when
+there is one. It never records a URL the bytes were requested from, a redirect,
+or a credential. The [state reference](state.md#materialization-stamps) gives
+the stamp's schema. Under `verify = "packslip"` nothing is fetched and the
+remote fails: this build verifies no signed bundle.
+
+A failed transfer or check names the asset, its release, and the request or
+check that failed, and leaves the earlier materialization and stamp in place;
+the next `sync` tries again. Actions that follow the remote run only once the
+new content is published and stamped. If the stamp cannot be written, the new
+content is in place without one, and `sync` refuses it as below until it is
+moved aside; see [recovering a materialization](state.md#recovering-an-unstamped-materialization).
+
 An unclaimed node, including a clone left under an ID now declared as a file
 or archive, must be moved aside or removed before retrying. A Git
 materialization removes any obsolete stamp beside it.
@@ -443,7 +472,8 @@ materialization removes any obsolete stamp beside it.
 Materialization failure, including a failed [template](#templates), stops the
 run before any action. Apply commands and
 [dry runs](cmdline.md#dry-run-behavior) fetch nothing and use existing trees,
-however stale. An action whose source remote is absent fails naming the remote;
+however stale; a dry run still resolves a release source, asking its forge only
+for the release's metadata, to report what `sync` would do. An action whose source remote is absent fails naming the remote;
 a missing inclusion is handled by [plan completeness](cmdline.md#plan-completeness).
 
 ### A remote's condition
