@@ -93,13 +93,7 @@ impl Fixture {
         let client = self.client();
         let expected = expected(&client, source, resolved, signed)?;
         let mut staged = Vec::new();
-        let verified = transfer(
-            &client,
-            &resolved.payload,
-            expected,
-            &mut staged,
-            Path::new("staged"),
-        )?;
+        let verified = transfer(&client, expected, &mut staged, Path::new("staged"))?;
         Ok((verified, staged))
     }
 
@@ -421,6 +415,35 @@ fn a_configured_checksum_file_is_enforced_under_both_policies() {
         message.ends_with("that signed bundle `packslip.sigstore.json` gives"),
         "{message}"
     );
+}
+
+#[test]
+fn a_packslip_source_without_a_verified_bundle_fails_whatever_else_vouches() {
+    let fixture = Fixture::new(Release::default());
+    let message = fixture
+        .verify(&packslip(true), None)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        message,
+        "asset `tool-linux-amd64.tar.gz` of release `v1.0`: `verify = \"packslip\"` requires it \
+         to be checked against signed bundle `packslip.sigstore.json`, which was not verified"
+    );
+    assert!(!fixture.fetched(201), "{:?}", fixture.api.asked());
+    assert!(!fixture.fetched(101), "{:?}", fixture.api.asked());
+}
+
+#[test]
+fn an_expectation_transfers_the_asset_it_was_gathered_for() {
+    let fixture = Fixture::new(Release::default());
+    let (source, resolved) = fixture.resolve(&digest(false, None));
+    let client = fixture.client();
+    let expected = expected(&client, &source, &resolved, None).expect("the forge vouches");
+    assert_eq!(expected.locator.api_url, resolved.payload.locator.api_url);
+    let verified = transfer(&client, expected, &mut Vec::new(), Path::new("staged"))
+        .expect("the forge's digest matches");
+    assert_eq!(verified.asset, resolved.payload.asset);
+    assert!(fixture.fetched(101));
 }
 
 #[test]

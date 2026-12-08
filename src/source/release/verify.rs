@@ -6,32 +6,31 @@ use std::io::Write;
 use std::path::Path;
 
 use super::resolve::ResolvedRelease;
-use super::{Expected, Mismatch, Policy, ReleaseSource, ResolvedAsset, SignedRelease, Verified};
+use super::{AssetIdentity, Expected, Mismatch, Policy, ReleaseSource, SignedRelease, Verified};
 use crate::error::Error;
 use crate::source::forge::Client;
 
 /// What `release.payload` must be for `source`: the forge's digest and the remote's `sha256`,
 /// and, when `source` names a checksum file, the entry for the payload in `release.checksums`,
-/// fetched through `client` by its locator. `signed` is the verified bundle under
-/// `verify = "packslip"`, whose signed digest and size come first, and `None` under `digest`.
+/// fetched through `client` by its locator. `signed` is the verified bundle, whose signed digest
+/// and size come first; `verify = "packslip"` fails without one, and under `digest` one given is
+/// checked too.
 pub(crate) fn expected(
     client: &Client,
     source: &ReleaseSource,
     release: &ResolvedRelease,
     signed: Option<&SignedRelease>,
 ) -> Result<Expected, Error> {
-    debug_assert_eq!(
-        matches!(source.policy, Policy::Packslip { .. }),
-        signed.is_some(),
-        "a Packslip source's asset is verified with its signed bundle, and only its"
-    );
     let payload = &release.payload;
     let pin = source.policy.pin();
-    let mut expected = match signed {
-        Some(signed) => Expected::signed(payload, signed, pin),
-        None => Expected::new(payload, pin),
+    let mut expected = match (&source.policy, signed) {
+        (Policy::Packslip { bundle, .. }, None) => Err(Mismatch::Unbundled {
+            bundle: bundle.clone(),
+        }),
+        (_, Some(signed)) => Expected::signed(payload, signed, pin),
+        (Policy::Digest { .. }, None) => Expected::new(payload, pin),
     }
-    .map_err(|mismatch| failed(payload, mismatch))?;
+    .map_err(|mismatch| failed(&payload.asset, mismatch))?;
     if source.checksums().is_some() {
         let file = release
             .checksums
@@ -51,29 +50,30 @@ pub(crate) fn expected(
     Ok(expected)
 }
 
-/// Stream `payload` through `client` into `into`, the staging file at `built_at`, hashing it
-/// under each algorithm `expected` claims, and verify it. Nothing is requested when nothing
-/// vouches for it. Failure may leave partial content in the sink; the caller must discard it.
+/// Stream the asset `expected` is about, by its own locator, through `client` into `into`, the
+/// staging file at `built_at`, hashing it under each algorithm `expected` claims, and verify
+/// it. Nothing is requested when nothing vouches for it. Failure may leave partial content in
+/// the sink; the caller must discard it.
 pub(crate) fn transfer(
     client: &Client,
-    payload: &ResolvedAsset,
     expected: Expected,
     into: &mut impl Write,
     built_at: &Path,
 ) -> Result<Verified, Error> {
+    let asset = expected.asset.clone();
     expected
         .vouched()
-        .map_err(|mismatch| failed(payload, mismatch))?;
-    let transferred = client.asset(&payload.locator, &expected.algorithms(), into, built_at)?;
+        .map_err(|mismatch| failed(&asset, mismatch))?;
+    let transferred = client.asset(&expected.locator, &expected.algorithms(), into, built_at)?;
     expected
         .verify(&transferred)
-        .map_err(|mismatch| failed(payload, mismatch))
+        .map_err(|mismatch| failed(&asset, mismatch))
 }
 
-fn failed(payload: &ResolvedAsset, mismatch: Mismatch) -> Error {
+fn failed(asset: &AssetIdentity, mismatch: Mismatch) -> Error {
     Error::ReleaseVerify {
-        asset: payload.asset.name.clone(),
-        tag: payload.asset.release.tag.clone(),
+        asset: asset.name.clone(),
+        tag: asset.release.tag.clone(),
         source: mismatch,
     }
 }

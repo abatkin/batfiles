@@ -498,10 +498,13 @@ impl Claim {
     }
 }
 
-/// What an asset's staged bytes must be, gathered before they are transferred.
+/// What an asset's staged bytes must be, gathered before they are transferred, and where they
+/// are requested: the asset's own locator, so that they are always the bytes of the asset the
+/// claims are about.
 #[derive(Debug, Clone)]
 pub(crate) struct Expected {
     pub asset: AssetIdentity,
+    pub locator: AssetLocator,
     pub size: Option<u64>,
     pub claims: Vec<Claim>,
     /// A forge digest under an algorithm batfiles does not support, which vouched for nothing.
@@ -541,6 +544,7 @@ impl Expected {
         }
         Ok(Self {
             asset: resolved.asset.clone(),
+            locator: resolved.locator.clone(),
             size: Some(resolved.size),
             claims,
             ignored,
@@ -707,6 +711,12 @@ pub(crate) enum Mismatch {
         algorithm: Algorithm,
         value: String,
     },
+
+    #[error(
+        "`verify = \"packslip\"` requires it to be checked against signed bundle `{bundle}`, \
+         which was not verified"
+    )]
+    Unbundled { bundle: String },
 
     #[error("the signed bundle is release `{bundle}`'s, not release `{asset}`'s")]
     OtherRelease { bundle: String, asset: String },
