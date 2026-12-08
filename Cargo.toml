@@ -19,7 +19,7 @@ toml = "1"
 thiserror = "2"
 
 # Conditions and templates, with custom truthiness and checked integer arithmetic.
-simple-expressions = "0.6.0"
+simple-expressions = "0.7.0"
 
 # `facts.hostname`, which has no equivalent in std: `uname`'s nodename on Unix,
 # `GetComputerNameExW` on Windows. Infallible by signature.
