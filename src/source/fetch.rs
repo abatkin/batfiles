@@ -54,21 +54,53 @@ pub(crate) struct FileSource<'a> {
 /// `dest` before it is decompressed into `into`.
 pub(crate) fn fetch_file(
     source: &FileSource<'_>,
-    mut into: fs::File,
+    into: fs::File,
     built_at: &Path,
     dest: &Path,
     reporter: &Reporter,
 ) -> Result<(), Error> {
-    if source.decompress {
+    let landing = Landing {
+        label: source.url,
+        executable: source.executable,
+        decompress: source.decompress,
+    };
+    land_file(&landing, into, built_at, dest, reporter, |sink, at| {
+        download(source.url, source.sha256, sink, at)
+    })
+}
+
+/// How a transferred file lands: `label` names its source in diagnostics, and `executable`
+/// and `decompress` mean what they do for [`FileSource`].
+pub(crate) struct Landing<'a> {
+    pub label: &'a str,
+    pub executable: bool,
+    pub decompress: bool,
+}
+
+/// Land a file in `into`, the file opened at `built_at`, from what `transfer` writes into the
+/// sink and path it is given: `into` itself or, for a compressed file, a scratch file beside
+/// `dest` that is decompressed into `into` only once `transfer` succeeds. Then give it the
+/// permissions a fetched file should have. Return what `transfer` returned.
+pub(crate) fn land_file<T>(
+    landing: &Landing<'_>,
+    mut into: fs::File,
+    built_at: &Path,
+    dest: &Path,
+    reporter: &Reporter,
+    transfer: impl FnOnce(&mut dyn Write, &Path) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let transferred = if landing.decompress {
         install::with_scratch(dest, reporter, |scratch| {
             let at = scratch.path().to_path_buf();
-            download(source.url, source.sha256, scratch, &at)?;
-            archive::decompress(scratch.file(), &mut into, built_at, source.url)
-        })?;
+            let transferred = transfer(scratch, &at)?;
+            archive::decompress(scratch.file(), &mut into, built_at, landing.label)?;
+            Ok(transferred)
+        })?
     } else {
-        download(source.url, source.sha256, &mut into, built_at)?;
-    }
-    set_download_permissions(&mut into, source.executable, built_at)
+        transfer(&mut into, built_at)?
+    };
+    set_download_permissions(&mut into, landing.executable, built_at)?;
+    Ok(transferred)
 }
 
 /// Download a complete HTTP 200 response, or a whole local file for a
@@ -78,7 +110,7 @@ pub(crate) fn fetch_file(
 pub(crate) fn download(
     url: &str,
     sha256: Option<&str>,
-    into: &mut impl Write,
+    into: &mut (impl Write + ?Sized),
     built_at: &Path,
 ) -> Result<(), Error> {
     let transferred = match file_url_path(url) {
@@ -159,7 +191,7 @@ impl Transferred {
 /// writing `into` names `built_at`.
 pub(super) fn copy_hashed(
     mut reader: impl Read,
-    into: &mut impl Write,
+    into: &mut (impl Write + ?Sized),
     built_at: &Path,
     unreadable: impl Fn(io::Error) -> Error,
     algorithms: &[Algorithm],
@@ -295,13 +327,11 @@ enum Transfer {
     Lookup { timeout: Duration },
     /// One request to a forge or where it redirects: a download's timeouts, with each redirect
     /// and status answered to the caller, which decides what to send where.
-    #[cfg_attr(not(test), expect(dead_code))]
     Forge,
 }
 
 /// The client a forge's requests go through, one at a time, each following no redirect and
 /// failing on no status.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(super) fn forge_agent() -> ureq::Agent {
     agent(Transfer::Forge)
 }

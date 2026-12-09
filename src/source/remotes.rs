@@ -2,9 +2,10 @@
 //! processes all admitted remotes, including unreferenced ones; apply commands use existing
 //! materializations.
 
-use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -18,12 +19,22 @@ use crate::manifest::check::ValueRule;
 use crate::manifest::condition::{Bindings, Exclusion};
 use crate::manifest::entry_filter::{EntryFilter, ExecutableFilter, GlobFilter};
 use crate::manifest::item::ItemId;
+use crate::manifest::release;
 use crate::manifest::remote::{ArchiveRemote, FileRemote, Remote};
 use crate::manifest::template::{EnvAccess, Resolver, TemplateString};
 use crate::output::Verb;
 use crate::source::archive;
 use crate::source::fetch;
+use crate::source::forge::Client;
 use crate::source::git;
+use crate::source::release::resolve::ResolvedRelease;
+use crate::source::release::select::Consumes;
+use crate::source::release::{ReleaseSource, Verified, verify};
+
+mod releases;
+
+use self::releases::ReleaseStamp;
+pub(crate) use self::releases::Releases;
 
 /// The tool-owned directory inside the leaf repository that every
 /// materialization sits under.
@@ -65,81 +76,242 @@ pub(crate) fn excluded(
 /// Report the remotes in `excluded` without reading their trees or evaluating their templates.
 /// An admitted remote's templates resolve against the leaf's `bindings`. Materializations go under
 /// the leaf root `repository`; `tool_owned` refuses an unmanaged node at one, and carries the
-/// run's mode and reporter. Dry runs report intent without Git or downloads. Stop on the first
-/// failure.
+/// run's mode and reporter. A release source resolves through `releases`, asking its forge again
+/// when `refetch` is set, in dry runs too; dry runs report intent without Git or downloads.
+/// Stop on the first failure, saving what the forges answered either way, except for a release
+/// remote that failed to materialize, whose cache entries stay as they were.
 ///
 /// Call `changed` with each remote that changed, as soon as it has: fetched or refetched, cloned,
 /// or moved to a different commit.
+#[expect(clippy::too_many_arguments, reason = "one call, from `RunContext`")]
 pub(crate) fn materialize(
     remotes: &BTreeMap<ItemId, Remote>,
     bindings: &Bindings<'_>,
     excluded: &BTreeMap<ItemId, Exclusion>,
     repository: &RepositoryRoot,
     tool_owned: &ConflictResolver<'_>,
+    releases: &mut Releases<'_>,
     refetch: bool,
     mut changed: impl FnMut(&ItemId),
 ) -> Result<(), Error> {
-    let reporter = tool_owned.reporter();
-    for (id, remote) in remotes {
-        let heading = format!("remote {id}");
-        if let Some(exclusion) = excluded.get(id) {
-            exclusion.report_heading(reporter, &heading);
-            continue;
-        }
-        reporter.detail(1, &heading);
-        let fields = Resolver::new(&heading, bindings, EnvAccess::Allowed);
-        let dest = materialization(repository.path(), id);
-        let moved = match remote {
-            Remote::Git(remote) => {
-                let url = fields.field("url", &remote.url, ValueRule::GitSource)?;
-                let git_ref = fields.optional("ref", remote.git_ref.as_ref(), ValueRule::GitRef)?;
-                let moved =
-                    git::clone_or_update(&url, &dest, git_ref.as_deref(), repository, tool_owned)?;
-                // A successful Git materialization invalidates any earlier file/archive stamp.
-                if tool_owned.mode().writes() {
-                    tomlfile::remove(&stamp_path(&dest))?;
-                }
-                moved
+    let mut each = || -> Result<(), Error> {
+        let reporter = tool_owned.reporter();
+        for (id, remote) in remotes {
+            let heading = format!("remote {id}");
+            if let Some(exclusion) = excluded.get(id) {
+                exclusion.report_heading(reporter, &heading);
+                continue;
             }
-            Remote::File(remote) => fetch(
+            reporter.detail(1, &heading);
+            let fields = Resolver::new(&heading, bindings, EnvAccess::Allowed);
+            let dest = materialization(repository.path(), id);
+            let client = OnceCell::new();
+            let fetching = Fetching {
                 id,
-                Stamp::file(remote, url(id, remote.url.as_ref())?, &fields)?,
-                None,
-                None,
-                &dest,
+                dest: &dest,
                 refetch,
                 tool_owned,
-            )?,
-            Remote::Archive(remote) => {
-                let filter = EntryFilter::new(remote.include.as_ref(), remote.exclude.as_ref());
-                let executable = ExecutableFilter::new(remote.executable.as_ref());
-                let wanted = Stamp::archive(remote, url(id, remote.url.as_ref())?, &fields)?;
-                fetch(id, wanted, filter, executable, &dest, refetch, tool_owned)?
+            };
+            let moved = match remote {
+                Remote::Git(remote) => {
+                    let url = fields.field("url", &remote.url, ValueRule::GitSource)?;
+                    let git_ref =
+                        fields.optional("ref", remote.git_ref.as_ref(), ValueRule::GitRef)?;
+                    let moved = git::clone_or_update(
+                        &url,
+                        &dest,
+                        git_ref.as_deref(),
+                        repository,
+                        tool_owned,
+                    )?;
+                    // A successful Git materialization invalidates any earlier file/archive stamp.
+                    if tool_owned.mode().writes() {
+                        tomlfile::remove(&stamp_path(&dest))?;
+                    }
+                    moved
+                }
+                Remote::File(remote) => {
+                    let sha256 = digest(&fields, remote.sha256.as_ref())?;
+                    let consumes = if remote.decompress {
+                        Consumes::Compressed
+                    } else {
+                        Consumes::File
+                    };
+                    let declared = Declared {
+                        url: remote.url.as_ref(),
+                        release: remote.release.as_ref(),
+                        sha256: sha256.as_deref(),
+                        consumes,
+                    };
+                    let (url, origin) = source(declared, &fields, releases, &client, &fetching)?;
+                    let wanted = Stamp::file(remote, url, sha256, origin.stamp());
+                    fetch(&fetching, wanted, &origin, None, None)
+                        .inspect_err(|_| releases.revert(id))?
+                }
+                Remote::Archive(remote) => {
+                    let sha256 = digest(&fields, remote.sha256.as_ref())?;
+                    let declared = Declared {
+                        url: remote.url.as_ref(),
+                        release: remote.release.as_ref(),
+                        sha256: sha256.as_deref(),
+                        consumes: Consumes::Archive,
+                    };
+                    let (url, origin) = source(declared, &fields, releases, &client, &fetching)?;
+                    let wanted = Stamp::archive(remote, url, sha256, origin.stamp());
+                    let filter = EntryFilter::new(remote.include.as_ref(), remote.exclude.as_ref());
+                    let executable = ExecutableFilter::new(remote.executable.as_ref());
+                    fetch(&fetching, wanted, &origin, filter, executable)
+                        .inspect_err(|_| releases.revert(id))?
+                }
+            };
+            if moved {
+                changed(id);
             }
-        };
-        if moved {
-            changed(id);
+        }
+        Ok(())
+    };
+    let materialized = each();
+    releases.save(tool_owned.reporter());
+    materialized
+}
+
+/// One file or archive remote being materialized at `dest`.
+struct Fetching<'a> {
+    id: &'a ItemId,
+    dest: &'a Path,
+    refetch: bool,
+    tool_owned: &'a ConflictResolver<'a>,
+}
+
+/// Where a file or archive remote declares its bytes come from: exactly one of `url` and
+/// `release`, as validation guarantees, pinned by its resolved `sha256`, for a remote that
+/// installs what `consumes` says.
+struct Declared<'a> {
+    url: Option<&'a TemplateString>,
+    release: Option<&'a release::Release>,
+    sha256: Option<&'a str>,
+    consumes: Consumes,
+}
+
+/// A file or archive remote's source, as `declared`: its `url`, resolved by `fields`, or its
+/// release, resolved through `releases`, its forge asked through `client`.
+fn source<'a>(
+    declared: Declared<'_>,
+    fields: &Resolver<'_, '_>,
+    releases: &mut Releases<'_>,
+    client: &'a OnceCell<Client>,
+    fetching: &Fetching<'_>,
+) -> Result<(Option<String>, Origin<'a>), Error> {
+    let Declared {
+        url,
+        release,
+        sha256,
+        consumes,
+    } = declared;
+    if let Some(url) = url {
+        let url = fields.field("url", url, ValueRule::Url)?.into_owned();
+        return Ok((
+            Some(url.clone()),
+            Origin::Url {
+                url,
+                sha256: sha256.map(str::to_owned),
+            },
+        ));
+    }
+    let release = release.expect("validation requires a url or a release");
+    let source = ReleaseSource::new(release, sha256, releases.forges(), fields)?;
+    let resolved = releases.resolve(
+        fetching.id,
+        &source,
+        consumes,
+        fetching.refetch,
+        fetching.tool_owned.reporter(),
+        || client.get_or_init(|| Client::new(&source.forge, &source.repository)),
+    )?;
+    Ok((
+        None,
+        Origin::Release {
+            source: Box::new(source),
+            resolved: Box::new(resolved),
+            client,
+        },
+    ))
+}
+
+/// Where a file or archive remote's bytes come from.
+enum Origin<'a> {
+    /// A URL, whose bytes must have `sha256` if it is set.
+    Url { url: String, sha256: Option<String> },
+    /// The payload `source` resolved to, verified as the source's policy requires, asked for
+    /// through the forge's client, made when first needed.
+    Release {
+        source: Box<ReleaseSource>,
+        resolved: Box<ResolvedRelease>,
+        client: &'a OnceCell<Client>,
+    },
+}
+
+impl Origin<'_> {
+    /// What a report or diagnostic names the bytes by: the URL, or the asset's download page.
+    fn label(&self) -> &str {
+        match self {
+            Self::Url { url, .. } => url,
+            Self::Release { resolved, .. } => &resolved.payload.locator.browser_url,
         }
     }
-    Ok(())
+
+    /// The release part of the stamp, not yet installed; none for a URL.
+    fn stamp(&self) -> Option<ReleaseStamp> {
+        match self {
+            Self::Url { .. } => None,
+            Self::Release {
+                source, resolved, ..
+            } => Some(ReleaseStamp::new(source, &resolved.payload.asset)),
+        }
+    }
+
+    /// Transfer the bytes into `into`, the file at `at`, and verify them: against `sha256` for
+    /// a URL, which gives no record; and for a release, against every claim its policy
+    /// gathers, giving what verified them. A failure may leave partial content in `into`.
+    fn transfer(&self, into: &mut dyn Write, at: &Path) -> Result<Option<Verified>, Error> {
+        match self {
+            Self::Url { url, sha256 } => {
+                fetch::download(url, sha256.as_deref(), into, at).map(|()| None)
+            }
+            Self::Release {
+                source,
+                resolved,
+                client,
+            } => {
+                let client = client.get_or_init(|| Client::new(&source.forge, &source.repository));
+                let expected = verify::expected(client, source, resolved, None)?;
+                verify::transfer(client, expected, into, at).map(Some)
+            }
+        }
+    }
 }
 
-/// A file or archive remote's `url`, which validation guarantees unless it names a `release`.
-fn url<'a>(id: &ItemId, url: Option<&'a TemplateString>) -> Result<&'a TemplateString, Error> {
-    url.ok_or_else(|| Error::ReleaseSourceUnbuilt { remote: id.clone() })
-}
-
-/// Fetch a file or archive unless its stamp matches `wanted` and `refetch` is false. Refuse
-/// occupied destinations without a matching ownership stamp. Return whether it fetched.
+/// Fetch a file or archive from `origin` unless its stamp matches `wanted` and `refetch` is
+/// false. Refuse occupied destinations without a matching ownership stamp. Return whether it
+/// fetched.
+///
+/// Once the new content is complete and verified, and before it is published, the earlier stamp
+/// is removed, so that no stamp ever describes bytes it was not written for. When publication
+/// fails, the earlier stamp is put back only if the earlier materialization is known to be back in
+/// place. The stamp for the new content is written once it is in place.
 fn fetch(
-    id: &ItemId,
-    wanted: Stamp,
+    fetching: &Fetching<'_>,
+    mut wanted: Stamp,
+    origin: &Origin<'_>,
     mut filter: Option<EntryFilter<'_>>,
     mut executable: Option<ExecutableFilter<'_>>,
-    dest: &Path,
-    refetch: bool,
-    tool_owned: &ConflictResolver<'_>,
 ) -> Result<bool, Error> {
+    let Fetching {
+        id,
+        dest,
+        refetch,
+        tool_owned,
+    } = *fetching;
     let stamp = stamp_path(dest);
     let found = FilesystemEntryKind::at(dest)?;
     let recorded = read_stamp(&stamp)?;
@@ -161,47 +333,69 @@ fn fetch(
         Plan::Replace => true,
     };
 
-    let url = wanted.url();
+    let label = origin.label();
     let mut extracted = false;
-    match &wanted {
+    let mut verified = None;
+    let mut unstamped = false;
+    let mut unstamp = || {
+        tomlfile::remove(&stamp)?;
+        unstamped = true;
+        Ok(())
+    };
+    let built = match &wanted {
         Stamp::File {
-            sha256,
             executable,
             decompress,
             ..
         } => install::rebuild_file(dest, tool_owned, |file, at| {
-            let source = fetch::FileSource {
-                url,
-                sha256: sha256.as_deref(),
+            let landing = fetch::Landing {
+                label,
                 executable: *executable,
                 decompress: *decompress,
             };
-            fetch::fetch_file(&source, file, at, dest, reporter)
-        })?,
-        Stamp::Archive {
-            sha256,
-            archive_root,
-            ..
-        } => install::rebuild_directory(dest, tool_owned, |staging| {
-            install::with_scratch(dest, reporter, |scratch| {
-                let at = scratch.path().to_path_buf();
-                fetch::download(url, sha256.as_deref(), scratch, &at)?;
-                extracted = true;
-                archive::extract(
-                    scratch.file(),
-                    staging,
-                    archive_root.as_deref(),
-                    filter.as_mut(),
-                    executable.as_mut(),
-                    url,
-                )
+            verified = fetch::land_file(&landing, file, at, dest, reporter, |sink, at| {
+                origin.transfer(sink, at)
+            })?;
+            unstamp()
+        }),
+        Stamp::Archive { archive_root, .. } => {
+            install::rebuild_directory(dest, tool_owned, |staging| {
+                install::with_scratch(dest, reporter, |scratch| {
+                    let at = scratch.path().to_path_buf();
+                    verified = origin.transfer(scratch, &at)?;
+                    extracted = true;
+                    archive::extract(
+                        scratch.file(),
+                        staging,
+                        archive_root.as_deref(),
+                        filter.as_mut(),
+                        executable.as_mut(),
+                        label,
+                    )
+                })?;
+                unstamp()
             })
-        })?,
+        }
+    };
+    if let Err(install::Unpublished { error, kept }) = built {
+        // Publication failed after the stamp was removed. The earlier materialization, if it is
+        // back in place, is what the earlier stamp describes; anything else at `dest` is not.
+        if unstamped
+            && kept
+            && let Some(recorded) = &recorded
+        {
+            let _ = tomlfile::write(&stamp, recorded);
+        }
+        return Err(*error);
     }
     if mode.writes() {
+        if let (Some(verified), Some(release)) = (&verified, wanted.release_mut()) {
+            release.installed(verified);
+        }
         tomlfile::write(&stamp, &wanted).map_err(|error| Error::StampNotWritten {
             remote: id.clone(),
             path: dest.to_path_buf(),
+            stamp: stamp.clone(),
             source: Box::new(error),
         })?;
     }
@@ -212,16 +406,16 @@ fn fetch(
         (Stamp::Archive { .. }, false) => Verb::Extract,
     };
     reporter.info(&format!(
-        "{} {} from {url}",
+        "{} {} from {label}",
         verb.for_mode(mode),
         dest.display()
     ));
     if extracted {
         if let Some(filter) = &filter {
-            filter.report_unmatched(url, reporter);
+            filter.report_unmatched(label, reporter);
         }
         if let Some(executable) = &executable {
-            executable.report_unmatched(url, reporter);
+            executable.report_unmatched(label, reporter);
         }
     }
     Ok(true)
@@ -234,11 +428,11 @@ fn stamp_path(dest: &Path) -> PathBuf {
     dest.with_file_name(name)
 }
 
-/// The stamp at `path`, or `None` where there is none or it is not one this
-/// build wrote. Any other failure to read it is an error.
+/// The stamp at `path`, or `None` where there is none, it is not one this build wrote, or it
+/// records a release with nothing that verified it. Any other failure to read it is an error.
 fn read_stamp(path: &Path) -> Result<Option<Stamp>, Error> {
-    match tomlfile::read(path) {
-        Ok(stamp) => Ok(Some(stamp)),
+    match tomlfile::read::<Stamp>(path) {
+        Ok(stamp) => Ok(stamp.claims().then_some(stamp)),
         Err(error) if error.is_not_found() => Ok(None),
         Err(Error::Parse { .. }) => Ok(None),
         Err(error) => Err(error),
@@ -247,7 +441,8 @@ fn read_stamp(path: &Path) -> Result<Option<Stamp>, Error> {
 
 /// The declaration a file or archive materialization was fetched from, written
 /// beside it once it is in place. A materialization whose stamp matches the
-/// manifest is current; one with no stamp is not batfiles' to replace.
+/// manifest is current; one with no stamp is not batfiles' to replace. A release
+/// source has no `url` and records its resolution and verification in `release`.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -257,59 +452,86 @@ fn read_stamp(path: &Path) -> Result<Option<Stamp>, Error> {
 )]
 enum Stamp {
     File {
-        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
         sha256: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         executable: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         decompress: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        release: Option<ReleaseStamp>,
     },
     Archive {
-        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
         sha256: Option<String>,
         archive_root: Option<String>,
         include: Option<Vec<String>>,
         exclude: Option<Vec<String>>,
         executable: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        release: Option<ReleaseStamp>,
     },
 }
 
 impl Stamp {
-    /// Create a file-remote stamp fetched from `url`, with its templates resolved by `fields`
-    /// and a lowercase digest.
+    /// The stamp of a file remote fetched from `url` or `release`, with its resolved `sha256`.
     fn file(
         remote: &FileRemote,
-        url: &TemplateString,
-        fields: &Resolver<'_, '_>,
-    ) -> Result<Self, Error> {
-        Ok(Self::File {
-            url: fields.field("url", url, ValueRule::Url)?.into_owned(),
-            sha256: digest(fields.optional("sha256", remote.sha256.as_ref(), ValueRule::Digest)?),
+        url: Option<String>,
+        sha256: Option<String>,
+        release: Option<ReleaseStamp>,
+    ) -> Self {
+        Self::File {
+            url,
+            sha256,
             executable: remote.executable,
             decompress: remote.decompress,
-        })
+            release,
+        }
     }
 
-    /// Create an archive-remote stamp fetched from `url`, with its templates resolved by
-    /// `fields` and a lowercase digest.
+    /// The stamp of an archive remote fetched from `url` or `release`, with its resolved
+    /// `sha256`.
     fn archive(
         remote: &ArchiveRemote,
-        url: &TemplateString,
-        fields: &Resolver<'_, '_>,
-    ) -> Result<Self, Error> {
-        Ok(Self::Archive {
-            url: fields.field("url", url, ValueRule::Url)?.into_owned(),
-            sha256: digest(fields.optional("sha256", remote.sha256.as_ref(), ValueRule::Digest)?),
+        url: Option<String>,
+        sha256: Option<String>,
+        release: Option<ReleaseStamp>,
+    ) -> Self {
+        Self::Archive {
+            url,
+            sha256,
             archive_root: remote.archive_root.clone(),
             include: patterns_as_written(remote.include.as_ref()),
             exclude: patterns_as_written(remote.exclude.as_ref()),
             executable: patterns_as_written(remote.executable.as_ref()),
-        })
+            release,
+        }
     }
 
-    fn url(&self) -> &str {
+    fn release(&self) -> Option<&ReleaseStamp> {
         match self {
-            Self::File { url, .. } | Self::Archive { url, .. } => url,
+            Self::File { release, .. } | Self::Archive { release, .. } => release.as_ref(),
+        }
+    }
+
+    fn release_mut(&mut self) -> Option<&mut ReleaseStamp> {
+        match self {
+            Self::File { release, .. } | Self::Archive { release, .. } => release.as_mut(),
+        }
+    }
+
+    /// Whether it can claim a materialization: it names exactly one of a URL and a release,
+    /// and a release's records what verified it.
+    fn claims(&self) -> bool {
+        let url = match self {
+            Self::File { url, .. } | Self::Archive { url, .. } => url.is_some(),
+        };
+        match self.release() {
+            Some(release) => !url && release.is_installed(),
+            None => url,
         }
     }
 
@@ -340,9 +562,14 @@ fn is_false(flag: &bool) -> bool {
     !flag
 }
 
-/// A resolved digest as a stamp records it.
-fn digest(sha256: Option<Cow<'_, str>>) -> Option<String> {
-    sha256.map(|sha256| sha256.to_ascii_lowercase())
+/// A remote's `sha256`, resolved by `fields` and lowercased, as a stamp records it.
+fn digest(
+    fields: &Resolver<'_, '_>,
+    sha256: Option<&TemplateString>,
+) -> Result<Option<String>, Error> {
+    Ok(fields
+        .optional("sha256", sha256, ValueRule::Digest)?
+        .map(|sha256| sha256.to_ascii_lowercase()))
 }
 
 /// What is at a materialization's path, where something is.
@@ -448,15 +675,38 @@ mod tests {
         stamp(remote, &fields).expect("the remote's templates resolve")
     }
 
+    /// The `url` of `remote`, resolved by `fields`.
+    fn url(url: Option<&TemplateString>, fields: &Resolver<'_, '_>) -> Option<String> {
+        let url = url.expect("a url");
+        Some(
+            fields
+                .field("url", url, ValueRule::Url)
+                .expect("a URL")
+                .into_owned(),
+        )
+    }
+
     fn file_stamp(remote: &FileRemote) -> Stamp {
         resolved(remote, |remote, fields| {
-            Stamp::file(remote, remote.url.as_ref().expect("a url"), fields)
+            let sha256 = digest(fields, remote.sha256.as_ref())?;
+            Ok(Stamp::file(
+                remote,
+                url(remote.url.as_ref(), fields),
+                sha256,
+                None,
+            ))
         })
     }
 
     fn archive_stamp(remote: &ArchiveRemote) -> Stamp {
         resolved(remote, |remote, fields| {
-            Stamp::archive(remote, remote.url.as_ref().expect("a url"), fields)
+            let sha256 = digest(fields, remote.sha256.as_ref())?;
+            Ok(Stamp::archive(
+                remote,
+                url(remote.url.as_ref(), fields),
+                sha256,
+                None,
+            ))
         })
     }
 
@@ -469,21 +719,23 @@ mod tests {
 
     fn file(url: &str) -> Stamp {
         Stamp::File {
-            url: url.to_owned(),
+            url: Some(url.to_owned()),
             sha256: None,
             executable: false,
             decompress: false,
+            release: None,
         }
     }
 
     fn archive(url: &str) -> Stamp {
         Stamp::Archive {
-            url: url.to_owned(),
+            url: Some(url.to_owned()),
             sha256: None,
             archive_root: Some("*".to_owned()),
             include: None,
             exclude: None,
             executable: None,
+            release: None,
         }
     }
 
@@ -587,10 +839,11 @@ mod tests {
         assert_eq!(
             file_stamp(&remote),
             Stamp::File {
-                url: "https://e.example/a".to_owned(),
+                url: Some("https://e.example/a".to_owned()),
                 sha256: Some("abc".to_owned()),
                 executable: false,
                 decompress: false,
+                release: None,
             }
         );
     }
@@ -651,14 +904,47 @@ mod tests {
     }
 
     #[test]
+    fn a_release_stamp_claims_a_materialization_only_with_what_verified_it() {
+        let stamp = |verified: &str| {
+            toml::from_str::<Stamp>(&format!(
+                "type = \"file\"\n\
+                 [release]\nforge = \"github\"\napi = \"https://api.github.com\"\n\
+                 origin = \"https://github.com\"\nrepository = \"owner/tool\"\n\
+                 verify = \"digest\"\n\
+                 [release.payload]\nrepository-id = 42\nrepository = \"owner/tool\"\n\
+                 release-id = 7\ntag = \"v1.0\"\nid = 101\nname = \"tool\"\n{verified}"
+            ))
+            .expect("a release stamp")
+        };
+        let verified = stamp(
+            "[release.verified]\nsize = 4\ndigests = [\"sha256:88d4266fd4e6338d13b845fcf289579d209c897823b9217da3e161936f031589\"]\n\
+             [[release.verified.evidence]]\nkind = \"forge-digest\"\n",
+        );
+        assert!(verified.claims());
+        let unverified = stamp("");
+        assert!(!unverified.claims());
+        assert_eq!(
+            verified, unverified,
+            "what verified the bytes is not part of what was asked for"
+        );
+        let written = toml::to_string(&verified).expect("a stamp");
+        assert_eq!(
+            toml::from_str::<Stamp>(&written).expect("it reads back"),
+            verified
+        );
+        assert!(written.contains("kind = \"forge-digest\""), "{written}");
+    }
+
+    #[test]
     fn a_stamp_reads_back_as_it_was_written() {
         let stamp = Stamp::Archive {
-            url: "https://e.example/a.tar.gz".to_owned(),
+            url: Some("https://e.example/a.tar.gz".to_owned()),
             sha256: None,
             archive_root: Some("*".to_owned()),
             include: Some(vec!["bin/*".to_owned()]),
             exclude: Some(vec![]),
             executable: Some(vec!["bin".to_owned()]),
+            release: None,
         };
         let written = toml::to_string(&stamp).expect("a stamp serializes");
         assert!(written.contains("archive-root = \"*\""), "{written}");

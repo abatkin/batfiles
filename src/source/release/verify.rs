@@ -57,7 +57,7 @@ pub(crate) fn expected(
 pub(crate) fn transfer(
     client: &Client,
     expected: Expected,
-    into: &mut impl Write,
+    into: &mut (impl Write + ?Sized),
     built_at: &Path,
 ) -> Result<Verified, Error> {
     let asset = expected.asset.clone();

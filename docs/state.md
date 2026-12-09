@@ -1,6 +1,7 @@
 # Local state files
 
-Machine choices, dynamic captures, and run-action history live in these files. Directory selection
+Machine choices, dynamic captures, run-action history, and what each fetched
+remote holds live in these files. Directory selection
 and defaults are defined by [location precedence](environment.md#location-selection).
 
 | File | Directory | Contents | Safe to discard? |
@@ -11,6 +12,7 @@ and defaults are defined by [location precedence](environment.md#location-select
 | [`releases.toml`](#releasestoml-release-cache) | Cache | What each release remote's source last resolved to | Yes; resolved again |
 | [`run.lock`](#run-lock) | Cache | Empty advisory-lock file | Only while no run is active |
 | [`runs.toml`](#runstoml-run-action-history) | State | When actions and remotes last changed, and when each stateful `run` action last succeeded | Yes; stateful `run` commands run again and `every` intervals restart |
+| [`remotes/<id>.batfiles-source`](#materialization-stamps) | Leaf repository | What a file or archive remote's materialization was fetched from | No; `sync` refuses the materialization until it is moved aside |
 
 Documents follow [manifest reading rules](repoformat.md#reading-the-manifest),
 except that missing state files are empty documents. Mutations use the shared
@@ -314,7 +316,8 @@ belong to other inputs and count as absent.
 
 A key that is not a remote ID, two entries of one key with the same `from`, an
 unknown field, or a malformed value makes the document malformed, and a command
-that needs it fails. A remote keeps at most eight entries in the file: when the
+that needs it fails. An entry without the `checksums` file its remote's source
+names fails that remote, naming it and the file. A remote keeps at most eight entries in the file: when the
 cache is written, the eight with the newest `resolved-at` stay. Using an entry
 does not renew its timestamp, including when it is used because the forge could
 not be asked.
@@ -322,7 +325,9 @@ not be asked.
 ### Lifecycle
 
 A missing file is an empty cache. The file is written only when a forge
-answered, in dry runs too, and nothing else removes an entry. Deleting the file
+answered, in dry runs too, and nothing else removes an entry. A remote whose
+materialization then fails keeps the entries it had before the run, so a later
+run does not fall back on an answer that was never installed. Deleting the file
 is always safe: the next `sync` asks each forge again, which counts against its
 rate limit.
 
@@ -419,6 +424,115 @@ It is read as generation 0. Its successes keep their times, and count as
 generation 0 for `after`, which has no change older than them. An entry with
 `pending = true` keeps its time but no generation, so an `after` command runs
 once more. The next save writes the current layout.
+
+## Materialization stamps
+
+Beside each file or archive remote's materialization, the stamp
+`remotes/<id>.batfiles-source` in the leaf repository records what it was
+fetched from. [Materialization](repoformat.md#materialization) compares it with
+the declaration to keep the materialization, fetch it again, or refuse it.
+
+### Schema
+
+A stamp is the remote's `type` and the resolved fields its type declares: `url`
+or a `release` table, `sha256`, and `executable` and `decompress` for a file or
+`archive-root`, `include`, `exclude`, and `executable` for an archive. A filter
+is recorded as a list, and an unset flag or field is left out. A release
+source's stamp, for a file remote checked against a checksum file:
+
+```toml
+type = "file"
+executable = true
+
+[release]
+forge = "corp"
+api = "https://ghe.example.com/api/v3"
+origin = "https://ghe.example.com"
+repository = "owner/tool"
+tag = "v1.0"
+asset = "tool-linux"
+checksums = "SHA256SUMS"
+verify = "digest"
+
+[release.payload]
+repository-id = 42
+repository = "owner/tool"
+release-id = 7
+tag = "v1.0"
+id = 101
+name = "tool-linux"
+
+[release.verified]
+size = 21
+digests = ["sha256:33ba170df335478d950ecb569a9a008c6de9cb6145a95b282e4839fea4aeaf06"]
+
+[[release.verified.evidence]]
+kind = "forge-digest"
+
+[[release.verified.evidence]]
+kind = "checksum-file"
+line = 2
+entry = "33ba170df335478d950ecb569a9a008c6de9cb6145a95b282e4839fea4aeaf06  tool-linux"
+
+[release.verified.evidence.asset]
+repository-id = 42
+repository = "owner/tool"
+release-id = 7
+tag = "v1.0"
+id = 201
+name = "SHA256SUMS"
+```
+
+| `release` field | Required | Holds |
+| --- | :---: | --- |
+| `forge`, `api`, `origin` | yes | The forge's name, API base, and origin |
+| `repository` | yes | `OWNER/REPO`, as the manifest's `repo` resolved |
+| `tag` | no | The tag; absent for the latest release |
+| `asset` | no | The asset's name or glob; absent when it is chosen for the host |
+| `libc`, `glibc-min` | no | For an asset chosen for the host: `libc`, `auto` by default, and `glibc-min` if set |
+| `checksums` | no | The checksum file's name or glob |
+| `verify` | yes | `digest` or `packslip` |
+| `packslip` | no | `signer`, `bundle`, and `project`, under `verify = "packslip"` |
+| `payload` | yes | The asset installed |
+| `verified` | yes | What verified its bytes |
+
+An asset, the `payload` or a piece of evidence's, holds its repository's
+`repository-id` and `repository`, its release's `release-id` and `tag`, and its
+own `id` and `name`, as the forge gave them; only the IDs identify it.
+`verified` holds the bytes' `size`, their `digests` as `<algorithm>:<hex>`,
+`immutable = true` if the forge said the release is, the `signer` of a signed
+bundle if one vouched for them, and an `evidence` entry for each claim they
+matched, in the order checked. Its `kind` is `forge-digest`, `manifest-pin` for
+the remote's `sha256`, `checksum-file` with the file's `asset`, the `line` of
+the asset's record, counted from 1, and the record itself as `entry`, or
+`packslip` with the `bundle` asset and its `signer`. No URL the bytes were
+requested from, redirect, or credential is recorded.
+
+A materialization is current when its stamp records the declaration as it
+resolves now, and for a release the same payload IDs: what verified the bytes
+is not compared. A stamp that is not one this build writes, that names neither
+or both of a URL and a release, or whose release has no `verified`, claims
+nothing.
+
+### Lifecycle
+
+A stamp is written once its materialization is in place, through the atomic
+[writing](#writing) policy. Once new content is complete and verified, and
+before it is published, the earlier stamp is removed, so a stamp never
+describes bytes it was not written for, even when the process stops in
+between; if publication then fails and the earlier materialization is back in
+place, its stamp is written again. A Git materialization at the path removes
+any stamp beside it. A dry run writes no stamp.
+
+### Recovering an unstamped materialization
+
+A materialization with no stamp is not batfiles' to replace: `sync` refuses it
+under every conflict policy, naming it. That is the state a failed stamp write
+leaves, after new content was published, and a run stopped between publication
+and stamping. The failure names the materialization, the stamp that could not
+be written, and the cause. To recover, fix the cause, move the materialization
+aside, and run `sync` again, which fetches and stamps it afresh. Nothing else
+is needed: the materialization and its stamp are the whole record.
 
 ## Run lock
 

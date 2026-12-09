@@ -1,6 +1,5 @@
 //! A forge repository's credential, from Git's configured helpers, asked as Git asks them for
 //! a clone over HTTPS and without prompting.
-#![cfg_attr(not(test), expect(dead_code))]
 
 use std::fmt;
 

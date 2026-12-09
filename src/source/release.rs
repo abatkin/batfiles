@@ -2,8 +2,6 @@
 //! bytes, and installing them through a file or archive remote. Every digest names its
 //! [algorithm](Algorithm); see
 //! [verifying a release asset](../../docs/repoformat.md#verifying-a-release-asset).
-// Built by the resolver, transfer, verifier, and installer still to come on this branch.
-#![expect(dead_code)]
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;

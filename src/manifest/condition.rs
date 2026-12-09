@@ -395,18 +395,27 @@ impl std::error::Error for SyntaxError {}
 pub(crate) struct HostNamespaces {
     facts: Value,
     env: Value,
+    /// The facts `facts` reads, by name.
+    captured: Rc<BTreeMap<String, String>>,
 }
 
 impl HostNamespaces {
     /// Build both namespaces from the [host facts](crate::facts::capture) and the
     /// [`Environment`] captured at startup.
     pub fn capture(environment: &Environment) -> Self {
-        let facts = Rc::new(crate::facts::capture());
+        let captured = Rc::new(crate::facts::capture());
+        let facts = Rc::clone(&captured);
         let entries = environment.entries();
         Self {
             facts: Namespace::value(FACTS, move |key| lookup(&facts, key)),
             env: Namespace::value(ENV, move |key| lookup(&entries, key)),
+            captured,
         }
+    }
+
+    /// The host facts captured, by name.
+    pub fn facts(&self) -> &BTreeMap<String, String> {
+        &self.captured
     }
 }
 

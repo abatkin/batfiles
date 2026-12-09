@@ -2,6 +2,7 @@
 //! and when its forge cannot be asked. See
 //! [`docs/state.md`](../../../docs/state.md#releasestoml-release-cache).
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -157,6 +158,13 @@ impl TryFrom<BTreeMap<String, Vec<CachedRelease>>> for ReleaseCache {
     }
 }
 
+/// What the cache holds for one remote, for [`ReleaseCache::restore`] to put back.
+#[derive(Debug)]
+pub(crate) struct Held {
+    key: String,
+    entries: Option<Vec<CachedRelease>>,
+}
+
 /// One lookup's result.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -292,20 +300,43 @@ impl ReleaseCache {
         Ok(document)
     }
 
+    /// What the cache holds for `remote` now.
+    pub fn held(&self, remote: &ItemId) -> Held {
+        let key = remote.as_str().to_owned();
+        let entries = self.entries.get(&key).cloned();
+        Held { key, entries }
+    }
+
+    /// Hold for the remote what `held` recorded, discarding what lookups recorded since.
+    pub fn restore(&mut self, held: Held) {
+        let Held { key, entries } = held;
+        if self.entries.get(&key) == entries.as_ref() {
+            return;
+        }
+        match entries {
+            Some(entries) => self.entries.insert(key, entries),
+            None => self.entries.remove(&key),
+        };
+        self.changed = true;
+    }
+
     /// Resolve `lookup` at `now`. Reuse an entry for the same lookup younger than the default
     /// `cache` duration unless `refresh` is [`Refresh::Always`]; otherwise ask the forge
-    /// through the client `client` builds, and record its answer. When the forge
+    /// through the client `client` gives, and record its answer. When the forge
     /// [cannot be asked](crate::source::forge::ForgeError::unavailable) and `refresh` allows
     /// it, reuse an entry for the same lookup at any age, keeping its timestamp, and warn
     /// through `reporter`. Every other failure fails, and leaves the cache as it was.
-    pub fn resolve(
+    pub fn resolve<C>(
         &mut self,
         lookup: &Lookup<'_>,
         refresh: Refresh,
         now: Timestamp,
         reporter: &Reporter,
-        client: impl FnOnce() -> Client,
-    ) -> Result<ResolvedRelease, Error> {
+        client: impl FnOnce() -> C,
+    ) -> Result<ResolvedRelease, Error>
+    where
+        C: Borrow<Client>,
+    {
         let from = lookup.fingerprint();
         let key = lookup.remote.as_str();
         let cached = self
@@ -318,7 +349,12 @@ impl ReleaseCache {
         {
             return Ok(entry.resolved());
         }
-        match resolve::resolve(&client(), lookup.source, lookup.host, lookup.consumes) {
+        match resolve::resolve(
+            client().borrow(),
+            lookup.source,
+            lookup.host,
+            lookup.consumes,
+        ) {
             Ok(resolved) => {
                 let entries = self.entries.entry(key.to_owned()).or_default();
                 entries.retain(|entry| entry.from != from);

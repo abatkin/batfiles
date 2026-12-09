@@ -346,15 +346,7 @@ enum NotAnInventory {
 
 /// Modules of the `feature/github-releases` branch whose code awaits callers later on that
 /// branch, as AGENTS.md describes. Empty before that branch merges.
-const AWAITING_CALLERS: [&str; 7] = [
-    "src/manifest/release.rs",
-    "src/source/digest.rs",
-    "src/source/fetch.rs",
-    "src/source/forge.rs",
-    "src/source/git/credential.rs",
-    "src/source/git/process.rs",
-    "src/source/release.rs",
-];
+const AWAITING_CALLERS: [&str; 0] = [];
 
 #[test]
 fn no_source_suppresses_dead_code() {

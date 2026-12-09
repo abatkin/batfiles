@@ -237,21 +237,28 @@ without a backup, and refuses one that no stamp claims. Replacement never
 exposes a partial materialization:
 
 1. The new content is built and verified at the staging path, as a seed is.
-2. The earlier materialization is renamed to `<destination>.batfiles-old`.
-3. The new content is renamed into place.
-4. The renamed-aside materialization is removed.
-5. The stamp is rewritten.
+2. The earlier stamp is removed.
+3. The earlier materialization is renamed to `<destination>.batfiles-old`.
+4. The new content is renamed into place.
+5. The renamed-aside materialization is removed.
+6. The new stamp is written.
 
 A failure before step 2 leaves the earlier materialization and its stamp in
-place. If step 3's rename fails, the earlier materialization is renamed back. An
-occupied `.batfiles-old` path fails before anything moves, as an occupied
-staging path does. Removal in step 4 is best-effort: one that fails warns and
-leaves the path, which then blocks the next replacement until it is removed.
+place. If step 4's rename fails, the earlier materialization is renamed back,
+and its stamp written again. If another writer has taken the destination by
+then, the earlier materialization stays at `.batfiles-old`, which the error
+names, and no stamp is written, so nothing claims the node that arrived. An
+occupied `.batfiles-old` path fails before
+anything moves, as an occupied staging path does. Removal in step 5 is
+best-effort: one that fails warns and leaves the path, which then blocks the
+next replacement until it is removed.
 
-The stamp is not written with the content, so a failure at step 5 leaves the new
-materialization in place with a stamp that describes an earlier fetch, or with
-none after a first fetch. The error names the materialization and says to delete
-it and run `sync` again, which fetches it afresh.
+No stamp describes content it was not written for. A failure at step 6, or a
+run stopped after step 4, leaves the new materialization in place without one,
+which `sync` then refuses as it refuses any unclaimed node. The error names the
+materialization and the stamp; fix the cause, move the materialization aside,
+and run `sync` again, as [recovering an unstamped
+materialization](state.md#recovering-an-unstamped-materialization) describes.
 
 ### Concurrent writers
 

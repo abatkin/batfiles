@@ -187,10 +187,6 @@ pub(crate) enum Error {
     )]
     RemoteNotMaterialized { remote: ItemId, path: PathBuf },
 
-    /// A file or archive remote following a forge release, which this build cannot install yet.
-    #[error("cannot materialize remote `{remote}`: release sources are not installed yet")]
-    ReleaseSourceUnbuilt { remote: ItemId },
-
     /// A file or archive materialization exists without a matching ownership stamp.
     #[error(
         "cannot materialize remote `{remote}`: {} is {found} that batfiles did not \
@@ -203,16 +199,20 @@ pub(crate) enum Error {
         found: remotes::FilesystemEntryKind,
     },
 
-    /// A remote was fetched, but its ownership stamp could not be saved.
+    /// A remote was fetched and published, but its ownership stamp could not be saved, which
+    /// leaves the materialization unstamped.
     #[error(
-        "remote `{remote}` was fetched to {}, but the stamp recording it could not be \
-         written: {source}; delete {} and run sync again",
+        "remote `{remote}` was fetched to {}, but its stamp {} could not be written: {source}; \
+         sync refuses the unstamped materialization until you fix the cause, move {} aside, \
+         and run sync again",
         .path.display(),
+        .stamp.display(),
         .path.display()
     )]
     StampNotWritten {
         remote: ItemId,
         path: PathBuf,
+        stamp: PathBuf,
         source: Box<Error>,
     },
 
@@ -389,6 +389,19 @@ pub(crate) enum Error {
     /// A forge's release, or the asset chosen from it, could not be resolved.
     #[error(transparent)]
     ReleaseResolve(#[from] resolve::ResolveError),
+
+    /// A release cache entry a remote's lookup reused lacks the checksum file its source names.
+    #[error(
+        "remote `{remote}`: the release cache {} resolves it without the checksum file \
+         `{checksums}` its release names; delete {} and run sync again",
+        .path.display(),
+        .path.display()
+    )]
+    ReleaseCacheIncomplete {
+        remote: ItemId,
+        path: PathBuf,
+        checksums: String,
+    },
 
     /// A release's checksum file could not be read for its entry.
     #[error("checksum file `{file}` of release `{tag}`: {source}")]

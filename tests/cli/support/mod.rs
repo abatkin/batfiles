@@ -2,6 +2,8 @@
 
 mod archive;
 mod filesystem;
+#[cfg(unix)]
+mod forge;
 mod git;
 mod http;
 mod manifests;
@@ -21,6 +23,8 @@ pub(crate) use filesystem::link_target;
 pub(crate) use filesystem::{
     backup_of, backups_of, canonical, copy_tree, display, entries, fixture_tree, snapshot, written,
 };
+#[cfg(unix)]
+pub(crate) use forge::{ForgeAsset, ForgeServer};
 pub(crate) use git::{BareRepo, branch_of, git};
 pub(crate) use http::{
     Reply, Server, refusing_address, server_that_hangs_up, server_that_never_answers,

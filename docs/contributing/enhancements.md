@@ -155,6 +155,14 @@ private repository, on github.com or an Enterprise Server, cannot be followed.
 A token read from the environment, sent as an `Authorization` header and never
 recorded in the cache, would reach them.
 
+## Resolving a release again when its asset is gone
+
+A release remote reuses a cached resolution for a day. When the asset it names
+is deleted in that time, for example because the publisher replaced a broken
+upload again, the download fails until the entry expires or
+`sync --refresh-remotes` is run. A `404` for the payload or checksum file of a
+cached resolution could resolve the release once more and retry.
+
 ## Reporting a forge token's outcome to Git
 
 A forge's requests ask `git credential fill` for a token and never tell Git how

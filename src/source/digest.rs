@@ -1,9 +1,6 @@
 //! Digest algorithms, the digests they make, and hashing bytes under several algorithms at
 //! once as they arrive. The algorithms are an allowlist: a digest under any other is not one
 //! batfiles can check.
-// Release verification, which names algorithms and parses digests, awaits its caller on this
-// branch.
-#![cfg_attr(not(test), expect(dead_code))]
 
 use std::fmt::{self, Write as _};
 
