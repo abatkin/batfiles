@@ -13,7 +13,7 @@ use crate::manifest::item::ItemId;
 use crate::manifest::release;
 use crate::output::Reporter;
 use crate::source::forge::Client;
-use crate::source::release::cache::{Lookup, Refresh, ReleaseCache};
+use crate::source::release::cache::{Held, Lookup, Refresh, ReleaseCache};
 use crate::source::release::resolve::ResolvedRelease;
 use crate::source::release::select::{Consumes, Host};
 use crate::source::release::{
@@ -28,6 +28,8 @@ pub(crate) struct Releases<'a> {
     path: PathBuf,
     now: Timestamp,
     cache: Option<ReleaseCache>,
+    /// The remote resolved last, and what the cache held for it before.
+    before: Option<(ItemId, Held)>,
 }
 
 impl<'a> Releases<'a> {
@@ -44,6 +46,7 @@ impl<'a> Releases<'a> {
             path,
             now: Timestamp::now(),
             cache: None,
+            before: None,
         }
     }
 
@@ -54,7 +57,8 @@ impl<'a> Releases<'a> {
 
     /// Resolve `source`, the release of `remote`, which installs what `consumes` says, asking
     /// the forge through `client` when the cache cannot answer: always when `refresh` is set.
-    /// A malformed cache fails.
+    /// A malformed cache fails, as does a cached resolution without the checksum file `source`
+    /// names. Until another remote is resolved, [`Self::revert`] undoes what this recorded.
     pub fn resolve<'c>(
         &mut self,
         remote: &ItemId,
@@ -79,7 +83,30 @@ impl<'a> Releases<'a> {
         } else {
             Refresh::IfStale
         };
-        cache.resolve(&lookup, refresh, self.now, reporter, client)
+        let held = cache.held(remote);
+        let resolved = cache.resolve(&lookup, refresh, self.now, reporter, client)?;
+        self.before = Some((remote.clone(), held));
+        if let Some(checksums) = source.checksums()
+            && resolved.checksums.is_none()
+        {
+            return Err(Error::ReleaseCacheIncomplete {
+                remote: remote.clone(),
+                path: self.path.clone(),
+                checksums: checksums.to_owned(),
+            });
+        }
+        Ok(resolved)
+    }
+
+    /// Put back what the cache held for `remote` before it was last resolved, when it was the
+    /// remote resolved last: its materialization failed, so what it resolved to is not
+    /// installed, and must not be what a later run falls back to.
+    pub fn revert(&mut self, remote: &ItemId) {
+        if let Some((_, held)) = self.before.take_if(|(resolved, _)| resolved == remote)
+            && let Some(cache) = &mut self.cache
+        {
+            cache.restore(held);
+        }
     }
 
     /// Save what the forges answered, warning through `reporter` if it cannot be saved.

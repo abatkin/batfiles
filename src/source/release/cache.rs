@@ -158,6 +158,13 @@ impl TryFrom<BTreeMap<String, Vec<CachedRelease>>> for ReleaseCache {
     }
 }
 
+/// What the cache holds for one remote, for [`ReleaseCache::restore`] to put back.
+#[derive(Debug)]
+pub(crate) struct Held {
+    key: String,
+    entries: Option<Vec<CachedRelease>>,
+}
+
 /// One lookup's result.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -291,6 +298,26 @@ impl ReleaseCache {
             }
         }
         Ok(document)
+    }
+
+    /// What the cache holds for `remote` now.
+    pub fn held(&self, remote: &ItemId) -> Held {
+        let key = remote.as_str().to_owned();
+        let entries = self.entries.get(&key).cloned();
+        Held { key, entries }
+    }
+
+    /// Hold for the remote what `held` recorded, discarding what lookups recorded since.
+    pub fn restore(&mut self, held: Held) {
+        let Held { key, entries } = held;
+        if self.entries.get(&key) == entries.as_ref() {
+            return;
+        }
+        match entries {
+            Some(entries) => self.entries.insert(key, entries),
+            None => self.entries.remove(&key),
+        };
+        self.changed = true;
     }
 
     /// Resolve `lookup` at `now`. Reuse an entry for the same lookup younger than the default

@@ -316,7 +316,8 @@ belong to other inputs and count as absent.
 
 A key that is not a remote ID, two entries of one key with the same `from`, an
 unknown field, or a malformed value makes the document malformed, and a command
-that needs it fails. A remote keeps at most eight entries in the file: when the
+that needs it fails. An entry without the `checksums` file its remote's source
+names fails that remote, naming it and the file. A remote keeps at most eight entries in the file: when the
 cache is written, the eight with the newest `resolved-at` stay. Using an entry
 does not renew its timestamp, including when it is used because the forge could
 not be asked.
@@ -324,7 +325,9 @@ not be asked.
 ### Lifecycle
 
 A missing file is an empty cache. The file is written only when a forge
-answered, in dry runs too, and nothing else removes an entry. Deleting the file
+answered, in dry runs too, and nothing else removes an entry. A remote whose
+materialization then fails keeps the entries it had before the run, so a later
+run does not fall back on an answer that was never installed. Deleting the file
 is always safe: the next `sync` asks each forge again, which counts against its
 rate limit.
 

@@ -78,6 +78,24 @@ fn forget_resolutions(tree: &Tree) {
     fs::remove_file(tree.path("cache/releases.toml")).expect("the release cache");
 }
 
+/// Make what the forge answered too old to use while the forge can be asked: the cache's one
+/// entry was resolved long ago.
+fn age_resolutions(tree: &Tree) {
+    let cache = tree.path("cache/releases.toml");
+    let resolved = fs::read_to_string(&cache).expect("the release cache");
+    let start = resolved.find("resolved-at = ").expect("a resolution time");
+    let end = start + resolved[start..].find('\n').expect("a line");
+    fs::write(
+        &cache,
+        format!(
+            "{}resolved-at = \"2026-01-01T00:00:00Z\"{}",
+            &resolved[..start],
+            &resolved[end..]
+        ),
+    )
+    .expect("an older cache");
+}
+
 /// A `SHA256SUMS` asset, `id`, listing `bytes` as `name`.
 fn checksums(id: u64, bytes: &[u8], name: &str) -> ForgeAsset {
     let text = format!("{}  other\n{}  {name}\n", "0".repeat(64), sha256(bytes));
@@ -179,19 +197,7 @@ fn an_installed_release_is_kept_while_its_forge_is_unreachable() {
     }
 
     // A day later, with the forge gone: the cached resolution names the installed asset.
-    let cache = tree.path("cache/releases.toml");
-    let resolved = fs::read_to_string(&cache).expect("the release cache");
-    let start = resolved.find("resolved-at = ").expect("a resolution time");
-    let end = start + resolved[start..].find('\n').expect("a line");
-    fs::write(
-        &cache,
-        format!(
-            "{}resolved-at = \"2026-01-01T00:00:00Z\"{}",
-            &resolved[..start],
-            &resolved[end..]
-        ),
-    )
-    .expect("an older cache");
+    age_resolutions(&tree);
     forge.stop();
     let stderr = stderr_of(&sync(&tree).arg("-v").assert().success());
     assert!(stderr.contains("could not be refreshed"), "{stderr}");
@@ -296,6 +302,96 @@ fn a_bad_replacement_keeps_the_installation_until_valid_bytes_arrive() {
         "{after}"
     );
     assert_eq!(runs(&tree), 2, "the dependent runs for the update");
+}
+
+#[test]
+fn a_failed_replacement_leaves_the_installed_asset_to_fall_back_on() {
+    let forge = ForgeServer::http(vec![ForgeAsset::new(101, ARCHIVE, &archive(FIRST))]);
+    let tree = Tree::new();
+    tree.write_manifest(&manifest(&forge, "none", ARCHIVE_REMOTE));
+    sync(&tree).assert().success();
+    let before = stamp_text(&tree);
+
+    // A refresh resolves a replacement whose bytes fail verification.
+    forge.update(|assets| {
+        let mut replacement = ForgeAsset::new(102, ARCHIVE, &archive(SECOND));
+        replacement.served = Some(archive(FIRST));
+        assets[0] = replacement;
+    });
+    let stderr = stderr_of(&sync(&tree).arg("--refresh-remotes").assert().failure());
+    assert!(
+        stderr.contains(&format!("asset `{ARCHIVE}` of release `v1.0`")),
+        "{stderr}"
+    );
+    let cache = fs::read_to_string(tree.path("cache/releases.toml")).expect("the release cache");
+    assert!(
+        cache.contains("id = 101") && !cache.contains("id = 102"),
+        "the cache names the installed asset, not the one that failed:\n{cache}"
+    );
+
+    // Later, with the forge gone, sync falls back on the installed asset and keeps it.
+    age_resolutions(&tree);
+    forge.stop();
+    let stderr = stderr_of(&sync(&tree).arg("-v").assert().success());
+    let installed = materialization(&tree);
+    assert!(stderr.contains("could not be refreshed"), "{stderr}");
+    assert!(
+        stderr.contains(&format!("unchanged {}", display(&installed))),
+        "{stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(installed.join("bin/tool")).expect("the installed tool"),
+        FIRST
+    );
+    assert_eq!(stamp_text(&tree), before);
+    assert_eq!(runs(&tree), 1);
+}
+
+#[test]
+fn a_cached_resolution_without_its_checksum_file_names_the_cache_to_delete() {
+    let tool = ForgeAsset::new(101, FILE, FIRST.as_bytes());
+    let forge = ForgeServer::http(vec![tool, checksums(201, FIRST.as_bytes(), FILE)]);
+    let tree = Tree::new();
+    tree.write_manifest(&manifest(&forge, "none", FILE_REMOTE));
+    sync(&tree).assert().success();
+
+    // The cache loses the checksum file its entry resolved, and the install needs fetching.
+    let cache = tree.path("cache/releases.toml");
+    let resolved = fs::read_to_string(&cache).expect("the release cache");
+    let start = resolved
+        .find("[tool.checksums]")
+        .expect("the checksum file");
+    let end = resolved[start + 1..]
+        .find("\n[")
+        .map_or(resolved.len(), |at| start + 1 + at);
+    fs::write(
+        &cache,
+        format!("{}{}", &resolved[..start], &resolved[end..]),
+    )
+    .expect("an incomplete cache");
+    fs::remove_file(materialization(&tree)).expect("the materialization");
+    forge.forget();
+
+    let stderr = stderr_of(&sync(&tree).assert().failure());
+    assert!(
+        stderr.contains(&format!(
+            "remote `tool`: the release cache {} resolves it without the checksum file \
+             `SHA256SUMS`",
+            display(&cache)
+        )) && stderr.contains(&format!("delete {} and run sync again", display(&cache))),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(forge.asked().is_empty(), "nothing is asked of the forge");
+    assert!(!materialization(&tree).exists());
+
+    // Deleting the cache, as told, resolves the release again.
+    fs::remove_file(&cache).expect("the release cache");
+    sync(&tree).assert().success();
+    assert_eq!(
+        fs::read_to_string(materialization(&tree)).expect("the file"),
+        FIRST
+    );
 }
 
 #[test]

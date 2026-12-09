@@ -363,10 +363,13 @@ A release remote's [stamp](#materialization) records the asset by the
 repository, release, and asset IDs its forge assigned. An asset deleted and
 uploaded again under the same name and tag is a new asset, so the first `sync`
 that resolves the release again fetches and verifies it, and keeps the earlier
-materialization if that fails. A new `checksums` file alone changes nothing
+materialization if that fails. Its cache entry is kept too, so a later `sync`
+that cannot reach the forge keeps the earlier materialization rather than
+fetching the asset that failed. A new `checksums` file alone changes nothing
 installed. A resolution reused from the cache can name an asset deleted since,
 whose download then fails until the release is resolved again; `--refresh-remotes`
-does that at once.
+does that at once. A cached resolution without the `checksums` file the source
+names fails the run, naming the remote and the cache, which can be deleted.
 
 #### Verifying a release asset
 

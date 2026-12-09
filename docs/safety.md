@@ -245,7 +245,10 @@ exposes a partial materialization:
 
 A failure before step 2 leaves the earlier materialization and its stamp in
 place. If step 4's rename fails, the earlier materialization is renamed back,
-and its stamp written again. An occupied `.batfiles-old` path fails before
+and its stamp written again. If another writer has taken the destination by
+then, the earlier materialization stays at `.batfiles-old`, which the error
+names, and no stamp is written, so nothing claims the node that arrived. An
+occupied `.batfiles-old` path fails before
 anything moves, as an occupied staging path does. Removal in step 5 is
 best-effort: one that fails warns and leaves the path, which then blocks the
 next replacement until it is removed.

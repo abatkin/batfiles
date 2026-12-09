@@ -78,7 +78,8 @@ pub(crate) fn excluded(
 /// the leaf root `repository`; `tool_owned` refuses an unmanaged node at one, and carries the
 /// run's mode and reporter. A release source resolves through `releases`, asking its forge again
 /// when `refetch` is set, in dry runs too; dry runs report intent without Git or downloads.
-/// Stop on the first failure, saving what the forges answered either way.
+/// Stop on the first failure, saving what the forges answered either way, except for a release
+/// remote that failed to materialize, whose cache entries stay as they were.
 ///
 /// Call `changed` with each remote that changed, as soon as it has: fetched or refetched, cloned,
 /// or moved to a different commit.
@@ -144,7 +145,8 @@ pub(crate) fn materialize(
                     };
                     let (url, origin) = source(declared, &fields, releases, &client, &fetching)?;
                     let wanted = Stamp::file(remote, url, sha256, origin.stamp());
-                    fetch(&fetching, wanted, &origin, None, None)?
+                    fetch(&fetching, wanted, &origin, None, None)
+                        .inspect_err(|_| releases.revert(id))?
                 }
                 Remote::Archive(remote) => {
                     let sha256 = digest(&fields, remote.sha256.as_ref())?;
@@ -158,7 +160,8 @@ pub(crate) fn materialize(
                     let wanted = Stamp::archive(remote, url, sha256, origin.stamp());
                     let filter = EntryFilter::new(remote.include.as_ref(), remote.exclude.as_ref());
                     let executable = ExecutableFilter::new(remote.executable.as_ref());
-                    fetch(&fetching, wanted, &origin, filter, executable)?
+                    fetch(&fetching, wanted, &origin, filter, executable)
+                        .inspect_err(|_| releases.revert(id))?
                 }
             };
             if moved {
@@ -293,9 +296,9 @@ impl Origin<'_> {
 /// fetched.
 ///
 /// Once the new content is complete and verified, and before it is published, the earlier stamp
-/// is removed, so that no stamp ever describes bytes it was not written for; a publication that
-/// fails and leaves the earlier materialization puts it back. The stamp for the new content is
-/// written once it is in place.
+/// is removed, so that no stamp ever describes bytes it was not written for. When publication
+/// fails, the earlier stamp is put back only if the earlier materialization is known to be back in
+/// place. The stamp for the new content is written once it is in place.
 fn fetch(
     fetching: &Fetching<'_>,
     mut wanted: Stamp,
@@ -374,16 +377,16 @@ fn fetch(
             })
         }
     };
-    if let Err(error) = built {
+    if let Err(install::Unpublished { error, kept }) = built {
         // Publication failed after the stamp was removed. The earlier materialization, if it is
-        // back in place, is what the earlier stamp describes.
+        // back in place, is what the earlier stamp describes; anything else at `dest` is not.
         if unstamped
+            && kept
             && let Some(recorded) = &recorded
-            && paths::occupied(dest).unwrap_or(false)
         {
             let _ = tomlfile::write(&stamp, recorded);
         }
-        return Err(error);
+        return Err(*error);
     }
     if mode.writes() {
         if let (Some(verified), Some(release)) = (&verified, wanted.release_mut()) {

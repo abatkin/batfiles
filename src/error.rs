@@ -390,6 +390,19 @@ pub(crate) enum Error {
     #[error(transparent)]
     ReleaseResolve(#[from] resolve::ResolveError),
 
+    /// A release cache entry a remote's lookup reused lacks the checksum file its source names.
+    #[error(
+        "remote `{remote}`: the release cache {} resolves it without the checksum file \
+         `{checksums}` its release names; delete {} and run sync again",
+        .path.display(),
+        .path.display()
+    )]
+    ReleaseCacheIncomplete {
+        remote: ItemId,
+        path: PathBuf,
+        checksums: String,
+    },
+
     /// A release's checksum file could not be read for its entry.
     #[error("checksum file `{file}` of release `{tag}`: {source}")]
     Checksums {
