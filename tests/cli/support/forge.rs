@@ -182,6 +182,7 @@ impl ForgeServer {
 
     /// Drop connections without answering during the check, keeping the port reserved.
     pub(crate) fn offline(&self, check: impl FnOnce()) {
+        assert!(self.http.is_some(), "offline requires a plain HTTP forge");
         self.state.lock().expect("the releases").availability = Availability::Offline;
         check();
         self.state.lock().expect("the releases").availability = Availability::Online;
