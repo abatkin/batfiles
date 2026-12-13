@@ -1,11 +1,10 @@
 # Environment variables
 
-Environment parsing, precedence, host inputs, subprocess execution, and release lookups.
+Environment parsing, precedence, host inputs, and subprocess execution.
 
 [Locations](#location-selection) · [Skips](#run-only-skips) ·
 [Bootstrap](#bootstrap-enable-and-disable-lists) · [Variables](#variable-precedence) ·
-[Dynamic commands](#how-dynamic-commands-are-run) ·
-[Release lookups](#how-github-release-lookups-are-made) · [Host facts](#host-facts) ·
+[Dynamic commands](#how-dynamic-commands-are-run) · [Host facts](#host-facts) ·
 [Host environment](#host-environment) · [Color](#color) ·
 [Releases](#release-base) · [Git](#variables-passed-on-to-git)
 
@@ -148,8 +147,7 @@ inclusion opens, and the result is bound in the inclusion. So
 `profile = "${profile}-corp"` extends the leaf's `profile`; see
 [variables for one inclusion](actions/include-remote.md#variables-for-one-inclusion).
 
-A dynamic declaration, a command or a `github-release` lookup, belongs to its
-declaring manifest's layer, and its [fields](repoformat.md#templated-fields)
+A dynamic declaration belongs to its declaring manifest's layer, and its [fields](repoformat.md#templated-fields)
 follow the same scope rule as a template. A leaf declaration resolves once, in
 the leaf scope, and every inclusion keeps its result, even one that overrides a
 variable a field reads: a leaf `repo_mail` reading `${dotdir}` runs once, with
@@ -159,13 +157,12 @@ A leaf field reading a name only the remote declares sees it as undeclared, as
 a leaf template does: a bare `${dotdir}` leaves the declaration with no value,
 and it never runs, while `${vars.dotdir}` reads as empty and the command runs
 with an empty argument. A remote command that is not
-[allowed](repoformat.md#git) declares nothing; a remote's lookups need no
-permission. A variable [chosen by case](repoformat.md#variables-chosen-by-case)
+[allowed](repoformat.md#git) declares nothing. A variable [chosen by case](repoformat.md#variables-chosen-by-case)
 follows the same scope rule: its guards and its chosen case are evaluated
 where it is declared. A declaration producing no value still overrides lower layers and
 has [no value](repoformat.md#variables-with-no-value). A higher layer is how one
-machine pins a value, such as `--var fzf_tag=v0.60.0`; the overridden
-declaration then never runs.
+machine pins a value, such as `--var work_email=me@example.com`; the
+overridden declaration then never runs.
 
 Malformed or unreadable `vars.toml` fails merging; so does a malformed dynamic
 cache when a declaration in force needs it. Inspect values and origins with
@@ -217,56 +214,6 @@ does not produce a status value of `"false"`. Stdout exceeding 1 MiB also stops
 the command and closes the pipe, refusing further writes rather than storing
 them. [Cache rules](state.md#freshness-and-refresh-behavior) define fallback and
 how failure to start differs from a captured nonzero status.
-
-## How GitHub release lookups are made
-
-A [`github-release`](repoformat.md#github-release-declarations) declaration's
-value is the tag of a repository's latest release: GitHub's own notion of
-latest, the most recent release that is not a draft or a prerelease. Batfiles
-asks for the repository's release page and reads the tag from where it is
-redirected, without following the redirect:
-
-```text
-GET <github-url>/OWNER/REPO/releases/latest
-```
-
-`<github-url>` is the declaration's resolved
-[`github-url`](repoformat.md#the-github-url-field), `https://github.com` by
-default, and `OWNER/REPO` its resolved `github-release`. The request follows the shared
-[transfer's](repoformat.md#the-transfer-both-fetching-actions-share) proxy and
-TLS trust rules, and sends no credentials, so it sees only public repositories;
-a `github-url` holding any is refused rather than sent. It runs no code, and
-needs no permission in an included manifest.
-Lookups run one at a time, in real and dry runs, like commands.
-
-The lookup succeeds when the answer is a redirect (301, 302, 303, 307, or 308)
-whose `Location`, absolute or relative and without any query or fragment,
-contains `/releases/tag/`. The release-route boundary is its first
-`/releases/tag/`; the value is everything after it, percent-decoded, exactly as
-GitHub names the tag, so a tag holding a `/` stays whole and a `v` prefix is
-kept. The response is trusted:
-the `Location` is not checked against the host or repository asked.
-
-| Answer | Failure reason |
-| --- | --- |
-| No connection, a DNS or TLS failure, or no answer within `timeout` | The request failed, or timed out |
-| `404` | GitHub has no public repository `OWNER/REPO` |
-| A redirect to `.../releases` | `OWNER/REPO` has no published release |
-| A redirect to `.../releases/latest` | `OWNER/REPO` has moved to the new location; update `github-release` |
-| Any other status, or a redirect elsewhere | Not a redirect to a release |
-| An empty tag, or one that is not UTF-8 | The tag is unusable |
-
-A renamed repository's redirect is not followed: the manifest should name its
-current home. A field that fails to evaluate or resolves to an invalid value
-makes no lookup at all, and the variable has
-[no value](repoformat.md#templated-fields). Reasons are ASCII. They may quote
-the resolved repository and the transport's error, which can hold the URL
-asked, and quote server-supplied text only when it is printable ASCII. [Cache rules](state.md#freshness-and-refresh-behavior)
-define what a failed lookup falls back on.
-
-`timeout`, ten seconds by default, bounds the whole lookup rather than each
-phase of it. A refused connection or a failed DNS lookup fails at once; only a
-network that drops packets costs up to `timeout` for each declaration.
 
 ## Host facts
 

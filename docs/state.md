@@ -87,21 +87,21 @@ Argument validation and output belong to the [command reference](commands/vars.m
 
 ## `dynamic-vars.toml`: dynamic-variable cache
 
-Stores [dynamic-variable](repoformat.md#dynamic-variables) captures, of commands
-and of `github-release` lookups alike, for reuse.
+Stores [dynamic-variable](repoformat.md#dynamic-variables) captures for reuse.
 
 ### Schema
 
 Leaf keys are variable names; remote keys are `remote:<remote-id>.<name>`, using
 the leaf's `[remotes]` ID. Any other key makes the document malformed; a valid
-key whose declaration no longer exists does not. Each key holds an array of
+key whose declaration no longer exists does not, and nor does an entry whose
+`from` no declaration resolves to. Such entries serve nothing. Each key holds an array of
 entries, one for each [resolution](repoformat.md#templated-fields) of its
 declaration: a declaration whose fields read variables can resolve differently
 in different inclusions or on different runs.
 
 ```toml
-[[fzf_tag]]
-value = "v0.75.0"
+[[email]]
+value = "me@example.org"
 captured-at = "2026-11-20T12:00:00Z"
 from = "47e5688ba9efa1df733f8bd3e498204a6a9e4d2d9670c063bfa306340a8e5030"
 
@@ -130,10 +130,9 @@ from = "08668dd4ffb24bf0effb2104ca4327e55e14f0341067e566cfe61c78678873e6"
 | `from` | yes | A fingerprint of the resolved declaration that captured it: 64 lowercase hexadecimal digits |
 
 `from` is the SHA-256 of the declaration's value-determining fields as they
-resolved: a command declaration's `command`, as a string or a list, and its
-`capture`, the default included; or a `github-release` declaration's repository
-and `github-url`, the default included, with no trailing `/`. `cache`,
-`timeout`, and `command-timeout` do not change the value and are not part of it.
+resolved: its `command`, as a string or a list, and its `capture`, the default
+included. `cache` and `command-timeout` do not change the value and are not
+part of it.
 The file never records a resolved field, so what a field read from a variable
 or the environment, such as a token passed to a status command, is not written
 to it. A cache that lists the same fingerprint twice under one key is invalid:
@@ -160,8 +159,7 @@ An entry serves the resolution its `from` fingerprints. A declaration resolves
 its [fields](repoformat.md#templated-fields), then looks under its key for the
 entry whose `from` is the resolution's fingerprint; the other entries under the key belong to
 other resolutions and count as **absent** for freshness, refresh, and failure
-fallback. Editing a declaration's command, capture mode, repository, or host,
-or changing a variable one of its fields reads, therefore captures again at
+fallback. Editing a declaration's command or capture mode, or changing a variable one of its fields reads, therefore captures again at
 once, and never serves another resolution's value. The earlier resolution's
 entry stays, and serves it again if the inputs change back.
 
@@ -183,8 +181,7 @@ entry. It then counts as stale like any other.
 A successful capture writes its value, completion timestamp, and `from`,
 replacing the entry of the same resolution or adding one, and leaves it
 unmarked. A
-failed capture, a [command's](environment.md#how-dynamic-commands-are-run) or a
-[lookup's](environment.md#how-github-release-lookups-are-made), retains and
+failed [command](environment.md#how-dynamic-commands-are-run) retains and
 uses any previous value of the same resolution, fresh or stale, warning with
 its real age, and keeps any mark for a later retry. The warning names the
 variable, not the resolution, so two resolutions of one declaration that both
@@ -212,29 +209,27 @@ in it, capturing or serving the cache as the
 inclusion's when it opens. Declarations are resolved along with the scope's
 templates, in its
 [evaluation order](repoformat.md#when-a-template-is-evaluated). Templates
-read what a declaration resolved to: a value, or no value. Each opened remote declares its `github-release`
-declarations always, and its commands if the leaf [allows](repoformat.md#git)
-them. Only the declaration in force is resolved: one that a `vars.toml`,
+read what a declaration resolved to: a value, or no value. Each opened remote
+declares its commands only if the leaf [allows](repoformat.md#git) them. Only the declaration in force is resolved: one that a `vars.toml`,
 `BATFILES_VAR_*`, or `--var` value overrides, or a remote's that a leaf value
 overrides, never runs. Of a variable
 [chosen by case](repoformat.md#variables-chosen-by-case), only the chosen
-case's `command` or `github-release` is resolved, under the variable's key;
+case's `command` is resolved, under the variable's key;
 an unchosen case captures nothing. Unopened inclusions capture nothing. A leaf declaration
 resolves once, in the leaf; a remote's resolves in each inclusion of it, and
 captures once per command for each distinct resolution. `vars list` and `vars eval` resolve only
 the leaf. `vars refresh` evaluates no declaration.
 
 Once an inclusion opens, disables and skips do not change declaration behavior.
-Dry runs run commands, make lookups' network requests, and save captures on the
-same terms.
+Dry runs run commands and save captures on the same terms.
 
 ### Lifecycle
 
 - A missing file is an empty cache. A command with no dynamic declaration in
   force neither reads nor creates it, and `vars refresh` does not create it;
   the run lock may still create its directory. A case variable in force with a
-  `github-release` case, or a `command` case its manifest may run, counts as a
-  dynamic declaration whichever case is chosen.
+  `command` case its manifest may run counts as a dynamic declaration whichever
+  case is chosen.
 - A malformed file fails the command before any declaration runs, when the
   first scope with a dynamic declaration in force is built, and is left
   untouched. A command whose only dynamic declarations are overridden, such as
@@ -311,7 +306,7 @@ tag), the `checksums` pattern, and the asset's name or glob; or, for an asset
 chosen for the host, `libc`, `glibc-min`, what the remote's type installs, and
 the host's `facts.os`, `facts.arch` (`powerpc64le` for a little-endian
 `powerpc64`), `facts.libc`, and `facts.glibc`. An entry
-serves only the lookup its `from` fingerprints; the remote's other entries
+serves only the inputs its `from` fingerprints; the remote's other entries
 belong to other inputs and count as absent.
 
 A key that is not a remote ID, two entries of one key with the same `from`, an

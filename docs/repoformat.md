@@ -114,10 +114,7 @@ A repository for git to clone.
 
 `allow-dynamic-vars` permits dynamic-variable commands in an included manifest.
 Without it, command declarations there declare nothing, and `-v` names those
-skipped. Its [`github-release`](#github-release-declarations) declarations still
-resolve: a lookup runs no code, so a remote with no permissions can supply a
-dynamic value, as it can already supply any static value. Leaf declarations need
-no permission. See
+skipped. Leaf declarations need no permission. See
 [dynamic-command execution](environment.md#how-dynamic-commands-are-run).
 
 Each permission applies only to a checkout of the repository `url` names; see
@@ -208,7 +205,7 @@ A table chooses the rest:
 
 | Field       | Type | Required | Description |
 |-------------|------|:--------:|-------------|
-| `repo`      | [template string](#templates) | yes | `OWNER/REPO`, by the rule a [`github-release`](#github-release-declarations) repository follows. |
+| `repo`      | [template string](#templates) | yes | `OWNER/REPO`, as below. |
 | `forge`     | string | no | A [`[forges]`](#forges) key. Defaults to `github`. |
 | `tag`       | [template string](#templates) | no | One exact tag. Absent, the forge's latest release: not a draft or a prerelease. |
 | `asset`     | [template string](#templates) | no | The asset's name, or a glob over names in [entry-filter syntax](#entry-filters) without `/`. Absent, [chosen for this host](#selecting-an-asset-for-the-host). |
@@ -217,6 +214,12 @@ A table chooses the rest:
 | `verify`    | string | no | `digest` or `packslip`. Defaults to `digest`. |
 | `checksums` | [template string](#templates) | no | A checksum file in the same release, by name or glob. |
 | `packslip`  | table  | no | `signer`, `bundle`, and `project`; only with `verify = "packslip"`. |
+
+`OWNER/REPO` is an owner of ASCII letters, digits, and `-`; one `/`; and a
+repository of those, `_`, and `.`, but not `.` or `..`. A scheme, a host, or a
+`.git` suffix is refused. A literal is checked as the manifest loads, and a
+templated one each time the remote resolves, so a variable can switch a remote
+to a fork.
 
 An `asset` or `checksums` must match exactly one asset of the release, and a
 failure lists the candidates. The remote's `sha256` pins the asset chosen.
@@ -248,6 +251,11 @@ type = "archive"
 archive-root = "*"
 release = { repo = "jdx/hk", verify = "packslip" }
 ```
+
+Digest verification is what this build performs. It accepts `verify =
+"packslip"` and its options, but verifies no bundle yet: such a remote
+resolves its release and then fails, naming the bundle, before any asset is
+downloaded.
 
 #### Selecting an asset for the host
 
@@ -803,7 +811,6 @@ work = "false"
 profile = "personal"
 rank = "3"
 email = { command = ["git", "config", "user.email"], cache = "1d" }
-fzf_tag = { github-release = "junegunn/fzf" }
 shell = { cases = [{ when = "facts.os == 'macos'", value = "zsh" }, { value = "bash" }] }
 ```
 
@@ -819,7 +826,6 @@ host facts, the environment, dynamic variables, and other variables:
 [vars]
 email     = "me@${profile}.example.com"
 is_mac    = "${facts.os == 'macos'}"
-fzf_ver   = "${fzf_tag.substring(1)}"
 arch_name = "${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}"
 ```
 
@@ -851,13 +857,9 @@ reason.
 ### Dynamic variables
 
 A table under `[vars]` declares a variable whose value is captured rather than
-written: by running a [command](#command-declarations), or by looking up a
-[GitHub release](#github-release-declarations). A table is exactly one kind:
-`github-release` together with `command`, `capture`, or `command-timeout` is a
-load error, as is `github-url` or `timeout` beside `command`, and the error
-names the conflicting field. A table with none of `command`, `github-release`,
-and [`cases`](#variables-chosen-by-case) is a load error too. Both kinds share
-`cache`:
+written, by running a [command](#command-declarations). A table with neither
+`command` nor [`cases`](#variables-chosen-by-case) is a load error, and so is a
+field the schema does not name. Every declaration takes `cache`:
 
 | Field   | Type     | Required | Default | Description                                                          |
 |---------|----------|:--------:|---------|----------------------------------------------------------------------|
@@ -875,16 +877,11 @@ error still [shows](environment.md#how-dynamic-commands-are-run) unless
 
 #### Templated fields
 
-A declaration's source fields are [templates](#templates): `command`, as a
-string or each element of a list, `github-release`, and `github-url`.
-`capture`, `cache`, `command-timeout`, and `timeout` are literal.
+A declaration's `command` is a [template](#templates), as a string or each
+element of a list. `capture`, `cache`, and `command-timeout` are literal.
 
 ```toml
 [vars]
-fork      = "junegunn"
-ghe_host  = "https://ghe.${domain}"
-fzf_tag   = { github-release = "${fork}/fzf" }
-tool_tag  = { github-release = "platform/cli", github-url = "${ghe_host}" }
 repo_mail = { command = ["git", "-C", "${dotdir}", "config", "user.email"] }
 has_vault = { command = ["op", "vault", "get", "${vault}"], capture = "status" }
 ```
@@ -895,23 +892,21 @@ The fields are evaluated in the scope of the manifest that declares them, like a
 declaration resolves once, in the leaf, and every inclusion uses its result,
 whatever the inclusion overrides. A remote's declaration resolves in each
 inclusion of the remote, against the values visible there. What the fields
-resolve to decides what runs or is asked, and which
+resolve to decides what runs, and which
 [cache entry](state.md#dynamic-varstoml-dynamic-variable-cache) holds the
 value: each distinct resolution has its own entry, and equal resolutions share
 one capture per command.
 
-The fields are evaluated in order: `command`, or each of its elements in order;
-`github-release`, then `github-url`. When one fails to evaluate, or resolves to
-a value its field refuses, the declaration has
-[no value](#variables-with-no-value): nothing runs, no lookup is made, no cached
-value is used, and batfiles prints no warning. The reason, shown where the
+The fields are evaluated in order: `command`, or each of its elements in order.
+When one fails to evaluate, the declaration has
+[no value](#variables-with-no-value): nothing runs, no cached value is used, and batfiles prints no warning. The reason, shown where the
 variable is read by its bare name and in
 [`vars list`](commands/vars.md#vars-list), starts with the field. A field that
 read a variable with no value gives that variable's reason, such as
 ``command reads `vault`: not cached``. Any other failure gives the error and
 the variables the field read itself, such as
-``github-url resolves to a value that is not a valid URL (reads `host`)``,
-naming `host` even when it is a literal. A reason never quotes a field's
+``command cannot be evaluated at character 10: cannot use string as number (reads `secret`)``,
+naming `secret` even when it is a literal. A reason never quotes a field's
 template or what it resolved to.
 
 As in any template, a bare name with no value fails, while `vars.<name>` reads
@@ -953,8 +948,7 @@ hands its resolved text to a shell, so a variable written into it is exposed
 as one in a [`run` action's command](actions/run.md#how-the-command-runs) is:
 a value holding a quote, `;`, or `$(...)` changes what the shell runs. Prefer
 the list form for interpolated values. A value another dynamic variable
-captured is only as trustworthy as its source: a `github-release` tag is
-chosen by the owner of the upstream repository.
+captured is only as trustworthy as the command that captured it.
 
 In a string command, `${...}` is batfiles' and `$NAME` is the shell's; `$${`
 hands the shell a literal `${`. On Unix:
@@ -968,103 +962,9 @@ seen = { command = "printf '%s %s %s' \"${HOME}\" \"$HOME\" \"$${HOME}\"" }
 `${HOME}` is the batfiles variable, `/srv/dotfiles`. The shell receives `$HOME`
 and `${HOME}` and expands both from its own environment.
 
-#### GitHub release declarations
-
-A `github-release` declaration's value is the tag of a GitHub repository's
-latest release, so a manifest can follow a project's releases without a fixed
-URL. A [template](#templates) builds the download URL from it:
-
-```toml
-[vars.fzf_tag]
-github-release = "junegunn/fzf"
-cache = "1d"
-
-[remotes.fzf]
-type = "archive"
-url = "https://github.com/junegunn/fzf/releases/download/${fzf_tag}/fzf-${fzf_tag.substring(1)}-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz"
-```
-
-| Field            | Type                                      | Required | Default                | Description                                                        |
-|------------------|-------------------------------------------|:--------:|------------------------|--------------------------------------------------------------------|
-| `github-release` | template                                  |   yes    |                        | `OWNER/REPO` whose latest release's tag is the value.              |
-| `github-url`     | [template](#the-github-url-field)         |    no    | `"https://github.com"` | The GitHub host to ask, as an `http://` or `https://` URL.         |
-| `timeout`        | duration                                  |    no    | `"10s"`                | How long the whole lookup may take. Greater than zero.             |
-
-`OWNER/REPO` is an owner of ASCII letters, digits, and `-`; one `/`; and a
-repository of those, `_`, and `.`, but not `.` or `..`. A scheme, a host, or a
-`.git` suffix is refused. A literal is checked as the manifest loads, and a
-templated one each time the declaration resolves, so a variable can switch a
-manifest to a fork:
-
-```toml
-[vars]
-fork = "junegunn"
-fzf_tag = { github-release = "${fork}/fzf" }
-```
-
-The value is the tag exactly as GitHub names it, such as `v0.65.2`, with
-nothing stripped; remove a prefix in the template, as
-`${fzf_tag.substring(1)}` does above. "Latest" is GitHub's: the most recent
-release that is neither a draft nor a prerelease.
-[How a lookup is made](environment.md#how-github-release-lookups-are-made)
-defines the request and its failures. A lookup runs no code, so a remote's
-declarations need no permission. Asset naming (`amd64` or `x86_64`, `darwin` or
-`macos`, with or without a `v`) is the manifest's to spell; batfiles does not
-guess it.
-
-When an asset's name holds no version, no variable is needed:
-`https://github.com/OWNER/REPO/releases/latest/download/ASSET` is a plain URL
-that always names the latest release's asset.
-
-What a download built from the tag does on a new release depends on what
-fetches it. A [file or archive remote](#materialization) refetches when its
-resolved URL changes, so the next `sync` after a release downloads it. A
-[seed](safety.md#seeds-do-not-replace-and-so-do-not-refuse), such as
-`fetch-archive`, keeps what it first installed until
-[`--refresh-content`](safety.md#refreshing-seeds). A fixed `sha256` matches one
-release, and a templated one can select a known digest for each tag; see
-[what is not sandboxed](safety.md#what-is-not-sandboxed).
-
-##### The `github-url` field
-
-`github-url` names the host a declaration asks: GitHub Enterprise Server, for
-example. Declarations may mix hosts. No environment variable changes the
-default.
-
-```toml
-[vars.internal_cli_tag]
-github-release = "platform/cli"
-github-url = "${env.GHE_URL}"
-```
-
-It is a template like the declaration's other
-[fields](#templated-fields), so it can read variables as well as `env` and
-`facts`. In an included manifest, reading `env` needs the remote's
-[`allow-env-templates`](actions/include-remote.md#templates-and-the-host-environment),
-as any template there does; a literal URL needs nothing.
-
-The value must be an `http://` or `https://` URL naming a host, then
-optionally `:` and a decimal port from 1 to 65535, then optionally a path; one trailing `/` is removed. The
-host is a name of ASCII letters, digits, `-`, `.`, and `_`, which includes an
-IPv4 address, or an IPv6 address in brackets. The release path is appended to
-it, so a query or fragment is refused, as are credentials before an `@`: a
-lookup sends none, and the resolved URL is recorded in the cache. A literal is
-checked when the manifest loads; a templated value is checked each
-time the declaration resolves, including under `vars list --no-refresh`, because
-the resolved URL is part of what a cache entry
-[records](state.md#dynamic-varstoml-dynamic-variable-cache).
-
-A `github-url` that fails to evaluate or resolves to an invalid URL leaves the
-variable with [no value](#variables-with-no-value), as any failed
-[field](#templated-fields) does, rather than failing the run. An unset
-environment variable is the empty string, so `${env.GHE_URL}` on a machine
-without it leaves the variable with no value rather than stopping a `sync`. A
-load error may quote a literal URL or a template as written, unless it holds an
-`@` and so could hold credentials.
-
 #### Duration values
 
-`cache`, `command-timeout`, and `timeout` are strings holding a number and a unit,
+`cache` and `command-timeout` are strings holding a number and a unit,
 optionally repeated: `30s`, `5m`, `1h`, `1d`, `1w`, `1h 30m`. Units may be
 abbreviated or spelled out (`2 hrs`, `90 minutes`), separated by whitespace or
 commas, and sub-second units are accepted (`500ms`). A clock-style `HH:MM:SS`
@@ -1075,8 +975,8 @@ written, and only for hours or smaller: `1.5h` and `1m 30.5s` are durations,
 A day is exactly 24 hours and a week exactly 7 days. Months and years have no
 fixed length, so they are not durations. A negative duration, written `-1h` or
 `1h ago`, is invalid. Zero is a valid `cache`, where it means a value is never
-fresh, and an invalid `command-timeout` or `timeout`, which would stop every
-capture before it could answer.
+fresh, and an invalid `command-timeout`, which would stop every capture before
+it could answer.
 
 ### Variables chosen by case
 
@@ -1092,18 +992,16 @@ cases = [
 ]
 ```
 
-Each case has an optional `when` and exactly one of `value`, `command`, or
-`github-release`:
+Each case has an optional `when` and exactly one of `value` or `command`:
 
-| Field            | Type                                    | Required | Description                                                                                              |
-|------------------|-----------------------------------------|:--------:|----------------------------------------------------------------------------------------------------------|
-| `when`           | [condition](#conditions)                |    no    | Whether the case matches. A case without one always matches.                                             |
-| `value`          | [template](#templates)                  | one of   | The variable's value, as a string `[vars]` value is.                                                     |
-| `command`        | template, or list of templates          | one of   | A [command declaration](#command-declarations), with its `capture`, `command-timeout`, and `cache`.      |
-| `github-release` | template                                | one of   | A [GitHub release declaration](#github-release-declarations), with its `github-url`, `timeout`, and `cache`. |
+| Field     | Type                           | Required | Description                                                                                         |
+|-----------|--------------------------------|:--------:|-----------------------------------------------------------------------------------------------------|
+| `when`    | [condition](#conditions)       |    no    | Whether the case matches. A case without one always matches.                                        |
+| `value`   | [template](#templates)         | one of   | The variable's value, as a string `[vars]` value is.                                                |
+| `command` | template, or list of templates | one of   | A [command declaration](#command-declarations), with its `capture`, `command-timeout`, and `cache`. |
 
-A `command` or `github-release` case takes its kind's fields and defaults, so
-each command carries its own capture and cache settings. Cases may overlap, so
+A `command` case takes a command declaration's fields and defaults, so each
+command carries its own capture and cache settings. Cases may overlap, so
 a specific case can precede a general one. On a machine that declares a `work`
 variable:
 
@@ -1118,8 +1016,8 @@ cases = [
 
 `cases` is the table's only field, and lists at least one case. A case without
 `when` must be the last, since no case after it could be chosen; none is
-required. A case takes no `unless`. A case with none of `value`, `command`, and
-`github-release`, with `value` beside any other field but `when`, or with a
+required. A case takes no `unless`. A case with neither `value` nor `command`,
+with `value` beside any other field but `when`, or with a
 dynamic declaration's [errors](#dynamic-variables) is a load error naming the
 case by its position, as in ``variable `email` case 2``. Every case is checked as
 the manifest loads, whatever its guard would decide: its guard and templates
@@ -1132,11 +1030,10 @@ Guards are evaluated in order, with the [condition](#the-expression) syntax and
 [truthiness](#truthiness) rules, against the scope that declares the variable.
 A false guard moves on to the next case. The first true guard, or the first
 case without one, chooses its case, and only that case's payload is evaluated:
-a `value` as a string `[vars]` value is, and a `command` or `github-release` as
-a [dynamic declaration](#dynamic-variables) is, with its
+a `value` as a string `[vars]` value is, and a `command` as a
+[dynamic declaration](#dynamic-variables) is, with its
 [templated fields](#templated-fields), [permissions](#cases-in-an-included-manifest),
-and [cache](#the-cache-of-a-chosen-case). An unchosen case's command never runs
-and its lookup is never made.
+and [cache](#the-cache-of-a-chosen-case). An unchosen case's command never runs.
 
 The variable has [no value](#variables-with-no-value) when:
 
@@ -1148,7 +1045,7 @@ The variable has [no value](#variables-with-no-value) when:
   `work` does not get the personal address; the reason names the case and why:
   ``case 1 when cannot be evaluated: `work` is not declared``.
 - the chosen case's payload has no value: a template that cannot be evaluated,
-  or a command or lookup that leaves
+  or a command that leaves
   [nothing usable](state.md#freshness-and-refresh-behavior). Selection never
   resumes after a case is chosen. The reason starts with the case, as in
   `case 1: command exited with status 127`.
@@ -1179,27 +1076,27 @@ An included remote's cases follow its
 
 - A chosen `command` case runs only if the leaf sets `allow-dynamic-vars` on
   the remote. Without it, the command does not run and the variable has no
-  value, with a reason naming the permission. A chosen `value` or
-  `github-release` case needs no permission. A remote's standalone command
+  value, with a reason naming the permission. A chosen `value` case needs no
+  permission. A remote's standalone command
   declaration without the permission is not declared at all; a case variable
   is declared either way.
 - A guard is a condition, so it reads `env` without permission, as a
-  condition on a remote's records does. A chosen case's `value`, `command`, or
-  `github-release` is a template, so it reads `env` only if the leaf sets
+  condition on a remote's records does. A chosen case's `value` or `command`
+  is a template, so it reads `env` only if the leaf sets
   [`allow-env-templates`](actions/include-remote.md#templates-and-the-host-environment)
   on the remote.
 
 #### The cache of a chosen case
 
-A chosen `command` or `github-release` case is
+A chosen `command` case is
 [cached](state.md#dynamic-varstoml-dynamic-variable-cache) under its
 variable's key, its entry recording what its fields resolved to. A case that
-resolves to a different command, capture mode, repository, or host never
-serves another case's entry, including under `--no-refresh`, which reports
+resolves to a different command or capture mode never serves another case's
+entry, including under `--no-refresh`, which reports
 `cached for a different declaration` rather than another case's value. Cases
 that resolve alike share an entry, as equal resolutions of one declaration
 do. Within one command they also share a capture, but only if their `cache`
-durations and timeouts agree, defaults included; otherwise each judges the
+durations and `command-timeout`s agree, defaults included; otherwise each judges the
 entry by its own `cache` and captures within its own timeout, so a `0s` case
 captures again even after another case captured the same command.
 [`vars refresh <name>`](commands/vars.md#vars-refresh) marks every case's
@@ -1324,7 +1221,7 @@ decompress = true
 | Record | Template fields |
 | --- | --- |
 | [`git`](#git) remote | `url`, `ref` |
-| [`file`](#file) and [`archive`](#archive) remotes | `url`, `sha256` |
+| [`file`](#file) and [`archive`](#archive) remotes | `url`, `sha256`; a `release` table's `repo`, `tag`, `asset`, `libc`, `glibc-min`, and `checksums` |
 | [`fetch-file`](actions/fetch-file.md#fetch-file), [`fetch-archive`](actions/fetch-archive.md#fetch-archive) | `source`, `dest`, `sha256` |
 | [`git-clone`](actions/git-clone.md#git-clone) | `source`, `dest`, `ref` |
 | [`symlink`](actions/symlink.md#symlink), [`copy`](actions/copy.md#copy), [`create-dir`](actions/create-dir.md#create-dir) | `dest` |
@@ -1332,8 +1229,8 @@ decompress = true
 | [`run`](actions/run.md#run) | `command`: the shell string, or each list element; `cwd`; each `env` value |
 | [`[vars]`](#variables) | Every string value |
 | [`include-remote`](actions/include-remote.md#variables-for-one-inclusion) | Each `vars` value |
-| [Dynamic variable](#templated-fields) | `command`: the shell string, or each list element; `github-release`; `github-url` |
-| [Case](#variables-chosen-by-case) | `value`; a `command` or `github-release` case's fields, as for a dynamic variable |
+| [Dynamic variable](#templated-fields) | `command`: the shell string, or each list element |
+| [Case](#variables-chosen-by-case) | `value`; a `command` case's `command`, as for a dynamic variable |
 
 No other field is a template.
 

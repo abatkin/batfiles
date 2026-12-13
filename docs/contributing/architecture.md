@@ -119,7 +119,7 @@ path; their replacement policy differs from seeds.
 | `action/` | Each action type's implementation, and dispatch. |
 | `manifest/` | The manifest and its declarations: items, conditions, templates, repository paths, entry filters, clone lists, and `disabled.toml`. |
 | `vars/` | Variable names, `vars.toml`, environment overrides, dynamic variables, and the resolved `VarScope`. |
-| `source/` | Downloads, archives, Git, and remote materialization: `source/remotes.rs` installs a file or archive remote from its URL or its verified release asset, and `source/remotes/releases.rs` resolves that release for it and records the resolution and its verification in the remote's stamp. `source/fetch.rs` holds the one HTTP client, for downloads, for the release lookups `vars/dynamic/lookup.rs` makes, and for `source/forge.rs`'s requests to a forge's release API. `source/digest.rs` holds the digest algorithms batfiles supports and the hashing a transfer does under them. `source/release/` resolves a release source and verifies its asset: `select.rs` chooses an asset by its name alone, `resolve.rs` asks the forge, `cache.rs` keeps each result in `releases.toml`, `checksums.rs` reads a publisher's checksum file, and `verify.rs` gathers what each check claims and verifies the transferred bytes against it. |
+| `source/` | Downloads, archives, Git, and remote materialization: `source/remotes.rs` installs a file or archive remote from its URL or its verified release asset, and `source/remotes/releases.rs` resolves that release for it and records the resolution and its verification in the remote's stamp. `source/fetch.rs` holds the one HTTP client, for downloads and for `source/forge.rs`'s requests to a forge's release API. `source/digest.rs` holds the digest algorithms batfiles supports and the hashing a transfer does under them. `source/release/` resolves a release source and verifies its asset: `select.rs` chooses an asset by its name alone, `resolve.rs` asks the forge, `cache.rs` keeps each result in `releases.toml`, `checksums.rs` reads a publisher's checksum file, and `verify.rs` gathers what each check claims and verifies the transferred bytes against it. |
 | `filesystem/` | Path inspection, the write helpers, `RunMode`, and state-document replacement. |
 
 The crate root keeps `main.rs`, `app.rs` (parsing, and one dispatch call per
@@ -171,7 +171,7 @@ Code names follow these terms beside the user-facing ones:
 | `run/inclusion.rs` | An inclusion's identity, whether this machine opens it, and reading its manifest from a materialization. |
 | `run/selection.rs` | Targets and exclusions, decided on a record's or a clone-list entry's addresses and condition. |
 | `run/triggers.rs` | Whether a `run` action's trigger fires, comparing an `after` action's last success with its targets' last changes. |
-| `vars/dynamic/` | Capturing dynamic variables, by running their commands or looking up their releases, and their cache. |
+| `vars/dynamic/` | Capturing dynamic variables by running their commands, and their cache. |
 | `vars/cases.rs` | A variable chosen by case: its guards in order, then only the chosen case's payload. |
 | `action/` | Dispatch of prepared install records. Each reports whether it changed something, which `run/triggers.rs` reads. |
 
@@ -323,9 +323,8 @@ per-child output, and reporting limits, is owned by
 [cmdline.md](../cmdline.md#dry-run-behavior). Batfiles bookkeeping runs in both
 modes: the state documents `filesystem/tomlfile.rs` rewrites, except `runs.toml`, which
 `run/history.rs` leaves alone in a dry run, and the
-dynamic-variable commands `vars/dynamic/command.rs` runs, the release
-lookups `vars/dynamic/lookup.rs` makes, and the release resolutions
-`source/release/cache.rs` records, which never consult `RunMode` because the
+dynamic-variable commands `vars/dynamic/command.rs` runs and the release
+resolutions `source/release/cache.rs` records, which never consult `RunMode` because the
 plan itself depends on their values.
 
 ### Filesystem ownership checks
@@ -385,9 +384,8 @@ decides. Priming loads the cache for it if any case can capture. Selecting
 evaluates guards in order with one `Bindings` each, as any condition is
 evaluated, and stops at the first that holds or fails; only the chosen payload
 is then evaluated, reading `env` as the declaring layer may: a template as a
-template is, or a command or
-lookup through the same `DynamicDeclaration` path a standalone declaration
-takes. Every case of one variable shares the variable's cache key, so one
+template is, or a command through the same `DynamicDeclaration` path a
+standalone declaration takes. Every case of one variable shares the variable's cache key, so one
 case's entry never serves another unless their resolutions are equal. A remote's
 command case it may not run is kept in the layer, for its dependencies, and
 gives no value if chosen. The memo entry records the chosen case for listings.
@@ -399,7 +397,7 @@ leaves the declaration with no value and no capture. Otherwise the resolved
 fields form its `Provenance`, and only then does the resolver run. One
 `DynamicVarResolver` per command owns the cache, and memoizes each result by
 key and then by `Provenance` and `Limits`, the effective `cache` duration and
-timeout, so equal resolutions in different scopes capture once. The limits
+`command-timeout`, so equal resolutions in different scopes capture once. The limits
 only differ between cases of one variable, which share a key. A cache entry records only the `Provenance` fingerprint, never the
 resolved fields. Scopes hold it by `Rc`, since layers are built before the scopes that
 prime them; it owns its settings, including a cloned `Reporter`, outside its one

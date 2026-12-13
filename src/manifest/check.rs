@@ -17,7 +17,7 @@ use crate::manifest::entry_filter::{GlobFilter, Pattern};
 use crate::manifest::item::ItemId;
 use crate::manifest::repo_path::{REMOTE_PREFIX, RepoPath};
 use crate::manifest::template::TemplateString;
-use crate::manifest::vars::{CasePayload, DynamicSource, DynamicVarSpec, VarSpec};
+use crate::manifest::vars::{CasePayload, DynamicVarSpec, VarSpec};
 use crate::source::fetch::{FileUrlError, file_url_path};
 use crate::vars::name::VarName;
 
@@ -371,7 +371,7 @@ pub(crate) enum ValueRule {
     Digest,
     /// A release asset's name, or a one-segment glob over asset names.
     AssetName,
-    /// The `http://` or `https://` base a release path is appended to: it names a host, and
+    /// The `http://` or `https://` base a forge's paths are appended to: it names a host, and
     /// has no credentials, query, or fragment.
     ReleaseHost,
     /// A GitHub repository as `OWNER/REPO`, spelled as GitHub names them.
@@ -441,10 +441,10 @@ pub(crate) enum ValueError {
     #[error("names no host")]
     NoHost,
 
-    #[error("contains credentials before `@`; a release lookup sends none")]
+    #[error("contains credentials before `@`; Git supplies a forge's credential")]
     Credentials,
 
-    #[error("has a query or fragment, so the release path cannot be appended to it")]
+    #[error("has a query or fragment, so an API path cannot be appended to it")]
     QueryOrFragment,
 
     #[error("is not a valid URL")]
@@ -879,7 +879,7 @@ fn is_http_url(source: &str) -> bool {
     scheme("http://") || scheme("https://")
 }
 
-/// Check a release lookup's base URL: `http://` or `https://`, then a host with no
+/// Check a forge's base URL: `http://` or `https://`, then a host with no
 /// credentials, then an optional path with no query or fragment, all of it a URI the HTTP
 /// client can request.
 fn check_release_host(value: &str) -> Result<(), ValueError> {
@@ -965,27 +965,10 @@ pub(super) fn check_var(spec: &VarSpec, name: &VarName) -> Result<(), ManifestEr
 
 /// Check a dynamic declaration's templates, as [`check_var`] does.
 fn check_dynamic(spec: &DynamicVarSpec, record: &DeclarationName) -> Result<(), ManifestError> {
-    match &spec.source {
-        DynamicSource::Command(command) => command
-            .command
-            .parts()
-            .iter()
-            .try_for_each(|part| check_template(part, "command", ValueRule::Text, record)),
-        DynamicSource::GithubRelease(release) => {
-            check_template(
-                &release.repository,
-                "github-release",
-                ValueRule::GithubRepository,
-                record,
-            )?;
-            check_optional_template(
-                release.github_url.as_ref(),
-                "github-url",
-                ValueRule::ReleaseHost,
-                record,
-            )
-        }
-    }
+    spec.command
+        .parts()
+        .iter()
+        .try_for_each(|part| check_template(part, "command", ValueRule::Text, record))
 }
 
 /// Validate an optional archive-root path or the `*` automatic-root selector.

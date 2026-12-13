@@ -1,13 +1,19 @@
-//! A loopback forge with GitHub's release API, serving one repository, `owner/tool`, and its
-//! release `v1.0`, whose assets a test replaces between runs, recording what it is asked.
+//! A loopback forge with GitHub's release API, serving the releases a test publishes, whose
+//! assets it may replace between runs, and recording what it is asked.
 
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use super::sha256;
 
-/// The repository's API path, under the API base `/api/v3`.
-const REPOSITORY: &str = "/api/v3/repos/owner/tool";
+/// Where repositories' API paths start, under the API base `/api/v3`.
+const REPOSITORIES: &str = "/api/v3/repos/";
+
+/// The ID of the first repository published; later ones count up from it.
+const FIRST_REPOSITORY_ID: u64 = 42;
+
+/// The ID of the first release published; later ones count up from it.
+const FIRST_RELEASE_ID: u64 = 7;
 
 /// One asset of the release.
 #[derive(Debug, Clone)]
@@ -35,11 +41,77 @@ impl ForgeAsset {
     }
 }
 
+/// One release a forge serves: its repository as `OWNER/REPO`, its tag, and its assets.
+#[derive(Debug, Clone)]
+pub(crate) struct ForgeRelease {
+    pub(crate) repository: String,
+    pub(crate) tag: String,
+    pub(crate) assets: Vec<ForgeAsset>,
+}
+
+impl ForgeRelease {
+    pub(crate) fn new(repository: &str, tag: &str, assets: Vec<ForgeAsset>) -> Self {
+        Self {
+            repository: repository.to_owned(),
+            tag: tag.to_owned(),
+            assets,
+        }
+    }
+}
+
+/// A published release, with the IDs the forge gave it and its repository.
+struct Published {
+    repository_id: u64,
+    id: u64,
+    release: ForgeRelease,
+}
+
 /// What the forge serves.
 struct State {
-    assets: Vec<ForgeAsset>,
+    /// In publication order: a repository's latest release is the last published for it.
+    releases: Vec<Published>,
     /// The token every request must carry as `Authorization: Bearer <token>`, if any.
     token: Option<String>,
+}
+
+impl State {
+    fn new(releases: Vec<ForgeRelease>, token: Option<String>) -> Self {
+        let mut state = Self {
+            releases: Vec::new(),
+            token,
+        };
+        releases
+            .into_iter()
+            .for_each(|release| state.publish(release));
+        state
+    }
+
+    /// Publish `release` as its repository's latest, giving it the next release ID and, for a
+    /// repository not seen before, the next repository ID.
+    fn publish(&mut self, release: ForgeRelease) {
+        let known = self
+            .releases
+            .iter()
+            .find(|published| published.release.repository == release.repository)
+            .map(|published| published.repository_id);
+        let repositories = self
+            .releases
+            .iter()
+            .map(|published| published.repository_id)
+            .max()
+            .map_or(FIRST_REPOSITORY_ID, |id| id + 1);
+        let id = self
+            .releases
+            .iter()
+            .map(|published| published.id)
+            .max()
+            .map_or(FIRST_RELEASE_ID, |id| id + 1);
+        self.releases.push(Published {
+            repository_id: known.unwrap_or(repositories),
+            id,
+            release,
+        });
+    }
 }
 
 /// One request the forge received: its target, and its `Authorization` header.
@@ -59,14 +131,17 @@ pub(crate) struct ForgeServer {
 }
 
 impl ForgeServer {
-    /// A forge over plain HTTP, serving `assets`, answering anyone.
+    /// A forge over plain HTTP, serving `assets` as release `v1.0` of `owner/tool`, answering
+    /// anyone.
     pub(crate) fn http(assets: Vec<ForgeAsset>) -> Self {
+        Self::http_releases(vec![ForgeRelease::new("owner/tool", "v1.0", assets)])
+    }
+
+    /// A forge over plain HTTP, serving `releases`, published in order, answering anyone.
+    pub(crate) fn http_releases(releases: Vec<ForgeRelease>) -> Self {
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").expect("a local HTTP server"));
         let origin = format!("http://{}", server.server_addr());
-        let state = Arc::new(Mutex::new(State {
-            assets,
-            token: None,
-        }));
+        let state = Arc::new(Mutex::new(State::new(releases, None)));
         let asked = Arc::new(Mutex::new(Vec::new()));
         let worker = {
             let (server, state, asked) =
@@ -93,18 +168,30 @@ impl ForgeServer {
         }
     }
 
-    /// A forge over HTTPS, with a certificate `authority` issues, serving `assets` only to
-    /// requests carrying `token`.
+    /// A forge over HTTPS, with a certificate `authority` issues, serving `assets` as release
+    /// `v1.0` of `owner/tool` only to requests carrying `token`.
     #[cfg(target_os = "linux")]
     pub(crate) fn https(
         authority: &super::Authority,
         assets: Vec<ForgeAsset>,
         token: &str,
     ) -> Self {
-        let state = Arc::new(Mutex::new(State {
-            assets,
-            token: Some(token.to_owned()),
-        }));
+        Self::https_releases(
+            authority,
+            vec![ForgeRelease::new("owner/tool", "v1.0", assets)],
+            token,
+        )
+    }
+
+    /// A forge over HTTPS, with a certificate `authority` issues, serving `releases`, published
+    /// in order, only to requests carrying `token`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn https_releases(
+        authority: &super::Authority,
+        releases: Vec<ForgeRelease>,
+        token: &str,
+    ) -> Self {
+        let state = Arc::new(Mutex::new(State::new(releases, Some(token.to_owned()))));
         let asked = Arc::new(Mutex::new(Vec::new()));
         let server = {
             let (state, asked) = (Arc::clone(&state), Arc::clone(&asked));
@@ -129,9 +216,15 @@ impl ForgeServer {
         )
     }
 
-    /// Change the release's assets.
+    /// Change the first release's assets.
     pub(crate) fn update(&self, change: impl FnOnce(&mut Vec<ForgeAsset>)) {
-        change(&mut self.state.lock().expect("the release").assets);
+        let mut state = self.state.lock().expect("the releases");
+        change(&mut state.releases[0].release.assets);
+    }
+
+    /// Publish `release` as its repository's latest.
+    pub(crate) fn publish(&self, release: ForgeRelease) {
+        self.state.lock().expect("the releases").publish(release);
     }
 
     /// Every request received, in order.
@@ -141,8 +234,10 @@ impl ForgeServer {
 
     /// Whether the asset `id`'s bytes were asked for.
     pub(crate) fn downloaded(&self, id: u64) -> bool {
-        let path = format!("{REPOSITORY}/releases/assets/{id}");
-        self.asked().iter().any(|asked| asked.target == path)
+        let path = format!("/releases/assets/{id}");
+        self.asked()
+            .iter()
+            .any(|asked| asked.target.starts_with(REPOSITORIES) && asked.target.ends_with(&path))
     }
 
     /// Forget the requests received so far.
@@ -179,52 +274,93 @@ fn answer(
         target: target.to_owned(),
         authorization: authorization.map(str::to_owned),
     });
-    let state = state.lock().expect("the release");
+    let state = state.lock().expect("the releases");
     let not_found = (404, b"{\"message\":\"Not Found\"}".to_vec());
     if let Some(token) = &state.token
         && authorization != Some(&*format!("Bearer {token}"))
     {
         return not_found;
     }
-    let Some(path) = target.strip_prefix(REPOSITORY) else {
+    let Some((repository, path)) = target.strip_prefix(REPOSITORIES).and_then(|rest| {
+        let owner = rest.find('/')?;
+        let end = rest[owner + 1..]
+            .find('/')
+            .map_or(rest.len(), |at| owner + 1 + at);
+        Some(rest.split_at(end))
+    }) else {
+        return not_found;
+    };
+    let releases: Vec<&Published> = state
+        .releases
+        .iter()
+        .filter(|published| published.release.repository == repository)
+        .collect();
+    let Some(latest) = releases.last() else {
         return not_found;
     };
     let json = |body: String| (200, body.into_bytes());
-    match path {
-        "" => json("{\"id\":42,\"full_name\":\"owner/tool\"}".to_owned()),
-        "/releases/tags/v1.0" | "/releases/latest" => {
-            json("{\"id\":7,\"tag_name\":\"v1.0\"}".to_owned())
-        }
-        "/releases/7/assets?per_page=100" => {
-            let listed: Vec<String> = state
-                .assets
-                .iter()
-                .map(|asset| {
-                    let digest = asset
-                        .digest
-                        .as_ref()
-                        .map(|digest| format!(",\"digest\":\"{digest}\""))
-                        .unwrap_or_default();
-                    format!(
-                        "{{\"id\":{},\"name\":\"{}\",\"size\":{},\"browser_download_url\":\
-                         \"https://dl.example.com/{}\"{digest}}}",
-                        asset.id,
-                        asset.name,
-                        asset.bytes.len(),
-                        asset.name
-                    )
-                })
-                .collect();
-            json(format!("[{}]", listed.join(",")))
-        }
-        _ => path
-            .strip_prefix("/releases/assets/")
-            .and_then(|id| state.assets.iter().find(|asset| asset.id.to_string() == id))
+    let release = |published: &Published| {
+        json(format!(
+            "{{\"id\":{},\"tag_name\":\"{}\"}}",
+            published.id, published.release.tag
+        ))
+    };
+    if path.is_empty() {
+        return json(format!(
+            "{{\"id\":{},\"full_name\":\"{repository}\"}}",
+            latest.repository_id
+        ));
+    }
+    if path == "/releases/latest" {
+        return release(latest);
+    }
+    if let Some(tag) = path.strip_prefix("/releases/tags/") {
+        return releases
+            .iter()
+            .find(|published| published.release.tag == tag)
+            .map_or(not_found, |published| release(published));
+    }
+    if let Some(id) = path.strip_prefix("/releases/assets/") {
+        return releases
+            .iter()
+            .flat_map(|published| &published.release.assets)
+            .find(|asset| asset.id.to_string() == id)
             .map_or(not_found, |asset| {
                 (
                     200,
                     asset.served.clone().unwrap_or_else(|| asset.bytes.clone()),
                 )
-            }),
+            });
     }
+    let listing = path
+        .strip_prefix("/releases/")
+        .and_then(|rest| rest.strip_suffix("/assets?per_page=100"));
+    let Some(published) = listing.and_then(|id| {
+        releases
+            .iter()
+            .find(|published| published.id.to_string() == id)
+    }) else {
+        return not_found;
+    };
+    let listed: Vec<String> = published
+        .release
+        .assets
+        .iter()
+        .map(|asset| {
+            let digest = asset
+                .digest
+                .as_ref()
+                .map(|digest| format!(",\"digest\":\"{digest}\""))
+                .unwrap_or_default();
+            format!(
+                "{{\"id\":{},\"name\":\"{}\",\"size\":{},\"browser_download_url\":\
+                 \"https://dl.example.com/{}\"{digest}}}",
+                asset.id,
+                asset.name,
+                asset.bytes.len(),
+                asset.name
+            )
+        })
+        .collect();
+    json(format!("[{}]", listed.join(",")))
 }

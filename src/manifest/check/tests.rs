@@ -556,30 +556,16 @@ fn a_declaration_checks_each_literal_field_and_names_the_one_that_fails() {
             .to_string()
     };
     assert!(
-        refused(r#"{ github-release = "a/b.git" }"#).starts_with(
-            "variable `v`: github-release `a/b.git` is not a repository as `OWNER/REPO`"
-        ),
-        "{}",
-        refused(r#"{ github-release = "a/b.git" }"#)
-    );
-    assert!(
         refused(r#"{ command = ["git", "${"] }"#).starts_with("variable `v`: command "),
         "{}",
         refused(r#"{ command = ["git", "${"] }"#)
     );
     assert!(
-        refused(r#"{ github-release = "${fork" }"#).starts_with("variable `v`: github-release "),
+        refused(r#"{ command = "op ${vault" }"#).starts_with("variable `v`: command "),
         "{}",
-        refused(r#"{ github-release = "${fork" }"#)
-    );
-    assert!(
-        refused(r#"{ github-release = "o/r", github-url = "ftp://${host" }"#)
-            .starts_with("variable `v`: github-url "),
-        "{}",
-        refused(r#"{ github-release = "o/r", github-url = "ftp://${host" }"#)
+        refused(r#"{ command = "op ${vault" }"#)
     );
     for accepted in [
-        r#"{ github-release = "${fork}/fzf", github-url = "https://ghe.${domain}" }"#,
         r#"{ command = ["git", "-C", "${dotdir}"] }"#,
         r#"{ command = "op vault get ${vault}" }"#,
     ] {
@@ -618,12 +604,8 @@ fn every_case_is_checked_and_a_failure_names_its_case_and_field() {
             "variable `v` case 1: command ",
         ),
         (
-            r#"{ when = "false", value = "a" }, { github-release = "a/b.git" }"#,
-            "variable `v` case 2: github-release `a/b.git` is not a repository",
-        ),
-        (
-            r#"{ github-release = "o/r", github-url = "ftp://${host" }"#,
-            "variable `v` case 1: github-url ",
+            r#"{ when = "false", value = "a" }, { command = "op ${vault" }"#,
+            "variable `v` case 2: command ",
         ),
     ] {
         let message = refused(document);
@@ -631,7 +613,7 @@ fn every_case_is_checked_and_a_failure_names_its_case_and_field() {
     }
     assert!(
         check_var(
-            &var(r#"{ when = "work && facts.os == 'macos'", command = ["corp", "${team}"] }, { when = "vars.work", github-release = "${fork}/fzf" }, { value = "${profile}" }"#),
+            &var(r#"{ when = "work && facts.os == 'macos'", command = ["corp", "${team}"] }, { when = "vars.work", command = "corp ${fork}" }, { value = "${profile}" }"#),
             &name
         )
         .is_ok()

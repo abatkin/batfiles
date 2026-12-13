@@ -103,12 +103,8 @@ fn an_age_is_one_truncated_unit() {
 #[test]
 fn each_state_describes_itself_for_a_listing() {
     let hours = Duration::from_secs(3 * 3600);
-    let command = |state: DynamicValueState| state.describe("command");
+    let command = |state: DynamicValueState| state.describe();
     assert_eq!(command(DynamicValueState::Refreshed), "command");
-    assert_eq!(
-        DynamicValueState::Refreshed.describe("github-release"),
-        "github-release"
-    );
     assert_eq!(
         command(DynamicValueState::Fresh { age: hours }),
         "cached 3h ago"
@@ -116,10 +112,6 @@ fn each_state_describes_itself_for_a_listing() {
     assert_eq!(
         command(DynamicValueState::Retained { age: hours }),
         "command failed, cached 3h ago"
-    );
-    assert_eq!(
-        DynamicValueState::Retained { age: hours }.describe("github-release"),
-        "github-release failed, cached 3h ago"
     );
     assert_eq!(
         command(DynamicValueState::Assumed),
@@ -200,7 +192,7 @@ mod policy {
     ) -> PendingDeclaration<'a> {
         PendingDeclaration {
             identity: identity.clone(),
-            capture: Capture::Command {
+            capture: Capture {
                 spec: spec.clone(),
                 cwd: dir.path(),
             },
@@ -211,7 +203,7 @@ mod policy {
 
     /// What an entry `spec` captured records.
     fn fingerprint(spec: &ResolvedCommand) -> Fingerprint {
-        Capture::Command {
+        Capture {
             spec: spec.clone(),
             cwd: Path::new("."),
         }
