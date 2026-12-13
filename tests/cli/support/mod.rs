@@ -112,6 +112,7 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
 
 /// The cache's `from` for a resolution, as a quoted TOML string: the fingerprint of `fields`, an
 /// inline table holding the resolved `command` and `capture`. See `docs/state.md`.
+#[cfg(unix)]
 pub(crate) fn fingerprint(fields: &str) -> String {
     use sha2::{Digest as _, Sha256};
 
