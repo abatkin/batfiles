@@ -162,7 +162,20 @@ impl TryFrom<BTreeMap<String, Vec<CachedRelease>>> for ReleaseCache {
 #[derive(Debug)]
 pub(crate) struct Held {
     key: String,
+    from: String,
     entries: Option<Vec<CachedRelease>>,
+}
+
+impl Held {
+    /// The payload previously resolved for this exact lookup, if any.
+    pub fn payload(&self) -> Option<AssetIdentity> {
+        let entry = self
+            .entries
+            .as_ref()?
+            .iter()
+            .find(|entry| entry.from == self.from)?;
+        Some(entry.resolved().payload.asset)
+    }
 }
 
 /// One lookup's result.
@@ -300,16 +313,20 @@ impl ReleaseCache {
         Ok(document)
     }
 
-    /// What the cache holds for `remote` now.
-    pub fn held(&self, remote: &ItemId) -> Held {
-        let key = remote.as_str().to_owned();
+    /// What the cache holds for the remote before resolving `lookup`.
+    pub fn held(&self, lookup: &Lookup<'_>) -> Held {
+        let key = lookup.remote.as_str().to_owned();
         let entries = self.entries.get(&key).cloned();
-        Held { key, entries }
+        Held {
+            key,
+            entries,
+            from: lookup.fingerprint(),
+        }
     }
 
     /// Hold for the remote what `held` recorded, discarding what lookups recorded since.
     pub fn restore(&mut self, held: Held) {
-        let Held { key, entries } = held;
+        let Held { key, entries, .. } = held;
         if self.entries.get(&key) == entries.as_ref() {
             return;
         }

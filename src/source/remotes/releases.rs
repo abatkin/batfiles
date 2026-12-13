@@ -83,7 +83,7 @@ impl<'a> Releases<'a> {
         } else {
             Refresh::IfStale
         };
-        let held = cache.held(remote);
+        let held = cache.held(&lookup);
         let resolved = cache.resolve(&lookup, refresh, self.now, reporter, client)?;
         self.before = Some((remote.clone(), held));
         if let Some(checksums) = source.checksums()
@@ -98,9 +98,17 @@ impl<'a> Releases<'a> {
         Ok(resolved)
     }
 
-    /// Put back what the cache held for `remote` before it was last resolved, when it was the
-    /// remote resolved last: its materialization failed, so what it resolved to is not
-    /// installed, and must not be what a later run falls back to.
+    /// The previous payload for the last lookup of `remote`.
+    pub fn previous_payload(&self, remote: &ItemId) -> Option<AssetIdentity> {
+        let (resolved, held) = self.before.as_ref()?;
+        if resolved != remote {
+            return None;
+        }
+        held.payload()
+    }
+
+    /// Restore the last lookup's snapshot for `remote` after a failed installation or
+    /// a preview of a replacement for the installed payload.
     pub fn revert(&mut self, remote: &ItemId) {
         if let Some((_, held)) = self.before.take_if(|(resolved, _)| resolved == remote)
             && let Some(cache) = &mut self.cache

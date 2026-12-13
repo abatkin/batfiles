@@ -350,7 +350,7 @@ publishes one, and whether the release is immutable come from the same answers;
 an asset with no digest, or a release that does not say, has none and is not
 immutable. A repository or tag that does not exist fails, saying which.
 
-Each result is kept in the [release cache](state.md#releasestoml-release-cache)
+A saved result is fresh in the [release cache](state.md#releasestoml-release-cache)
 for a day, the default [`cache`](#dynamic-variables) of a dynamic variable,
 whether `tag` is set or not, and a later `sync` within it asks the forge
 nothing. What the result depends on, such as the repository, `tag`, `asset`,
@@ -364,8 +364,16 @@ the run. An entry used this way names the asset but does not hold its bytes:
 a materialization that already holds that asset is kept, and one that does not
 still needs them fetched. [`sync --refresh-remotes`](commands/sync.md#sync)
 always asks the forge, and a failure fails the run, leaving the earlier
-materialization and cache entry in place. Dry runs resolve releases too, and
-apply commands use the materializations already present.
+materialization and cache entry in place. Apply commands use the
+materializations already present.
+
+A dry run resolves releases and caches the answer, including before the first
+install. If it proposes a different payload and the previous entry for the
+same inputs still matches the installed node and its stamp under the current
+declaration, the preview keeps that entry and its original timestamp. The next
+`sync` asks the forge again and can keep the installed asset offline. A change
+to the verification policy or other installation settings that requires a
+fresh install prevents that reuse.
 
 A release remote's [stamp](#materialization) records the asset by the
 repository, release, and asset IDs its forge assigned. An asset deleted and

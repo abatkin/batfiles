@@ -248,6 +248,157 @@ fn a_dry_run_resolves_the_release_and_downloads_nothing() {
 }
 
 #[test]
+fn a_preview_refreshes_the_lookup_when_the_payload_is_unchanged() {
+    let forge = ForgeServer::http(vec![ForgeAsset::new(100, ARCHIVE, &archive(FIRST))]);
+    let tree = Tree::new();
+    tree.write_manifest(&manifest(&forge, "none", ARCHIVE_REMOTE));
+    sync(&tree).assert().success();
+    age_resolutions(&tree);
+
+    forge.forget();
+    sync(&tree).arg("--dry-run").assert().success();
+    assert!(!forge.asked().is_empty());
+    assert!(!forge.downloaded(100));
+
+    forge.forget();
+    sync(&tree).assert().success();
+    assert!(forge.asked().is_empty(), "the preview renewed the entry");
+    assert_eq!(runs(&tree), 1);
+}
+
+#[test]
+fn a_file_upgrade_preview_preserves_the_installed_release_offline() {
+    preview_upgrade(FILE_REMOTE, FILE, FIRST.as_bytes(), SECOND.as_bytes());
+}
+
+#[test]
+fn an_archive_upgrade_preview_preserves_the_installed_release_offline() {
+    preview_upgrade(ARCHIVE_REMOTE, ARCHIVE, &archive(FIRST), &archive(SECOND));
+}
+
+fn preview_upgrade(remote: &str, name: &str, first: &[u8], second: &[u8]) {
+    let assets = |id, bytes: &[u8]| {
+        let mut assets = vec![ForgeAsset::new(id, name, bytes)];
+        if name == FILE {
+            assets.push(checksums(id + 100, bytes, name));
+        }
+        assets
+    };
+    let forge = ForgeServer::http(assets(100, first));
+    let tree = Tree::new();
+    tree.write_manifest(&manifest(&forge, "none", remote));
+    sync(&tree).assert().success();
+    let dest = materialization(&tree);
+    let tool = if name == FILE {
+        dest.clone()
+    } else {
+        dest.join("bin/tool")
+    };
+    let bytes = || fs::read_to_string(&tool).expect("installed tool");
+    let cache = || fs::read_to_string(tree.path("cache/releases.toml")).expect("release cache");
+    let before = stamp_text(&tree);
+    assert_eq!(bytes(), FIRST);
+    assert_eq!(runs(&tree), 1);
+    age_resolutions(&tree);
+    let aged = cache();
+    assert!(aged.contains("id = 100"));
+    let unchanged = || {
+        assert_eq!(bytes(), FIRST);
+        assert_eq!(stamp_text(&tree), before);
+        assert_eq!(runs(&tree), 1);
+        assert_eq!(cache(), aged);
+    };
+    let offline = || {
+        let stderr = stderr_of(&sync(&tree).arg("-v").assert().success());
+        assert!(stderr.contains("could not be refreshed"), "{stderr}");
+        assert!(
+            stderr.contains(&format!("unchanged {}", display(&dest))),
+            "{stderr}"
+        );
+        sync(&tree).arg("--refresh-remotes").assert().failure();
+        unchanged();
+    };
+
+    let corrupted = || {
+        let mut bytes = second.to_vec();
+        bytes[0] ^= 1;
+        bytes
+    };
+    forge.update(|list| {
+        *list = assets(101, second);
+        list[0].served = Some(corrupted());
+    });
+    forge.forget();
+    let stderr = stderr_of(&sync(&tree).arg("--dry-run").assert().success());
+    assert!(
+        stderr.contains(&format!("would refetch {}", display(&dest))),
+        "{stderr}"
+    );
+    let requests = forge.asked();
+    assert!(!requests.is_empty());
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.target.contains("/releases/assets/"))
+    );
+    unchanged();
+    forge.offline(offline);
+
+    let stderr = stderr_of(&sync(&tree).assert().failure());
+    assert!(stderr.contains("the forge's digest"), "{stderr}");
+    assert!(forge.downloaded(101));
+    unchanged();
+    forge.offline(offline);
+
+    forge.update(|list| list[0].served = None);
+    forge.forget();
+    sync(&tree).assert().success();
+    assert!(forge.downloaded(101));
+    assert_eq!(bytes(), SECOND);
+    assert!(stamp_text(&tree).contains("id = 101"));
+    assert!(cache().contains("id = 101"));
+    assert_eq!(runs(&tree), 2);
+    forge.forget();
+    sync(&tree).assert().success();
+    assert!(forge.asked().is_empty());
+    assert_eq!(runs(&tree), 2);
+
+    // A forced refresh verifies the same asset again, even with a fresh cache.
+    forge.update(|list| list[0].served = Some(corrupted()));
+    let stderr = stderr_of(&sync(&tree).arg("--refresh-remotes").assert().failure());
+    assert!(stderr.contains("the forge's digest"), "{stderr}");
+    assert!(forge.downloaded(101));
+    assert_eq!(bytes(), SECOND);
+    assert_eq!(runs(&tree), 2);
+}
+
+#[test]
+fn a_preview_with_a_new_pin_cannot_fall_back_on_the_old_installation() {
+    let forge = ForgeServer::http(vec![ForgeAsset::new(100, ARCHIVE, &archive(FIRST))]);
+    let tree = Tree::new();
+    tree.write_manifest(&manifest(&forge, "none", ARCHIVE_REMOTE));
+    sync(&tree).assert().success();
+    let before = stamp_text(&tree);
+    age_resolutions(&tree);
+
+    // The pin changes the required installation without changing the lookup fingerprint.
+    let replacement = archive(SECOND);
+    forge.update(|assets| assets[0] = ForgeAsset::new(101, ARCHIVE, &replacement));
+    let pinned = format!(
+        r#"{ARCHIVE_REMOTE}
+sha256 = "{}""#,
+        sha256(&replacement)
+    );
+    tree.write_manifest(&manifest(&forge, "none", &pinned));
+    sync(&tree).arg("--dry-run").assert().success();
+    forge.stop();
+    let stderr = stderr_of(&sync(&tree).assert().failure());
+    assert!(stderr.contains("/releases/assets/101"), "{stderr}");
+    assert_eq!(stamp_text(&tree), before);
+    assert_eq!(runs(&tree), 1);
+}
+
+#[test]
 fn a_bad_replacement_keeps_the_installation_until_valid_bytes_arrive() {
     let forge = ForgeServer::http(vec![ForgeAsset::new(101, ARCHIVE, &archive(FIRST))]);
     let tree = Tree::new();
