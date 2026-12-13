@@ -266,7 +266,7 @@ fn integration_of(owner: &str, version: &str) -> String {
 
 /// The releases guide's example, against a loopback forge standing in for github.com, through a
 /// first install, a sync with nothing new, a sync before the cached release is stale, a forced
-/// refresh that installs the new release, and a pinned tag. Its symlink needs Unix.
+/// refresh that installs the new release, a forced refresh of the same release, and a pinned tag. Its symlink needs Unix.
 #[cfg(unix)]
 #[test]
 fn the_releases_guide_installs_a_tool_and_follows_its_releases() {
@@ -274,10 +274,7 @@ fn the_releases_guide_installs_a_tool_and_follows_its_releases() {
         include_str!("../../docs/guides/releases.md"),
         RELEASES_GUIDE_EXAMPLES,
     );
-    let forge = ForgeServer::http_releases(vec![
-        fzf_release("junegunn", "0.60.0", 101),
-        fzf_release("junegunn", "0.65.2", 111),
-    ]);
+    let forge = ForgeServer::http_releases(vec![fzf_release("junegunn", "0.65.2", 101)]);
     let tree = Tree::new();
     tree.write_manifest(&on_loopback_forge(&forge, guide[0]));
     let sync = |args: &[&str]| {
@@ -313,19 +310,28 @@ fn the_releases_guide_installs_a_tool_and_follows_its_releases() {
     sync(&["--refresh-remotes"]);
     assert_eq!(installed(), integration_of("junegunn", "0.66.0"));
 
+    fs::remove_file(&integration).expect("the shell integration");
+    sync(&["--refresh-remotes"]);
+    assert_eq!(
+        installed(),
+        integration_of("junegunn", "0.66.0"),
+        "refetching the same release did not run fzf-shell"
+    );
+
     let pinned = guide[1];
-    assert!(pinned.contains("tag = \"v0.60.0\""), "{pinned}");
+    assert!(pinned.contains("tag = \"v0.65.2\""), "{pinned}");
     tree.write_manifest(&format!(
         "{}\n{}",
         on_loopback_forge(&forge, pinned),
         &guide[0][guide[0].find("[[actions]]").expect("the guide's actions")..]
     ));
     sync(&[]);
-    assert_eq!(installed(), integration_of("junegunn", "0.60.0"));
+    assert_eq!(installed(), integration_of("junegunn", "0.65.2"));
 }
 
 /// The releases guide's fork: a variable names the repository's owner, and a machine value
-/// switches it, and back again from the release cache.
+/// switches it, and back again with the original's release from the cache and its archive
+/// downloaded again.
 #[cfg(unix)]
 #[test]
 fn the_releases_guide_follows_a_fork_named_by_a_variable() {
@@ -359,6 +365,10 @@ fn the_releases_guide_follows_a_fork_named_by_a_variable() {
             .iter()
             .all(|asked| asked.target.contains("/releases/assets/")),
         "the original's release was asked about again: {asked:?}"
+    );
+    assert!(
+        forge.downloaded(101),
+        "the original's archive was not downloaded again"
     );
 }
 

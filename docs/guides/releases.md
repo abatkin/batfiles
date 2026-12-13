@@ -42,8 +42,10 @@ anything. Leave `asset` out to let batfiles
 [choose a build for the host](../repoformat.md#selecting-an-asset-for-the-host)
 from its name; name it when the choice must not change.
 
-The `run` action follows the remote, so its command runs on the first `sync`
-and again only when a new release is installed.
+The `run` action follows the remote, so its command runs whenever the remote
+is fetched: on the first `sync`, whenever a new release is installed, and
+whenever `sync --refresh-remotes` fetches it again, even when the release has
+not changed.
 
 ## Install and upgrade
 
@@ -70,16 +72,18 @@ batfiles sync --refresh-remotes
 ```
 
 [`--refresh-remotes`](../commands/sync.md#sync) asks GitHub again and fetches
-the asset again even if nothing changed, and fails if GitHub cannot be asked.
+the asset again even if nothing changed, so `fzf-shell` runs again too, and it
+fails if GitHub cannot be asked.
 Without it, a `sync` that cannot reach GitHub keeps what is installed and warns
 with the age of the answer it used.
 
 ## How the asset is checked
 
 The asset's bytes are [verified](../repoformat.md#verifying-a-release-asset)
-before anything is unpacked. GitHub publishes a SHA-256 digest for each asset,
-and the bytes must match it. Two more checks can be added, and every check that
-applies must agree:
+before anything is unpacked. GitHub lists a SHA-256 digest for the assets of
+recent releases, and the bytes must match it. Releases from before GitHub
+listed digests have none, so their assets need one of the two checks below.
+Every check that applies must agree:
 
 - `checksums` names a checksum file in the same release, such as
   `checksums = "fzf_*_checksums.txt"`, and the asset's entry in it must match.
@@ -87,7 +91,8 @@ applies must agree:
   pair it with a `tag`; on a remote that follows the latest release, it fails
   the first `sync` after a new release until you update it.
 
-An asset nothing vouches for is never downloaded. `verify = "packslip"`, which
+An asset nothing vouches for is never downloaded: `sync` fails and says so.
+`verify = "packslip"`, which
 checks a signed release bundle, is accepted in a manifest, but this build
 verifies no bundle: such a remote fails before anything is downloaded.
 
@@ -108,13 +113,15 @@ a remote for a tool you want kept current.
 ```toml
 [remotes.fzf]
 type = "archive"
-release = { repo = "junegunn/fzf", tag = "v0.60.0", asset = "fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz" }
+release = { repo = "junegunn/fzf", tag = "v0.65.2", asset = "fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz" }
 ```
 
 Write the tag exactly as the project names it, `v` included. Changing it
 installs that release on the next `sync`; removing it follows the latest again.
 `tag` is a template, so a variable can hold it, as `tag = "v${fzf_version}"`,
-but a tag that is written always pins: no value of it means "the latest".
+but a tag that is written always pins: no value of it means "the latest". A
+pinned release that is older than GitHub's asset digests also needs
+[`checksums` or `sha256`](#how-the-asset-is-checked).
 
 ## Follow a fork
 
@@ -137,8 +144,11 @@ batfiles vars set fzf_owner my-fork
 The next `sync` resolves the fork's latest release and installs its asset in
 place of the original's, and `fzf-shell` runs. The fork must publish assets the
 pattern matches. The release cache keeps an answer for each repository, so
-`vars unset fzf_owner` switches back with no request while the original's is
-fresh. See [variable precedence](../environment.md#variable-precedence).
+`vars unset fzf_owner` switches back without asking GitHub about the original's
+release while its entry is fresh. The cache holds what GitHub answered, not the
+asset, so the next `sync` still downloads the original's archive again, in
+place of the fork's, and `fzf-shell` runs. See
+[variable precedence](../environment.md#variable-precedence).
 
 ## Private repositories and other forges
 
@@ -207,7 +217,7 @@ Delete the variable along with the URL. The rest maps across as follows:
 - **`cache`.** A release is resolved again after a day; see
   [resolving a release](../repoformat.md#resolving-a-release). To check sooner,
   use `sync --refresh-remotes`, not `--refresh-vars`.
-- **A pin on one machine.** `vars set fzf_tag v0.60.0` used to pin one machine
+- **A pin on one machine.** `vars set fzf_tag v0.65.2` used to pin one machine
   while the others followed the latest. A `tag` pins every machine that reads
   it, so pin in the manifest, or keep the pinned remote behind a
   [condition](../repoformat.md#a-remotes-condition).
