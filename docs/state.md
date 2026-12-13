@@ -9,7 +9,7 @@ and defaults are defined by [location precedence](environment.md#location-select
 | [`disabled.toml`](#disabledtoml-disabled-actions-and-groups) | Config | Persistent action/group choices | Clears choices |
 | [`vars.toml`](#varstoml-machine-local-variables) | Config | Machine variable values | Clears values |
 | [`dynamic-vars.toml`](#dynamic-varstoml-dynamic-variable-cache) | Cache | Captured command results and release tags | Yes; regenerated |
-| [`releases.toml`](#releasestoml-release-cache) | Cache | What each release remote's source last resolved to | Yes; resolved again |
+| [`releases.toml`](#releasestoml-release-cache) | Cache | Saved release resolutions | Yes; resolved again |
 | [`run.lock`](#run-lock) | Cache | Empty advisory-lock file | Only while no run is active |
 | [`runs.toml`](#runstoml-run-action-history) | State | When actions and remotes last changed, and when each stateful `run` action last succeeded | Yes; stateful `run` commands run again and `every` intervals restart |
 | [`remotes/<id>.batfiles-source`](#materialization-stamps) | Leaf repository | What a file or archive remote's materialization was fetched from | No; `sync` refuses the materialization until it is moved aside |
@@ -249,10 +249,9 @@ Dry runs run commands and save captures on the same terms.
 
 ## `releases.toml`: release cache
 
-Stores what each [release source](repoformat.md#release-sources) last resolved
-to, so that a `sync` need not ask the forge again; the
-[resolving rules](repoformat.md#resolving-a-release) decide when an entry is
-used.
+Stores [release source](repoformat.md#release-sources) resolutions for reuse
+by `sync`. The [resolving rules](repoformat.md#resolving-a-release) decide
+when an entry is used.
 
 ### Schema
 
@@ -320,11 +319,15 @@ not be asked.
 ### Lifecycle
 
 A missing file is an empty cache. The file is written only when a forge
-answered, in dry runs too, and nothing else removes an entry. A remote whose
-materialization then fails keeps the entries it had before the run, so a later
-run does not fall back on an answer that was never installed. Deleting the file
-is always safe: the next `sync` asks each forge again, which counts against its
-rate limit.
+answered. A dry run can save a first lookup or refresh an entry. When it
+previews a different payload, it preserves the entry and its `resolved-at` if
+that entry still matches the installation and its stamp for the current
+declaration.
+
+A remote whose materialization fails keeps the entries it had before the run,
+so a later run does not fall back on the failed replacement. Only writing the
+cache can evict entries. You can safely delete the file. The next `sync` asks
+each forge again, which counts against its rate limit.
 
 ## `runs.toml`: run-action history
 

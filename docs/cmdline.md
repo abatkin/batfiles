@@ -282,8 +282,9 @@ reports show their resolved values.
 Dynamic commands are arbitrary programs and can themselves change files or
 contact the network, and their captures are saved in the cache. A
 [release source](repoformat.md#resolving-a-release) is resolved through its
-forge in a dry run too, and the answer is saved in the release cache, though
-no asset is downloaded. A
+forge in a dry run too, without downloading assets. A first lookup is cached.
+When a preview proposes a replacement, it keeps the cached resolution that
+matches the installed tool and its stamp. A
 [`run` action's](actions/run.md#dry-runs) command is never launched, and
 `runs.toml` is left untouched.
 

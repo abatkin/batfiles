@@ -145,7 +145,7 @@ pub(crate) fn materialize(
                     };
                     let (url, origin) = source(declared, &fields, releases, &client, &fetching)?;
                     let wanted = Stamp::file(remote, url, sha256, origin.stamp());
-                    fetch(&fetching, wanted, &origin, None, None)
+                    fetch(&fetching, wanted, &origin, releases, None, None)
                         .inspect_err(|_| releases.revert(id))?
                 }
                 Remote::Archive(remote) => {
@@ -160,7 +160,7 @@ pub(crate) fn materialize(
                     let wanted = Stamp::archive(remote, url, sha256, origin.stamp());
                     let filter = EntryFilter::new(remote.include.as_ref(), remote.exclude.as_ref());
                     let executable = ExecutableFilter::new(remote.executable.as_ref());
-                    fetch(&fetching, wanted, &origin, filter, executable)
+                    fetch(&fetching, wanted, &origin, releases, filter, executable)
                         .inspect_err(|_| releases.revert(id))?
                 }
             };
@@ -303,6 +303,7 @@ fn fetch(
     fetching: &Fetching<'_>,
     mut wanted: Stamp,
     origin: &Origin<'_>,
+    releases: &mut Releases<'_>,
     mut filter: Option<EntryFilter<'_>>,
     mut executable: Option<ExecutableFilter<'_>>,
 ) -> Result<bool, Error> {
@@ -398,6 +399,16 @@ fn fetch(
             stamp: stamp.clone(),
             source: Box::new(error),
         })?;
+    } else if replacing
+        && let Origin::Release { source, .. } = origin
+        && let Some(payload) = releases.previous_payload(id)
+        && let Some(release) = wanted.release_mut()
+    {
+        // Only keep a fallback that would leave this installation unchanged offline.
+        *release = ReleaseStamp::new(source, &payload);
+        if recorded.as_ref() == Some(&wanted) {
+            releases.revert(id);
+        }
     }
 
     let verb = match (&wanted, replacing) {

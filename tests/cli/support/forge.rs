@@ -143,9 +143,23 @@ impl ForgeServer {
         let origin = format!("http://{}", server.server_addr());
         let state = Arc::new(Mutex::new(State::new(releases, None)));
         let asked = Arc::new(Mutex::new(Vec::new()));
+        let mut forge = Self {
+            origin,
+            state,
+            asked,
+            http: None,
+        };
+        forge.serve(server);
+        forge
+    }
+
+    fn serve(&mut self, server: Arc<tiny_http::Server>) {
         let worker = {
-            let (server, state, asked) =
-                (Arc::clone(&server), Arc::clone(&state), Arc::clone(&asked));
+            let (server, state, asked) = (
+                Arc::clone(&server),
+                Arc::clone(&self.state),
+                Arc::clone(&self.asked),
+            );
             std::thread::spawn(move || {
                 for request in server.incoming_requests() {
                     let authorization = request
@@ -160,12 +174,21 @@ impl ForgeServer {
                 }
             })
         };
-        Self {
-            origin,
-            state,
-            asked,
-            http: Some((server, worker)),
-        }
+        self.http = Some((server, worker));
+    }
+
+    /// Stop the HTTP forge during the check, then resume on the same port.
+    #[cfg(unix)]
+    pub(crate) fn offline(&mut self, check: impl FnOnce()) {
+        let (server, worker) = self.http.take().expect("an HTTP forge");
+        let address = server.server_addr().to_ip().expect("a TCP listener");
+        server.unblock();
+        worker.join().expect("the HTTP worker");
+        drop(server);
+        check();
+        self.serve(Arc::new(
+            tiny_http::Server::http(address).expect("restart the forge"),
+        ));
     }
 
     /// A forge over HTTPS, with a certificate `authority` issues, serving `assets` as release
