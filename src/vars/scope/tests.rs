@@ -788,7 +788,6 @@ fn an_uncaptured_read_is_followed_in_the_scope_that_read_it() {
         .expect("evaluated")
         .dynamic = Some(ResolvedDynamicVar {
         value: None,
-        kind: "command",
         state: DynamicValueState::Stale {
             age: std::time::Duration::ZERO,
             marked: true,
@@ -878,11 +877,11 @@ fn a_failed_field_names_itself_and_chains_to_a_dependency_or_lists_what_it_read(
     let invalid = TemplateError::Invalid(crate::manifest::check::ValueError::MalformedUrl);
     let reads = BTreeSet::from(["host".to_owned(), "base".to_owned()]);
     assert_eq!(
-        NoValue::field("github-url", &invalid, &reads).to_string(),
-        "github-url resolves to a value that is not a valid URL (reads `base`, `host`)"
+        NoValue::field("url", &invalid, &reads).to_string(),
+        "url resolves to a value that is not a valid URL (reads `base`, `host`)"
     );
     assert_eq!(
-        NoValue::field("github-url", &invalid, &BTreeSet::new()).to_string(),
-        "github-url resolves to a value that is not a valid URL"
+        NoValue::field("url", &invalid, &BTreeSet::new()).to_string(),
+        "url resolves to a value that is not a valid URL"
     );
 }

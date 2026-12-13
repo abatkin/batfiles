@@ -13,15 +13,17 @@ reference that defines it.
 | Condition | A `when` or `unless` expression over variables and host facts that decides whether an action or remote takes part in a run. See [conditions](repoformat.md#conditions). |
 | Destination home | The directory `~` names in a `dest`: your home directory unless `--home-dir` or `BATFILES_HOME` chooses another. See [location selection](environment.md#location-selection). |
 | Dry run | A preview, with `--dry-run`, that reports intended work without changing installed content. See [dry-run behavior](cmdline.md#dry-run-behavior). |
-| Dynamic variable | A variable whose value is captured, by running a command or looking up a GitHub repository's latest release, and cached between runs. See [dynamic variables](repoformat.md#dynamic-variables). |
+| Dynamic variable | A variable whose value is captured by running a command, and cached between runs. See [dynamic variables](repoformat.md#dynamic-variables). |
+| Forge | A server with GitHub's release API, such as github.com or a GitHub Enterprise Server, that a release source asks. See [forges](repoformat.md#forges). |
 | Group | A name shared by actions so they can be applied, skipped, or disabled together. See [groups](repoformat.md#groups). |
 | Trigger | When a `run` action's command runs: always, at bootstrap, once, on an interval, or after something it follows changed. See [triggers](actions/run.md#triggers). |
 | Inclusion | An `include-remote` action, which runs actions from a remote's own manifest. Its `id` prefixes their addresses. See [`include-remote`](actions/include-remote.md#include-remote). |
 | Leaf | Your own dotfiles repository: the one whose `batfiles.toml` a command reads. See [repository layout](repoformat.md#repository-layout). |
-| Machine state | Choices and caches stored on one machine, outside any repository: `vars.toml`, `disabled.toml`, the dynamic-variable cache, and the `run`-action history. See [state files](state.md). |
+| Machine state | Choices and caches stored on one machine, outside any repository: `vars.toml`, `disabled.toml`, the dynamic-variable and release caches, and the `run`-action history. See [state files](state.md). |
 | Manifest | A repository's `batfiles.toml`. See [repository format](repoformat.md). |
 | Materialize | Fetch or update a remote into `remotes/<id>` in the leaf. Only `sync` does this. See [materialization](repoformat.md#materialization). |
 | Partial plan | A dry run that could not read some included actions because their remote has not been materialized yet. See [plan completeness](cmdline.md#plan-completeness). |
+| Release source | A file or archive remote's `release`: a repository on a forge whose latest or tagged release supplies one verified asset. See [release sources](repoformat.md#release-sources). |
 | Remote | A Git repository, file, or archive declared under `[remotes]`, used as a source of files or for an inclusion. See [remotes](repoformat.md#remotes). |
 | Seed | Content installed once and then allowed to diverge: copies and downloads. Later runs keep it unless you refresh it. See [seeds](safety.md#seeds-do-not-replace-and-so-do-not-refuse). |
 | Template | A field value containing `${...}` expressions, such as a per-machine `dest` or download URL. See [templates](repoformat.md#templates). |

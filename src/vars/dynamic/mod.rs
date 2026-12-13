@@ -1,10 +1,8 @@
-//! Resolve dynamic variables by running commands, looking up releases, or reading
-//! `dynamic-vars.toml`. Commands may have side effects; both kinds capture during dry runs too.
-//! See [command execution](../../../docs/environment.md#how-dynamic-commands-are-run).
+//! Resolve dynamic variables by running their commands, or by reading `dynamic-vars.toml`.
+//! Commands may have side effects, and capture during dry runs too. See [command execution](../../../docs/environment.md#how-dynamic-commands-are-run).
 
 mod cache;
 mod command;
-mod lookup;
 mod resolve;
 
 use std::borrow::Cow;
@@ -33,14 +31,11 @@ use crate::manifest::remote::Remote;
 use crate::manifest::remote::Tree;
 use crate::manifest::template::{EnvAccess, TemplateString};
 use crate::manifest::trigger::RunCommand;
-use crate::manifest::vars::{CasePayload, CommandSpec, DynamicSource, DynamicVarSpec, VarSpec};
+use crate::manifest::vars::{CasePayload, CommandSpec, DynamicVarSpec, VarSpec};
 use crate::output::Reporter;
 use crate::vars::cases::{Case, CaseDeclaration, Payload};
 use crate::vars::name::VarName;
 use crate::vars::scope::{NoValue, VarScope, VarValue};
-
-/// `github-url`'s default.
-const DEFAULT_GITHUB_URL: &str = "https://github.com";
 
 /// Resolve each resolution of a dynamic declaration at most once per command, sharing it across
 /// inclusions whose fields resolve alike. Scopes share one resolver by handle; each evaluates
@@ -96,8 +91,7 @@ pub(crate) struct DynamicDeclaration {
 impl DynamicDeclaration {
     /// What the declaration resolves to in `scope`, its declaring scope, with the variables its
     /// fields read directly. Each field is evaluated there against `host`, reading `env` as
-    /// `env` permits, in order: `command` or each of its elements, or `github-release` then
-    /// `github-url`. The first that fails leaves the declaration with no value and no capture.
+    /// `env` permits, in order: `command`, or each of its elements. The first that fails leaves the declaration with no value and no capture.
     /// Otherwise the resolution is captured once per command, then served from the resolver's
     /// memo.
     ///
@@ -118,7 +112,6 @@ impl DynamicDeclaration {
             Ok(capture) => self.resolver.resolve(self, capture),
             Err(reason) => ResolvedDynamicVar {
                 value: None,
-                kind: self.kind(),
                 state: DynamicValueState::Missing(MissingValueReason::FieldFailed(reason)),
             },
         };
@@ -135,64 +128,27 @@ impl DynamicDeclaration {
 
     /// Every template field, in evaluation order.
     fn templates(&self) -> Vec<&TemplateString> {
-        match &self.spec.source {
-            DynamicSource::Command(command) => command.command.parts().iter().collect(),
-            DynamicSource::GithubRelease(release) => std::iter::once(&release.repository)
-                .chain(&release.github_url)
-                .collect(),
-        }
-    }
-
-    /// The field naming the declaration's source: `command` or `github-release`.
-    fn kind(&self) -> &'static str {
-        match &self.spec.source {
-            DynamicSource::Command(_) => "command",
-            DynamicSource::GithubRelease(_) => "github-release",
-        }
+        self.spec.command.parts().iter().collect()
     }
 
     /// The capture the declaration's fields resolve to through `fields`, or why the first that
     /// fails has no value.
     fn capture(&self, fields: &mut Fields<'_, '_>) -> Result<Capture<'_>, NoValue> {
-        Ok(match &self.spec.source {
-            DynamicSource::Command(source) => {
-                let mut part = |template: &TemplateString| {
-                    fields.evaluate("command", template, ValueRule::Text)
-                };
-                let command = match &source.command {
-                    RunCommand::Shell(line) => CommandSpec::Shell(part(line)?),
-                    RunCommand::Args(args) => {
-                        CommandSpec::Args(args.iter().map(part).collect::<Result<_, _>>()?)
-                    }
-                };
-                Capture::Command {
-                    spec: ResolvedCommand {
-                        command,
-                        capture: source.capture,
-                        command_timeout: source.command_timeout,
-                    },
-                    cwd: &self.source.root,
-                }
+        let mut part =
+            |template: &TemplateString| fields.evaluate("command", template, ValueRule::Text);
+        let command = match &self.spec.command {
+            RunCommand::Shell(line) => CommandSpec::Shell(part(line)?),
+            RunCommand::Args(args) => {
+                CommandSpec::Args(args.iter().map(part).collect::<Result<_, _>>()?)
             }
-            DynamicSource::GithubRelease(release) => {
-                let repository = fields.evaluate(
-                    "github-release",
-                    &release.repository,
-                    ValueRule::GithubRepository,
-                )?;
-                let host = match &release.github_url {
-                    Some(url) => {
-                        let url = fields.evaluate("github-url", url, ValueRule::ReleaseHost)?;
-                        url.strip_suffix('/').unwrap_or(&url).to_owned()
-                    }
-                    None => DEFAULT_GITHUB_URL.to_owned(),
-                };
-                Capture::Lookup {
-                    repository,
-                    host,
-                    timeout: release.timeout,
-                }
-            }
+        };
+        Ok(Capture {
+            spec: ResolvedCommand {
+                command,
+                capture: self.spec.capture,
+                command_timeout: self.spec.command_timeout,
+            },
+            cwd: &self.source.root,
         })
     }
 
@@ -311,7 +267,7 @@ impl DynamicVarResolver {
                 let value = match spec {
                     VarSpec::Static(value) => VarValue::written(value),
                     VarSpec::Dynamic(spec) => {
-                        if refused.is_some() && matches!(spec.source, DynamicSource::Command(_)) {
+                        if refused.is_some() {
                             unrun.push(format!("`{name}`"));
                             return None;
                         }
@@ -324,14 +280,12 @@ impl DynamicVarResolver {
                                 when: case.when.clone(),
                                 payload: match &case.payload {
                                     CasePayload::Value(value) => Payload::Value(value.clone()),
-                                    CasePayload::Dynamic(spec) => match (&refused, &spec.source) {
-                                        (Some(remote), DynamicSource::Command(_)) => {
-                                            Payload::Refused {
-                                                declaration: declaration(spec),
-                                                remote: remote.clone(),
-                                            }
-                                        }
-                                        _ => Payload::Dynamic(declaration(spec)),
+                                    CasePayload::Dynamic(spec) => match &refused {
+                                        Some(remote) => Payload::Refused {
+                                            declaration: declaration(spec),
+                                            remote: remote.clone(),
+                                        },
+                                        None => Payload::Dynamic(declaration(spec)),
                                     },
                                 },
                             })
@@ -418,7 +372,6 @@ impl DynamicVarResolver {
                 Err(error) => {
                     return ResolvedDynamicVar {
                         value: None,
-                        kind: pending.capture.kind(),
                         state: DynamicValueState::Missing(MissingValueReason::CaptureFailed(
                             error.to_string(),
                         )),

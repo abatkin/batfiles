@@ -1,26 +1,23 @@
 # Install a tool from GitHub releases
 
-Many tools publish their builds as GitHub release assets. Batfiles can install
-the latest release and keep it current: a `github-release` variable holds the
-latest release's tag, and a template builds the download URL from it, so a new
-release arrives on the next `sync` with no edit to your manifest.
+Many tools publish their builds as GitHub release assets. A file or archive
+remote with a [`release`](../repoformat.md#release-sources) follows a
+repository's releases: `sync` asks GitHub for the latest release, picks the
+asset you name, verifies its bytes, and installs it. A new release arrives on a
+later `sync` with no edit to your manifest.
 
-The example installs [fzf](https://github.com/junegunn/fzf) on Linux, links it
-onto your `PATH`, and regenerates its shell integration whenever it changes.
-The link is a symlink action, which needs Unix. Asset names differ from project
-to project; look at a release's assets to see how yours spells its version,
-operating system, and architecture.
+The example installs [fzf](https://github.com/junegunn/fzf) on Linux, on
+`x86_64` or `aarch64`, links it onto your `PATH`, and regenerates its shell
+integration whenever it changes. The link is a symlink action, which needs
+Unix. Asset names differ from project to project; look at a release's assets to
+see how yours spells its operating system and architecture.
 
-## Declare the release and its download
+## Declare the release
 
 ```toml
-[vars.fzf_tag]
-github-release = "junegunn/fzf"
-cache = "1d"
-
 [remotes.fzf]
 type = "archive"
-url = "https://github.com/junegunn/fzf/releases/download/${fzf_tag}/fzf-${fzf_tag.substring(1)}-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz"
+release = { repo = "junegunn/fzf", asset = "fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz" }
 
 [[actions]]
 type = "symlink"
@@ -34,14 +31,19 @@ command = "mkdir -p ~/.config/fzf && ~/.local/bin/fzf --zsh > ~/.config/fzf/init
 trigger = { after = "@fzf" }
 ```
 
-`fzf_tag` is the tag of the repository's latest release exactly as GitHub names
-it, such as `v0.65.2`. fzf's asset names leave out the `v`, which
-`${fzf_tag.substring(1)}` removes, and say `amd64` where batfiles'
-[`facts.arch`](../environment.md#host-facts) says `x86_64`, which the dictionary
-translates. Batfiles never guesses an asset's name: the template spells it.
+`repo` names the repository as `OWNER/REPO`. With no `tag`, the remote follows
+the latest release, which is never a draft or a prerelease. `asset` matches
+exactly one of the release's assets by name. fzf names its Linux builds like
+`fzf-0.65.2-linux_amd64.tar.gz`: the `*` stands for the version, so the pattern
+fits every release, and the dictionary translates batfiles'
+[`facts.arch`](../environment.md#host-facts) into fzf's `amd64` or `arm64`. On
+any other architecture the template fails and `sync` stops before it installs
+anything. Leave `asset` out to let batfiles
+[choose a build for the host](../repoformat.md#selecting-an-asset-for-the-host)
+from its name; name it when the choice must not change.
 
 The `run` action follows the remote, so its command runs on the first `sync`
-and again only when a new release is downloaded.
+and again only when a new release is installed.
 
 ## Install and upgrade
 
@@ -49,100 +51,182 @@ and again only when a new release is downloaded.
 batfiles sync
 ```
 
-The first `sync` looks the tag up, downloads and unpacks the archive under
-`remotes/fzf`, links `~/.local/bin/fzf`, and runs `fzf-shell`. The tag is cached
-for a day (`cache = "1d"`), so later runs make no request until it is stale.
-When a new release is published, the next `sync` after the cached tag expires
-resolves a new URL, downloads it, and runs `fzf-shell` again. To check now:
+The first `sync` [resolves the release](../repoformat.md#resolving-a-release)
+through GitHub's API, downloads the asset, checks it, unpacks it under
+`remotes/fzf`, links `~/.local/bin/fzf`, and runs `fzf-shell`. The remote's
+[stamp](../state.md#materialization-stamps), `remotes/fzf.batfiles-source`,
+records the release and asset it installed and what verified them.
+
+What GitHub answered is kept in the [release
+cache](../state.md#releasestoml-release-cache) for a day, so later runs ask
+nothing until it is stale; while the asset is the one installed, `sync`
+[keeps the materialization](../repoformat.md#materialization) and `fzf-shell`
+does not run. Once the cache is stale, `sync` asks again; when a new release
+has been published, it installs that release's asset and runs `fzf-shell`
+again. To check for a new release now, rather than waiting out the day:
 
 ```sh
-batfiles sync --refresh-vars
-batfiles vars list
+batfiles sync --refresh-remotes
 ```
 
-`vars list` shows the tag and where it came from, such as
-`fzf_tag = "v0.65.2" (batfiles.toml, github-release)`.
+[`--refresh-remotes`](../commands/sync.md#sync) asks GitHub again and fetches
+the asset again even if nothing changed, and fails if GitHub cannot be asked.
+Without it, a `sync` that cannot reach GitHub keeps what is installed and warns
+with the age of the answer it used.
 
-A lookup is a network request, made whenever the cached tag is stale by any
-command that resolves variables, including a dry run. When it fails, as it does offline, the
-last cached tag is used, with a warning; with nothing cached, the variable has
-no value, `vars list` shows why, and the download fails. See
-[how a lookup is made](../environment.md#how-github-release-lookups-are-made).
+## How the asset is checked
+
+The asset's bytes are [verified](../repoformat.md#verifying-a-release-asset)
+before anything is unpacked. GitHub publishes a SHA-256 digest for each asset,
+and the bytes must match it. Two more checks can be added, and every check that
+applies must agree:
+
+- `checksums` names a checksum file in the same release, such as
+  `checksums = "fzf_*_checksums.txt"`, and the asset's entry in it must match.
+- The remote's `sha256` pins one asset's digest. A pin matches one release, so
+  pair it with a `tag`; on a remote that follows the latest release, it fails
+  the first `sync` after a new release until you update it.
+
+An asset nothing vouches for is never downloaded. `verify = "packslip"`, which
+checks a signed release bundle, is accepted in a manifest, but this build
+verifies no bundle: such a remote fails before anything is downloaded.
 
 ## Why a remote upgrades and a download action does not
 
-A [file or archive remote](../repoformat.md#materialization) refetches whenever
-its resolved URL changes, so it follows the tag. A
-[`fetch-archive`](../actions/fetch-archive.md) or
-[`fetch-file`](../actions/fetch-file.md) action is a *seed*: once installed it
-is kept, and a new URL does not replace it. With a seed, the variable means "the
-latest release when this machine was set up", until
+A [file or archive remote](../repoformat.md#materialization) installs again
+whenever its release resolves to a different asset, so it follows the releases.
+[`fetch-archive`](../actions/fetch-archive.md) and
+[`fetch-file`](../actions/fetch-file.md) actions take a URL rather than a
+release, and are *seeds*: once installed, they are kept until
 [`--refresh-content`](../safety.md#refreshing-seeds) reinstalls every seed. Use
 a remote for a tool you want kept current.
 
-## Pin a version on one machine
+## Pin an exact tag
 
-A machine value overrides the lookup, so one machine can stay on a known
-version while others follow the latest:
+`tag` names one release, and the remote stays on it:
 
-```sh
-batfiles vars set fzf_tag v0.60.0
+```toml
+[remotes.fzf]
+type = "archive"
+release = { repo = "junegunn/fzf", tag = "v0.60.0", asset = "fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz" }
 ```
 
-Use `--var fzf_tag=v0.60.0` for one run instead, or `vars unset fzf_tag` to
-follow the latest again. See
-[variable precedence](../environment.md#variable-precedence).
+Write the tag exactly as the project names it, `v` included. Changing it
+installs that release on the next `sync`; removing it follows the latest again.
+`tag` is a template, so a variable can hold it, as `tag = "v${fzf_version}"`,
+but a tag that is written always pins: no value of it means "the latest".
 
-## Follow a fork, or another host
+## Follow a fork
 
-The repository and host are templates, so a variable can choose them. To
-follow a fork on one machine, name its owner in a variable and override it
-there:
+`repo` is a template too, so a variable can choose the repository. Name the
+owner in a variable and override it on the machine that should follow a fork:
 
 ```toml
 [vars]
 fzf_owner = "junegunn"
-fzf_tag = { github-release = "${fzf_owner}/fzf" }
+
+[remotes.fzf]
+type = "archive"
+release = { repo = "${fzf_owner}/fzf", asset = "fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz" }
 ```
 
 ```sh
 batfiles vars set fzf_owner my-fork
 ```
 
-The next `sync` looks up the fork's latest release. The cache keeps a tag for
-each repository asked, so switching back serves the original's tag until it
-is stale. The download URL must name the fork too: write
-`${fzf_owner}` into the remote's `url` as well.
+The next `sync` resolves the fork's latest release and installs its asset in
+place of the original's, and `fzf-shell` runs. The fork must publish assets the
+pattern matches. The release cache keeps an answer for each repository, so
+`vars unset fzf_owner` switches back with no request while the original's is
+fresh. See [variable precedence](../environment.md#variable-precedence).
 
-A GitHub Enterprise Server host can come from a variable the same way, such as
-`github-url = "${ghe_host}"`, or straight from the environment, as
-`github-url = "${env.GHE_URL}"`. A host that resolves to no valid URL leaves the
-variable with no value, and `vars list` says why; see
-[templated fields](../repoformat.md#templated-fields).
+## Private repositories and other forges
 
-## When the asset name has no version
-
-GitHub serves the latest release's assets under a fixed URL, so an asset whose
-name holds no version needs no variable at all:
+The built-in `github` forge asks Git for a token for github.com. To follow
+releases on a GitHub Enterprise Server, declare it as a
+[forge](../repoformat.md#forges) and name it in `release`:
 
 ```toml
-[remotes.starship]
-type = "archive"
-url = "https://github.com/starship/starship/releases/latest/download/starship-x86_64-unknown-linux-musl.tar.gz"
+[forges.corp]
+origin = "https://ghe.example.com"
+api = "https://ghe.example.com/api/v3"
+credentials = "git"
+
+[remotes.deploy]
+type = "file"
+executable = true
+release = { forge = "corp", repo = "platform/deploy", asset = "deploy-linux-amd64" }
 ```
 
-Such a URL never changes, though, so the remote keeps its first download until
-`sync --refresh-remotes`.
+A manifest holds no secret. With `credentials = "git"`, batfiles runs
+`git credential fill` for the repository's clone URL under `origin`, as `git
+clone` would, and Git asks its configured helpers without prompting. The
+password a helper answers with is sent as a token, and only to the `api` URL's
+own scheme, host, and port: never past a redirect to another host, so the
+signed download URL a forge redirects an asset to receives none. To give
+batfiles a token, store it in a helper for the origin's host, as
+[the forge reference](../repoformat.md#forges) shows. Without one, requests are
+anonymous, which serves public repositories; a private one fails, saying that
+Git had no credential.
+
+## Migrating from `github-release` variables
+
+> **Breaking change:** the `github-release` dynamic variable, with its
+> `github-url` and `timeout` fields, is gone, from `[vars]` and from `cases`
+> alike. A manifest that writes one fails to load with an unknown-field error.
+> Replace it with a `release` source.
+
+Before, a variable held the latest tag, and a template built the URL from it:
+
+```toml
+[vars.fzf_tag]
+github-release = "junegunn/fzf"
+cache = "1d"
+
+[remotes.fzf]
+type = "archive"
+url = "https://github.com/junegunn/fzf/releases/download/${fzf_tag}/fzf-${fzf_tag.substring(1)}-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz"
+```
+
+After, the remote names the release, and a glob stands for the version in the
+asset's name:
+
+```toml
+[remotes.fzf]
+type = "archive"
+release = { repo = "junegunn/fzf", asset = "fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz" }
+```
+
+Delete the variable along with the URL. The rest maps across as follows:
+
+- **The tag itself.** No variable holds the tag any longer, so a template that
+  read it elsewhere, such as in a `run` command, a condition, or a
+  `fetch-file` URL, has no replacement. A [`command`
+  variable](../repoformat.md#command-declarations) can ask for it, such as with
+  the GitHub CLI.
+- **`cache`.** A release is resolved again after a day; see
+  [resolving a release](../repoformat.md#resolving-a-release). To check sooner,
+  use `sync --refresh-remotes`, not `--refresh-vars`.
+- **A pin on one machine.** `vars set fzf_tag v0.60.0` used to pin one machine
+  while the others followed the latest. A `tag` pins every machine that reads
+  it, so pin in the manifest, or keep the pinned remote behind a
+  [condition](../repoformat.md#a-remotes-condition).
+- **`github-url`.** Declare the GitHub Enterprise Server host as a
+  [forge](#private-repositories-and-other-forges). Private repositories now
+  work, through Git's credential helpers.
+- **Verification.** The asset is now checked against GitHub's digest; a
+  `sha256` that matched one release still works beside a `tag`.
+
+Tags the variables captured stay in `dynamic-vars.toml`, where nothing reads
+them; delete them or leave them.
 
 ## Caveats
 
-- A fixed `sha256` matches one release, so the download fails on the next
-  release until you update it; leave it out to follow releases unattended. See
-  [what is not sandboxed](../safety.md#what-is-not-sandboxed).
-- The lookup sends no credentials, so it sees only public repositories.
-  `github-url` names another GitHub host, such as GitHub Enterprise Server; see
-  [the field](../repoformat.md#the-github-url-field).
-- "Latest" skips drafts and prereleases.
+- "Latest" skips drafts and prereleases, and nothing yet follows a prerelease.
+- A dry run asks the forge for the release's metadata, though it downloads
+  nothing, to report what `sync` would do.
+- An asset deleted after it was resolved fails to download until the release
+  is resolved again; `sync --refresh-remotes` does that at once.
 
-The [field reference](../repoformat.md#github-release-declarations) lists every
-option.
+The [field reference](../repoformat.md#release-sources) lists every option of a
+release source.

@@ -30,7 +30,7 @@ pub(crate) struct Case {
 pub(crate) enum Payload {
     /// A template, evaluated as a static `[vars]` value is.
     Value(TemplateString),
-    /// A command or release lookup, resolved as a dynamic declaration is.
+    /// A command, resolved as a dynamic declaration is.
     Dynamic(DynamicDeclaration),
     /// A command declared by `remote`, which may not run dynamic-variable commands. Kept for
     /// the variables its fields name; chosen, it leaves the variable with no value.

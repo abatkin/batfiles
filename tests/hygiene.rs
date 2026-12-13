@@ -79,7 +79,7 @@ const FILESYSTEM_OWNERS: [Owner; 20] = [
     Owner {
         path: "src/source/fetch.rs",
         kind: Kind::Downstream,
-        reason: "writes a download or a file:// source, or what it decompresses to, into a staging file install.rs opened, and widens its mode; its release-lookup request writes nothing, and is made in both modes",
+        reason: "writes a download or a file:// source, or what it decompresses to, into a staging file install.rs opened, and widens its mode",
     },
     Owner {
         path: "src/source/archive/mod.rs",
@@ -344,20 +344,12 @@ enum NotAnInventory {
     Untyped { position: usize },
 }
 
-/// Modules of the `feature/github-releases` branch whose code awaits callers later on that
-/// branch, as AGENTS.md describes. Empty before that branch merges.
-const AWAITING_CALLERS: [&str; 0] = [];
-
 #[test]
 fn no_source_suppresses_dead_code() {
     let checker = crate_dir().join(file!());
     let mut failures = Vec::new();
     for path in rust_sources("src").into_iter().chain(rust_sources("tests")) {
-        if path == checker
-            || AWAITING_CALLERS
-                .iter()
-                .any(|exempt| path == crate_dir().join(exempt))
-        {
+        if path == checker {
             continue;
         }
         let source = fs::read_to_string(&path).expect("a readable source file");

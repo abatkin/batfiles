@@ -280,9 +280,10 @@ Bookkeeping still runs, including the [run lock](state.md#run-lock) and
 [Templates](repoformat.md#when-a-template-is-evaluated) are evaluated, and
 reports show their resolved values.
 Dynamic commands are arbitrary programs and can themselves change files or
-contact the network. A [`github-release`](repoformat.md#github-release-declarations)
-declaration makes its lookup's network request in a dry run too. Captures of
-both kinds are saved in the cache. A
+contact the network, and their captures are saved in the cache. A
+[release source](repoformat.md#resolving-a-release) is resolved through its
+forge in a dry run too, and the answer is saved in the release cache, though
+no asset is downloaded. A
 [`run` action's](actions/run.md#dry-runs) command is never launched, and
 `runs.toml` is left untouched.
 

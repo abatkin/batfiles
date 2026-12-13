@@ -55,7 +55,7 @@ that policy.
 ## Templates in more fields
 
 [Templates](../repoformat.md#templates) cover destinations, fetch and clone
-sources, refs, digests, `[vars]` values, and inclusion overrides. Candidates
+sources, refs, digests, release sources, `[vars]` values, and inclusion overrides. Candidates
 for more:
 
 - Clone-list fields: an entry's repository, `ref`, and `dest-name`. Entries are
@@ -108,16 +108,13 @@ what it started in the background.
 
 ## Prereleases and matching releases
 
-A [`github-release`](../repoformat.md#github-release-declarations) declaration
-follows GitHub's "latest", which skips drafts and prereleases. Following
-prereleases, or the latest release whose tag matches a pattern, needs GitHub's
-REST API rather than the release page's redirect, and probably a token.
-
-## Verifying a release asset's digest
-
-GitHub publishes a digest for each release asset. A download built from a
-`github-release` tag that follows every new release unattended has no fixed
-`sha256` to pin, but it could be checked against that published digest.
+A [release source](../repoformat.md#release-sources) follows either the forge's
+latest release, which is never a draft or a prerelease, or one exact `tag`.
+Following the newest prerelease, or the newest release whose tag matches a
+pattern such as `v1.*`, would list the repository's releases
+(`GET /repos/OWNER/REPO/releases`, paged) and choose among them, rather than
+asking for `releases/latest`. The selector would join the release cache's
+inputs, and the stamp would record it as it records `tag`.
 
 ## More checksum formats and digest algorithms
 
@@ -132,11 +129,13 @@ from the format or a configured field, and tests of its records.
 
 A release can publish a [Packslip](https://packslip.dev/) bundle: a statement,
 signed by the project's own release workflow, of each asset's platform, URL,
-and SHA-256. A file or archive remote could verify the bundle with the
-`packslip` crate, select this host's asset from it, and fetch that asset through
-the shared transfer with the signed digest as its `sha256`. Unlike GitHub's
-published digest, a signature also catches a release asset replaced after
-publication. Few projects publish a bundle.
+and SHA-256. A release source already accepts
+[`verify = "packslip"`](../repoformat.md#release-sources) and its `packslip`
+options, and fails before anything is downloaded. Verifying the bundle with the
+`packslip` crate would let it select this host's asset from the bundle and
+check the fetched bytes against the signed digest. Unlike the forge's published
+digest, a signature also catches a release asset replaced after publication.
+Few projects publish a bundle.
 
 The crate's verify-only build shares batfiles' AWS-LC crypto provider, but
 still more than doubles the dependency tree and grows the release binary by
@@ -147,13 +146,6 @@ consumer rules also need state for each remote, holding the repository and
 signing workflow first accepted, and an explicit approval when the signer
 changes. The Sigstore trust root built into the crate ages with the batfiles
 binary.
-
-## Private repositories
-
-A lookup sends no credentials, and a `github-url` holding any is refused, so a
-private repository, on github.com or an Enterprise Server, cannot be followed.
-A token read from the environment, sent as an `Authorization` header and never
-recorded in the cache, would reach them.
 
 ## Resolving a release again when its asset is gone
 
@@ -173,15 +165,10 @@ token in a helper stop failing every release request until the user removes it.
 
 ## Refetching a seed when its URL changes
 
-A `fetch-file` or `fetch-archive` seed built from a `github-release` tag keeps
-what it first installed until `--refresh-content`. An opt-in field could
-reinstall it when its resolved URL changes, as a file or archive remote does.
-
-## Concurrent release lookups
-
-`github-release` lookups run one at a time, like commands, so a network that
-drops packets costs up to `timeout` for each declaration. Lookups need no
-ordering and could run concurrently.
+A `fetch-file` or `fetch-archive` seed whose `source` is a template keeps what
+it first installed until `--refresh-content`, even after the URL resolves
+differently. An opt-in field could reinstall it when its resolved URL changes,
+as a file or archive remote does.
 
 ## Checking macOS's trust store in CI
 

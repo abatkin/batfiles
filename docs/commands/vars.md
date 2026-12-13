@@ -61,7 +61,7 @@ rank    = "9" (BATFILES_VAR_*; over batfiles.toml)
 | Option | Effect |
 | --- | --- |
 | `--machine-only` | List only persisted `vars.toml` values; read no repository, variable environment layer, or dynamic cache |
-| `--no-refresh` | Run no dynamic commands, make no release lookups, and write no cache; report cached values |
+| `--no-refresh` | Run no dynamic commands and write no cache; report cached values |
 
 Dynamic-variable evaluation follows the [cache rules](../state.md#when-declarations-are-evaluated).
 `--no-refresh` adds nothing to `--machine-only`. A normal listing requires a
@@ -93,21 +93,18 @@ layer still appear with the winning origin:
 profile = "lab" (vars.toml; over include-remote `corp`, batfiles.toml)
 ```
 
-A winning dynamic declaration includes its capture state, naming its source by
-kind, `command` or `github-release`:
+A winning dynamic declaration includes its capture state:
 
 ```text
-email   = "me@corp.example" (batfiles.toml, command)
-fzf_tag = "v0.65.2" (batfiles.toml, github-release)
-has_op  = "false" (batfiles.toml, command could not start)
-rg_tag  = "14.1.1" (batfiles.toml, github-release failed, cached 2d ago)
-shell   = "zsh" (batfiles.toml, cached 3h ago)
-team    = "platform" (batfiles.toml, command failed, cached 2d ago)
-token   = no value (batfiles.toml, command exited with status 127)
+email  = "me@corp.example" (batfiles.toml, command)
+has_op = "false" (batfiles.toml, command could not start)
+shell  = "zsh" (batfiles.toml, cached 3h ago)
+team   = "platform" (batfiles.toml, command failed, cached 2d ago)
+token  = no value (batfiles.toml, command exited with status 127)
 ```
 
 A declaration left with no value shows why its capture failed, such as
-`command exited with status 127` or `github-release failed: ...`. This is where
+`command exited with status 127`. This is where
 to find it: batfiles prints no warning when a capture leaves
 [no value](../state.md#freshness-and-refresh-behavior). A declaration whose
 [field](../repoformat.md#templated-fields) failed captures nothing, and shows
@@ -115,7 +112,7 @@ the field and why, never the field's template or values:
 
 ```text
 has_vault = no value (batfiles.toml, command reads `vault`: not cached)
-tool_tag  = no value (batfiles.toml, github-url resolves to a value that is not a valid URL (reads `host`))
+mistyped  = no value (batfiles.toml, command cannot be evaluated at character 10: cannot use string as number (reads `secret`))
 ```
 
 A winning [template](../repoformat.md#variables) shows its value, then the
@@ -124,10 +121,10 @@ shows `no value` with the reason, which names variables but never values. A
 value with no `${` shows as it is:
 
 ```text
-email   = "me@personal.example.com" (batfiles.toml, template "me@${profile}.example.com")
-fzf_ver = no value (batfiles.toml, template "${fzf_tag.substring(1)}", reads `fzf_tag`: not cached)
-profile = "personal" (batfiles.toml)
-work    = no value (batfiles.toml, template "${nope}", `nope` is not declared)
+email    = "me@personal.example.com" (batfiles.toml, template "me@${profile}.example.com")
+greeting = no value (batfiles.toml, template "hello ${team}", reads `team`: not cached)
+profile  = "personal" (batfiles.toml)
+work     = no value (batfiles.toml, template "${nope}", `nope` is not declared)
 ```
 
 A variable [chosen by case](../repoformat.md#variables-chosen-by-case) names
@@ -148,7 +145,7 @@ like any other command, fails on
 [variables that refer to each other in a cycle](../repoformat.md#when-a-template-is-evaluated),
 even when nothing reads them, and prints none of that scope's variables.
 
-`command` and `github-release` mean captured now; cache ages use the largest
+`command` means captured now; cache ages use the largest
 whole unit. Under `--no-refresh`, stale entries say `stale, cached 2d ago`,
 entries [`vars refresh`](#vars-refresh) marked say
 `marked stale, cached 2d ago` whatever their age, missing entries say `no value (batfiles.toml, not cached)`, and a key
@@ -156,7 +153,7 @@ whose entries were all captured by other resolutions says
 `no value (batfiles.toml, cached for a different declaration)`; see
 [cache provenance](../state.md#freshness-and-refresh-behavior). A template or a
 declaration's field reading such a variable has no value, and lists as
-`fzf_ver` or `has_vault` does above. A declaration's fields are still evaluated
+`greeting` or `has_vault` does above. A declaration's fields are still evaluated
 under `--no-refresh`, since the cache entry it matches depends on them. Overridden declarations have no separate capture state. Listings explicitly expose values; mutation reports name only
 keys, and `vars get` supplies a bare persisted value for scripts.
 
@@ -195,7 +192,7 @@ as a condition, this is false: `when` skips and `unless` includes
 | --- | --- |
 | `--var <key=value>` | Set a one-shot variable, as [execution commands](../cmdline.md#shared-action-execution-options) do; repeatable, the last value for a key wins |
 | `--no-manifest-vars` | Leave out the leaf's `[vars]`: read no repository and resolve no dynamic variable. `vars.toml`, `BATFILES_VAR_*`, `--var`, `facts`, and `env` remain |
-| `--no-refresh` | Run no dynamic commands, make no release lookups, and write no cache; use cached values |
+| `--no-refresh` | Run no dynamic commands and write no cache; use cached values |
 
 Without `--no-manifest-vars` a manifest is required, and its dynamic
 declarations resolve as they do for `vars list`, under the
@@ -211,7 +208,7 @@ missing, or
 the variable and its cache state but not its value:
 
 ```text
-warning: the template reads `fzf_tag`, which --no-refresh did not capture: stale, cached 2d ago
+warning: the template reads `team`, which --no-refresh did not capture: stale, cached 2d ago
 ```
 
 An entry [`vars refresh`](#vars-refresh) marked reads
@@ -251,8 +248,8 @@ leaf's `[remotes]` ID, not an inclusion ID. It selects the cache entry
 
 The command reads only the cache, under the [run lock](../state.md#run-lock). It
 needs no repository, so it works anywhere, and reads no manifest, checks no
-inclusion or [origin](../safety.md#permissions-follow-the-origin), runs no
-command, and makes no release lookup. A value, its capture time, and the
+inclusion or [origin](../safety.md#permissions-follow-the-origin), and runs no
+command. A value, its capture time, and the
 declaration it records are kept; only the mark is added. A missing cache counts
 as empty and is not created. A malformed one fails with exit status 1 and is
 left untouched.
