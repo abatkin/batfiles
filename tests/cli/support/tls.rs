@@ -1,6 +1,6 @@
 //! Loopback HTTPS servers with certificates from a fresh private certificate authority.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::Write as _;
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,6 +13,8 @@ use rustls::crypto::aws_lc_rs::{self, kx_group};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{NamedGroup, ServerConfig, ServerConnection, StreamOwned};
 use time::OffsetDateTime;
+
+use super::http::{Answer, Request, respond};
 
 /// The host every certificate is issued for, and the one a fixture URL names.
 const HOST: &str = "localhost";
@@ -105,28 +107,6 @@ pub(crate) enum Groups {
     /// `X25519` alone.
     Classical,
 }
-
-/// One request a loopback HTTPS server received: its target and its headers, names in
-/// lowercase.
-pub(crate) struct Request {
-    pub(crate) target: String,
-    #[cfg(target_os = "linux")]
-    headers: Vec<(String, String)>,
-}
-
-#[cfg(target_os = "linux")]
-impl Request {
-    /// The value of the header `name`, given in lowercase.
-    pub(crate) fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(seen, _)| seen == name)
-            .map(|(_, value)| value.as_str())
-    }
-}
-
-/// What a loopback HTTPS server answers a request with: a status and a body.
-pub(crate) type Answer = (u16, Vec<u8>);
 
 /// A loopback HTTPS server, which records the key exchange group of every handshake it
 /// completes.
@@ -226,39 +206,8 @@ fn serve(
             .push(group.name());
     }
 
-    let mut stream = BufReader::new(StreamOwned::new(connection, socket));
-    let mut line = String::new();
-    if stream.read_line(&mut line).is_err() {
-        return;
-    }
-    let mut headers = Vec::new();
-    loop {
-        let mut header = String::new();
-        match stream.read_line(&mut header) {
-            Ok(0) | Err(_) => return,
-            Ok(_) if header == "\r\n" => break,
-            Ok(_) => {
-                if let Some((name, value)) = header.split_once(':') {
-                    headers.push((name.to_ascii_lowercase(), value.trim().to_owned()));
-                }
-            }
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    drop(headers);
-    let request = Request {
-        target: line.split(' ').nth(1).unwrap_or_default().to_owned(),
-        #[cfg(target_os = "linux")]
-        headers,
-    };
-    let (status, body) = answer(&request);
-    let stream = stream.get_mut();
-    let _ = write!(
-        stream,
-        "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = stream.write_all(&body);
+    let mut stream = StreamOwned::new(connection, socket);
+    respond(&mut stream, answer);
     stream.conn.send_close_notify();
     let _ = stream.flush();
 }

@@ -1,6 +1,7 @@
 //! A loopback forge with GitHub's release API, serving the releases a test publishes, whose
 //! assets it may replace between runs, and recording what it is asked.
 
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -66,8 +67,17 @@ struct Published {
     release: ForgeRelease,
 }
 
+/// How the HTTP listener handles new connections.
+#[derive(Clone, Copy)]
+enum Availability {
+    Online,
+    Offline,
+    Stopped,
+}
+
 /// What the forge serves.
 struct State {
+    availability: Availability,
     /// In publication order: a repository's latest release is the last published for it.
     releases: Vec<Published>,
     /// The token every request must carry as `Authorization: Bearer <token>`, if any.
@@ -77,6 +87,7 @@ struct State {
 impl State {
     fn new(releases: Vec<ForgeRelease>, token: Option<String>) -> Self {
         let mut state = Self {
+            availability: Availability::Online,
             releases: Vec::new(),
             token,
         };
@@ -127,7 +138,7 @@ pub(crate) struct ForgeServer {
     state: Arc<Mutex<State>>,
     asked: Arc<Mutex<Vec<Asked>>>,
     /// The HTTP server, unblocked and joined when the forge stops.
-    http: Option<(Arc<tiny_http::Server>, JoinHandle<()>)>,
+    http: Option<(SocketAddr, JoinHandle<()>)>,
 }
 
 impl ForgeServer {
@@ -139,56 +150,41 @@ impl ForgeServer {
 
     /// A forge over plain HTTP, serving `releases`, published in order, answering anyone.
     pub(crate) fn http_releases(releases: Vec<ForgeRelease>) -> Self {
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").expect("a local HTTP server"));
-        let origin = format!("http://{}", server.server_addr());
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a local HTTP server");
+        let address = listener.local_addr().expect("the forge address");
         let state = Arc::new(Mutex::new(State::new(releases, None)));
         let asked = Arc::new(Mutex::new(Vec::new()));
-        let mut forge = Self {
-            origin,
-            state,
-            asked,
-            http: None,
-        };
-        forge.serve(server);
-        forge
-    }
-
-    fn serve(&mut self, server: Arc<tiny_http::Server>) {
         let worker = {
-            let (server, state, asked) = (
-                Arc::clone(&server),
-                Arc::clone(&self.state),
-                Arc::clone(&self.asked),
-            );
+            let (state, asked) = (Arc::clone(&state), Arc::clone(&asked));
             std::thread::spawn(move || {
-                for request in server.incoming_requests() {
-                    let authorization = request
-                        .headers()
-                        .iter()
-                        .find(|header| header.field.equiv("authorization"))
-                        .map(|header| header.value.as_str().to_owned());
-                    let (status, body) =
-                        answer(&state, &asked, request.url(), authorization.as_deref());
-                    let _ = request
-                        .respond(tiny_http::Response::from_data(body).with_status_code(status));
+                for mut socket in listener.incoming().flatten() {
+                    match state.lock().expect("the releases").availability {
+                        Availability::Stopped => break,
+                        Availability::Offline => continue,
+                        Availability::Online => {}
+                    }
+                    let idle = Some(std::time::Duration::from_secs(10));
+                    let _ = socket.set_read_timeout(idle);
+                    let _ = socket.set_write_timeout(idle);
+                    super::http::respond(&mut socket, &|r| {
+                        answer(&state, &asked, &r.target, r.header("authorization"))
+                    });
                 }
             })
         };
-        self.http = Some((server, worker));
+        Self {
+            origin: format!("http://{address}"),
+            state,
+            asked,
+            http: Some((address, worker)),
+        }
     }
 
-    /// Stop the HTTP forge during the check, then resume on the same port.
-    #[cfg(unix)]
-    pub(crate) fn offline(&mut self, check: impl FnOnce()) {
-        let (server, worker) = self.http.take().expect("an HTTP forge");
-        let address = server.server_addr().to_ip().expect("a TCP listener");
-        server.unblock();
-        worker.join().expect("the HTTP worker");
-        drop(server);
+    /// Drop connections without answering during the check, keeping the port reserved.
+    pub(crate) fn offline(&self, check: impl FnOnce()) {
+        self.state.lock().expect("the releases").availability = Availability::Offline;
         check();
-        self.serve(Arc::new(
-            tiny_http::Server::http(address).expect("restart the forge"),
-        ));
+        self.state.lock().expect("the releases").availability = Availability::Online;
     }
 
     /// A forge over HTTPS, with a certificate `authority` issues, serving `assets` as release
@@ -269,18 +265,17 @@ impl ForgeServer {
     }
 
     /// Stop answering: an HTTP forge's port refuses connections from now on.
-    pub(crate) fn stop(mut self) {
-        if let Some((server, worker)) = self.http.take() {
-            server.unblock();
-            let _ = worker.join();
-        }
+    pub(crate) fn stop(self) {
+        drop(self);
     }
 }
 
 impl Drop for ForgeServer {
     fn drop(&mut self) {
-        if let Some((server, worker)) = self.http.take() {
-            server.unblock();
+        if let Some((address, worker)) = self.http.take() {
+            self.state.lock().expect("the releases").availability = Availability::Stopped;
+            // Wake the listener so the worker can exit.
+            let _ = TcpStream::connect(address);
             let _ = worker.join();
         }
     }

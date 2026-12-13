@@ -1,6 +1,6 @@
 //! Loopback HTTP servers and transfer-failure fixtures.
 
-use std::io::{Cursor, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Cursor, Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -123,4 +123,63 @@ pub(crate) fn server_that_hangs_up(body: &'static str, promised: usize) -> Strin
         let _ = socket.flush();
     });
     address
+}
+
+/// One request a loopback HTTP server received: its target and its headers, names in
+/// lowercase.
+pub(crate) struct Request {
+    pub(crate) target: String,
+    #[cfg(unix)]
+    headers: Vec<(String, String)>,
+}
+
+#[cfg(unix)]
+impl Request {
+    /// The value of the header `name`, given in lowercase.
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(seen, _)| seen == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// What a loopback HTTP server answers a request with: a status and a body.
+pub(crate) type Answer = (u16, Vec<u8>);
+
+/// Read one request and write its response on a plain or TLS connection.
+pub(super) fn respond(socket: &mut (impl Read + Write), answer: &impl Fn(&Request) -> Answer) {
+    let mut stream = BufReader::new(socket);
+    let mut line = String::new();
+    if stream.read_line(&mut line).is_err() {
+        return;
+    }
+    let mut headers = Vec::new();
+    loop {
+        let mut header = String::new();
+        match stream.read_line(&mut header) {
+            Ok(0) | Err(_) => return,
+            Ok(_) if header == "\r\n" => break,
+            Ok(_) => {
+                if let Some((name, value)) = header.split_once(':') {
+                    headers.push((name.to_ascii_lowercase(), value.trim().to_owned()));
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    drop(headers);
+    let request = Request {
+        target: line.split(' ').nth(1).unwrap_or_default().to_owned(),
+        #[cfg(unix)]
+        headers,
+    };
+    let (status, body) = answer(&request);
+    let stream = stream.get_mut();
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(&body);
 }

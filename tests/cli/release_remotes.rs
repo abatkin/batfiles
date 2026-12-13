@@ -248,6 +248,25 @@ fn a_dry_run_resolves_the_release_and_downloads_nothing() {
 }
 
 #[test]
+fn a_preview_refreshes_the_lookup_when_the_payload_is_unchanged() {
+    let forge = ForgeServer::http(vec![ForgeAsset::new(100, ARCHIVE, &archive(FIRST))]);
+    let tree = Tree::new();
+    tree.write_manifest(&manifest(&forge, "none", ARCHIVE_REMOTE));
+    sync(&tree).assert().success();
+    age_resolutions(&tree);
+
+    forge.forget();
+    sync(&tree).arg("--dry-run").assert().success();
+    assert!(!forge.asked().is_empty());
+    assert!(!forge.downloaded(100));
+
+    forge.forget();
+    sync(&tree).assert().success();
+    assert!(forge.asked().is_empty(), "the preview renewed the entry");
+    assert_eq!(runs(&tree), 1);
+}
+
+#[test]
 fn a_file_upgrade_preview_preserves_the_installed_release_offline() {
     preview_upgrade(FILE_REMOTE, FILE, FIRST.as_bytes(), SECOND.as_bytes());
 }
@@ -265,7 +284,7 @@ fn preview_upgrade(remote: &str, name: &str, first: &[u8], second: &[u8]) {
         }
         assets
     };
-    let mut forge = ForgeServer::http(assets(100, first));
+    let forge = ForgeServer::http(assets(100, first));
     let tree = Tree::new();
     tree.write_manifest(&manifest(&forge, "none", remote));
     sync(&tree).assert().success();

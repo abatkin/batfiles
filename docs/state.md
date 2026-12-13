@@ -319,10 +319,8 @@ not be asked.
 ### Lifecycle
 
 A missing file is an empty cache. The file is written only when a forge
-answered. A dry run can save a first lookup or refresh an entry. When it
-previews a different payload, it preserves the entry and its `resolved-at` if
-that entry still matches the installation and its stamp for the current
-declaration.
+answered. The [release resolution rules](repoformat.md#resolving-a-release)
+determine when a dry run updates an entry or keeps its original `resolved-at`.
 
 A remote whose materialization fails keeps the entries it had before the run,
 so a later run does not fall back on the failed replacement. Only writing the

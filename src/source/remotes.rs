@@ -77,9 +77,9 @@ pub(crate) fn excluded(
 /// An admitted remote's templates resolve against the leaf's `bindings`. Materializations go under
 /// the leaf root `repository`; `tool_owned` refuses an unmanaged node at one, and carries the
 /// run's mode and reporter. A release source resolves through `releases`, asking its forge again
-/// when `refetch` is set, in dry runs too; dry runs report intent without Git or downloads.
-/// Stop on the first failure, saving what the forges answered either way, except for a release
-/// remote that failed to materialize, whose cache entries stay as they were.
+/// when `refetch` is set. Dry runs resolve releases and report intent without Git or downloads.
+/// Stop on the first failure and save the cache even then. Keep a remote's previous entries
+/// if materialization fails or a dry run previews a replacement for a matching installation.
 ///
 /// Call `changed` with each remote that changed, as soon as it has: fetched or refetched, cloned,
 /// or moved to a different commit.
@@ -292,8 +292,10 @@ impl Origin<'_> {
 }
 
 /// Fetch a file or archive from `origin` unless its stamp matches `wanted` and `refetch` is
-/// false. Refuse occupied destinations without a matching ownership stamp. Return whether it
-/// fetched.
+/// false. Refuse occupied destinations without a matching ownership stamp. When a dry run
+/// previews a different payload, restore the previous lookup in `releases` if it matches the
+/// installed node and stamp under the current declaration. Return whether a fetch was made
+/// or proposed.
 ///
 /// Once the new content is complete and verified, and before it is published, the earlier stamp
 /// is removed, so that no stamp ever describes bytes it was not written for. When publication
