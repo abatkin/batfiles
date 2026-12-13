@@ -366,8 +366,9 @@ fn the_releases_guide_follows_a_fork_named_by_a_variable() {
             .all(|asked| asked.target.contains("/releases/assets/")),
         "the original's release was asked about again: {asked:?}"
     );
+    // The original's amd64 and arm64 archives are assets 101 and 102.
     assert!(
-        forge.downloaded(101),
+        forge.downloaded(101) || forge.downloaded(102),
         "the original's archive was not downloaded again"
     );
 }
