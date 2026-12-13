@@ -25,6 +25,8 @@ pub(crate) struct ForgeAsset {
     pub(crate) bytes: Vec<u8>,
     /// The listing's `digest`, if any.
     pub(crate) digest: Option<String>,
+    /// Optional browser link in the asset listing.
+    pub(crate) browser_url: Option<&'static str>,
     /// What a download receives, when it is not `bytes`.
     pub(crate) served: Option<Vec<u8>>,
 }
@@ -37,6 +39,7 @@ impl ForgeAsset {
             name: name.to_owned(),
             bytes: bytes.to_vec(),
             digest: Some(format!("sha256:{}", sha256(bytes))),
+            browser_url: None,
             served: None,
         }
     }
@@ -371,13 +374,15 @@ fn answer(
                 .as_ref()
                 .map(|digest| format!(",\"digest\":\"{digest}\""))
                 .unwrap_or_default();
+            let browser = asset
+                .browser_url
+                .map(|url| format!(",\"browser_download_url\":\"{url}\""))
+                .unwrap_or_default();
             format!(
-                "{{\"id\":{},\"name\":\"{}\",\"size\":{},\"browser_download_url\":\
-                 \"https://dl.example.com/{}\"{digest}}}",
+                "{{\"id\":{},\"name\":\"{}\",\"size\":{}{browser}{digest}}}",
                 asset.id,
                 asset.name,
-                asset.bytes.len(),
-                asset.name
+                asset.bytes.len()
             )
         })
         .collect();

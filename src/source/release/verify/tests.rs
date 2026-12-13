@@ -134,10 +134,7 @@ fn answer(release: &Release, target: &str) -> Reply {
 }
 
 fn listed(id: u64, name: &str, size: u64, extra: &str) -> String {
-    format!(
-        "{{\"id\":{id},\"name\":\"{name}\",\"size\":{size},\"browser_download_url\":\
-         \"https://dl.example.com/{name}\"{extra}}}"
-    )
+    format!("{{\"id\":{id},\"name\":\"{name}\",\"size\":{size}{extra}}}")
 }
 
 fn digest(checksums: bool, pin: Option<&str>) -> Policy {

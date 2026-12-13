@@ -75,8 +75,7 @@ pub(in crate::source::release) fn not_found() -> Reply {
 /// An asset's JSON, with `extra` fields after its required ones.
 pub(in crate::source::release) fn asset(id: u64, name: &str, extra: &str) -> String {
     format!(
-        "{{\"id\":{id},\"name\":\"{name}\",\"size\":{},\"browser_download_url\":\
-         \"https://dl.example.com/{name}\"{extra}}}",
+        "{{\"id\":{id},\"name\":\"{name}\",\"size\":{}{extra}}}",
         name.len()
     )
 }
@@ -197,8 +196,8 @@ fn an_enterprise_release_resolves_across_pages_under_its_path_prefix() {
         format!("{}/repos/owner/tool/releases/assets/101", api.forge.api)
     );
     assert_eq!(
-        payload.locator.browser_url,
-        "https://dl.example.com/tool-linux-amd64.tar.gz"
+        payload.locator.label,
+        "owner/tool@v1.0/tool-linux-amd64.tar.gz"
     );
 
     let checksums = resolved.checksums.expect("the checksum file");

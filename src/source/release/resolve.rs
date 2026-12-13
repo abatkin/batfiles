@@ -58,7 +58,6 @@ struct AssetJson {
     size: u64,
     #[serde(default)]
     digest: Option<String>,
-    browser_download_url: String,
     /// `uploaded` once complete; absent, taken as complete.
     #[serde(default)]
     state: Option<String>,
@@ -132,7 +131,7 @@ pub(crate) fn resolve(
             name: asset.name.clone(),
         };
         ResolvedAsset {
-            locator: AssetLocator::new(&identity, asset.browser_download_url.clone()),
+            locator: AssetLocator::new(&identity),
             asset: identity,
             size: asset.size,
             forge_digest: asset.digest.as_deref().map(ForgeDigest::parse),

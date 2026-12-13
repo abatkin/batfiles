@@ -235,7 +235,7 @@ fn answering() -> String {
 fn locator(forge: &Forge) -> AssetLocator {
     AssetLocator {
         api_url: format!("{}{ASSET_PATH}", forge.api),
-        browser_url: String::new(),
+        label: String::new(),
     }
 }
 

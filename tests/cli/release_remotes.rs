@@ -123,7 +123,7 @@ fn an_archive_release_is_verified_installed_and_stamped_then_kept() {
     );
     assert!(
         stderr.contains(&format!(
-            "extracted {} from https://dl.example.com/{ARCHIVE}",
+            "extracted {} from owner/tool@v1.0/{ARCHIVE}",
             display(&installed)
         )),
         "{stderr}"
@@ -148,7 +148,7 @@ fn an_archive_release_is_verified_installed_and_stamped_then_kept() {
     ] {
         assert!(stamp.contains(expected), "{expected} in:\n{stamp}");
     }
-    assert!(!stamp.contains("dl.example.com"), "a locator in:\n{stamp}");
+    assert!(!stamp.contains("download"), "a locator in:\n{stamp}");
     assert!(!stamp.contains("url"), "a URL in:\n{stamp}");
     assert_eq!(runs(&tree), 1);
 
@@ -218,6 +218,86 @@ fn an_installed_release_is_kept_while_its_forge_is_unreachable() {
     assert!(!installed.exists());
 }
 
+const PAYLOAD_URL: &str = "https://downloads.example.invalid/tool?X-Amz-Signature=REVIEW_ONLY_123";
+const CHECKSUM_URL: &str =
+    "https://downloads.example.invalid/sums?X-Amz-Signature=CHECKSUM_ONLY_456";
+
+fn assert_private(tree: &Tree, run: &assert_cmd::assert::Assert) {
+    let state = snapshot(tree.root()).join("\n");
+    for marker in ["REVIEW_ONLY_123", "CHECKSUM_ONLY_456"] {
+        assert!(!stdout_of(run).contains(marker), "{marker} in stdout");
+        assert!(!stderr_of(run).contains(marker), "{marker} in stderr");
+        assert!(!state.contains(marker), "{marker} in persisted state");
+    }
+}
+
+#[test]
+fn signed_browser_links_stay_out_of_reports_and_state() {
+    let mut tool = ForgeAsset::new(101, FILE, FIRST.as_bytes());
+    tool.browser_url = Some(PAYLOAD_URL);
+    let mut sums = checksums(201, FIRST.as_bytes(), FILE);
+    sums.browser_url = Some(CHECKSUM_URL);
+    let forge = ForgeServer::http(vec![tool, sums]);
+    let tree = Tree::new();
+    tree.write_manifest(&manifest(&forge, "none", FILE_REMOTE));
+
+    let preview = sync(&tree).args(["--dry-run", "-v"]).assert().success();
+    assert_private(&tree, &preview);
+    let installed = sync(&tree).arg("-v").assert().success();
+    assert!(forge.downloaded(101) && forge.downloaded(201));
+    assert_private(&tree, &installed);
+    assert!(
+        !fs::read_to_string(tree.path("cache/releases.toml"))
+            .expect("cache")
+            .contains("download")
+    );
+}
+
+#[test]
+fn legacy_browser_links_are_discarded_even_on_a_cache_hit() {
+    let tool = ForgeAsset::new(101, FILE, FIRST.as_bytes());
+    let forge = ForgeServer::http(vec![tool, checksums(201, FIRST.as_bytes(), FILE)]);
+    let tree = Tree::new();
+    tree.write_manifest(&manifest(&forge, "none", FILE_REMOTE));
+    sync(&tree).arg("--dry-run").assert().success();
+    let cache = tree.path("cache/releases.toml");
+    let clean = fs::read_to_string(&cache).expect("the release cache");
+    let legacy = clean
+        .replace(
+            "[tool.payload]",
+            &format!("[tool.payload]\ndownload = \"{PAYLOAD_URL}\""),
+        )
+        .replace(
+            "[tool.checksums]",
+            &format!("[tool.checksums]\ndownload = \"{CHECKSUM_URL}\""),
+        );
+    assert!(legacy.contains(PAYLOAD_URL) && legacy.contains(CHECKSUM_URL));
+    fs::write(&cache, legacy).expect("a legacy cache");
+
+    forge.forget();
+    let reused = sync(&tree).args(["--dry-run", "-v"]).assert().success();
+    assert!(forge.asked().is_empty());
+    assert!(stderr_of(&reused).contains("owner/tool@v1.0/tool-linux"));
+    assert_private(&tree, &reused);
+    assert_eq!(fs::read_to_string(cache).expect("rewritten cache"), clean);
+}
+
+#[test]
+fn failed_extraction_names_the_release_without_its_signed_link() {
+    let mut asset = ForgeAsset::new(101, ARCHIVE, b"invalid archive");
+    asset.browser_url = Some(PAYLOAD_URL);
+    let forge = ForgeServer::http(vec![asset]);
+    let tree = Tree::new();
+    tree.write_manifest(&manifest(&forge, "none", ARCHIVE_REMOTE));
+    let failed = sync(&tree).arg("-v").assert().failure();
+    assert_private(&tree, &failed);
+    let stderr = stderr_of(&failed);
+    assert!(
+        stderr.contains(&format!("owner/tool@v1.0/{ARCHIVE}")),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn a_dry_run_resolves_the_release_and_downloads_nothing() {
     let tool = ForgeAsset::new(101, FILE, FIRST.as_bytes());
@@ -229,7 +309,7 @@ fn a_dry_run_resolves_the_release_and_downloads_nothing() {
 
     assert!(
         stderr.contains(&format!(
-            "would fetch {} from https://dl.example.com/{FILE}",
+            "would fetch {} from owner/tool@v1.0/{FILE}",
             display(&materialization(&tree))
         )),
         "{stderr}"

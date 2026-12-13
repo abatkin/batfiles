@@ -331,20 +331,23 @@ pub(crate) struct AssetLocator {
     /// `<api>/repos/OWNER/REPO/releases/assets/<id>`, requested as
     /// `application/octet-stream`; the only URL a credential is sent to.
     pub api_url: String,
-    /// The forge's download page for the asset, for messages.
-    pub browser_url: String,
+    /// The repository, tag and asset name for reports and diagnostics.
+    pub label: String,
 }
 
 impl AssetLocator {
-    /// The locator of `asset`, whose download page is `browser_url`.
-    pub fn new(asset: &AssetIdentity, browser_url: String) -> Self {
+    /// Build the request URL and display label from the asset identity.
+    pub fn new(asset: &AssetIdentity) -> Self {
         let repository = &asset.release.repository;
         Self {
             api_url: format!(
                 "{}/repos/{}/releases/assets/{}",
                 repository.api, repository.full_name, asset.id
             ),
-            browser_url,
+            label: format!(
+                "{}@{}/{}",
+                repository.full_name, asset.release.tag, asset.name
+            ),
         }
     }
 }
@@ -925,7 +928,7 @@ mod tests {
 
     fn resolved(asset: AssetIdentity, size: u64, forge_digest: Option<&str>) -> ResolvedAsset {
         ResolvedAsset {
-            locator: AssetLocator::new(&asset, String::new()),
+            locator: AssetLocator::new(&asset),
             asset,
             size,
             forge_digest: forge_digest.map(|hex| ForgeDigest::parse(&format!("sha256:{hex}"))),
@@ -958,8 +961,8 @@ mod tests {
             "same tag and name, new asset ID: a replacement"
         );
         assert_ne!(
-            AssetLocator::new(&before, String::new()).api_url,
-            AssetLocator::new(&after, String::new()).api_url
+            AssetLocator::new(&before).api_url,
+            AssetLocator::new(&after).api_url
         );
 
         let renamed = asset(922_514_152, 7, "v2.15.0", 101, "hk.tar.gz");
@@ -975,7 +978,7 @@ mod tests {
     fn a_locator_asks_the_api_for_the_asset_by_its_id() {
         let asset = asset(922_514_152, 7, "v2.15.0", 101, NAME);
         assert_eq!(
-            AssetLocator::new(&asset, String::new()).api_url,
+            AssetLocator::new(&asset).api_url,
             "https://api.github.com/repos/jdx/hk/releases/assets/101"
         );
     }
