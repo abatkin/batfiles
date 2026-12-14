@@ -110,11 +110,15 @@ fn sync(tree: &Tree) -> assert_cmd::Command {
 
 #[test]
 fn an_archive_release_is_verified_installed_and_stamped_then_kept() {
-    let forge = ForgeServer::http(vec![ForgeAsset::new(101, ARCHIVE, &archive(FIRST))]);
+    let mut asset = ForgeAsset::new(101, ARCHIVE, &archive(FIRST));
+    asset.browser_url = Some(PAYLOAD_URL);
+    let forge = ForgeServer::http(vec![asset]);
     let tree = Tree::new();
     tree.write_manifest(&manifest(&forge, "none", ARCHIVE_REMOTE));
 
-    let stderr = stderr_of(&sync(&tree).assert().success());
+    let installed_run = sync(&tree).assert().success();
+    assert_private(&tree, &installed_run);
+    let stderr = stderr_of(&installed_run);
 
     let installed = materialization(&tree);
     assert_eq!(
@@ -148,7 +152,6 @@ fn an_archive_release_is_verified_installed_and_stamped_then_kept() {
     ] {
         assert!(stamp.contains(expected), "{expected} in:\n{stamp}");
     }
-    assert!(!stamp.contains("download"), "a locator in:\n{stamp}");
     assert!(!stamp.contains("url"), "a URL in:\n{stamp}");
     assert_eq!(runs(&tree), 1);
 
@@ -250,6 +253,28 @@ fn signed_browser_links_stay_out_of_reports_and_state() {
         !fs::read_to_string(tree.path("cache/releases.toml"))
             .expect("cache")
             .contains("download")
+    );
+}
+
+#[test]
+fn malformed_release_cache_reports_the_position_without_quoting_the_line() {
+    let forge = ForgeServer::http(vec![ForgeAsset::new(101, ARCHIVE, &archive(FIRST))]);
+    let tree = Tree::new();
+    tree.write_manifest(&manifest(&forge, "none", ARCHIVE_REMOTE));
+    let cache = tree.path("cache/releases.toml");
+    let document = format!("[[tool]]\npayload = {{ link = 1, download = \"{PAYLOAD_URL}\" }}\n");
+    fs::write(&cache, &document).expect("a malformed cache");
+
+    let failed = sync(&tree).arg("-v").assert().failure();
+    let stderr = stderr_of(&failed);
+    assert!(stderr.contains("line 2, column 13"), "{stderr}");
+    assert!(stderr.contains("unknown field `link`"), "{stderr}");
+    assert!(!stderr.contains("payload ="));
+    assert!(!stderr.contains("REVIEW_ONLY_123"));
+    assert!(!stdout_of(&failed).contains("REVIEW_ONLY_123"));
+    assert_eq!(
+        fs::read_to_string(cache).expect("unchanged cache"),
+        document
     );
 }
 

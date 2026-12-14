@@ -61,6 +61,15 @@ pub(crate) enum Error {
         source: toml::de::Error,
     },
 
+    /// A TOML error with a position and no source excerpt.
+    #[error("invalid TOML in {} at line {line}, column {column}:\n{source}", .path.display())]
+    ParseAt {
+        path: PathBuf,
+        line: usize,
+        column: usize,
+        source: Box<toml::de::Error>,
+    },
+
     /// A document could not be serialized to TOML.
     #[error("could not serialize {}: {source}", .path.display())]
     Serialize {

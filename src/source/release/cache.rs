@@ -213,7 +213,7 @@ struct CachedAsset {
     /// The forge's `digest`, as [`ForgeDigest`] renders it, under any algorithm or none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digest: Option<String>,
-    /// Remember only whether a legacy link needs removing on save.
+    /// Whether the document held a `download` field, which `save` drops.
     #[serde(
         default,
         rename = "download",
@@ -296,13 +296,7 @@ impl ReleaseCache {
     /// Load the cache, treating a missing file as an empty one. A malformed one fails and is
     /// left alone.
     pub fn load(path: &Path) -> Result<Self, Error> {
-        tomlfile::read_or_default(path).map_err(|mut error| {
-            // A TOML excerpt can include a signed link alongside the offending field.
-            if let Error::Parse { source, .. } = &mut error {
-                source.set_input(None);
-            }
-            error
-        })
+        tomlfile::read_or_default_without_excerpt(path)
     }
 
     /// Rewrite a changed cache or one holding legacy links, keeping the newest
