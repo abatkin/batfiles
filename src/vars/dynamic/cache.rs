@@ -63,55 +63,38 @@ pub(crate) struct CachedVar {
     pub from: Fingerprint,
 }
 
-/// A resolved declaration's value-determining fields: the resolved `command` and `capture`,
-/// or the resolved `github-release` and `github-url`. The cache records only their
-/// [fingerprint](Self::fingerprint), since a resolved field can hold what it read from a
-/// variable or the environment.
+/// A resolved declaration's value-determining fields: the resolved `command` and `capture`.
+/// The cache records only their [fingerprint](Self::fingerprint), since a resolved field can
+/// hold what it read from a variable or the environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Provenance {
-    Command {
-        command: CommandSpec,
-        capture: CaptureMode,
-    },
-    Release {
-        repository: String,
-        host: String,
-    },
+pub(crate) struct Provenance {
+    pub command: CommandSpec,
+    pub capture: CaptureMode,
 }
 
 impl Provenance {
     /// The SHA-256 of the fields as a sequence of strings, each its UTF-8 byte length as a
     /// little-endian `u64` followed by its bytes: `command`, the capture mode, then `shell` and
-    /// the command line or `args` and each argument; or `github-release`, the repository, and
-    /// the host.
+    /// the command line or `args` and each argument.
     pub fn fingerprint(&self) -> Fingerprint {
         let mut hasher = Sha256::new();
         let mut field = |text: &str| {
             hasher.update((text.len() as u64).to_le_bytes());
             hasher.update(text.as_bytes());
         };
-        match self {
-            Self::Command { command, capture } => {
-                field("command");
-                field(match capture {
-                    CaptureMode::Stdout => "stdout",
-                    CaptureMode::Status => "status",
-                });
-                match command {
-                    CommandSpec::Shell(line) => {
-                        field("shell");
-                        field(line);
-                    }
-                    CommandSpec::Args(args) => {
-                        field("args");
-                        args.iter().for_each(|arg| field(arg));
-                    }
-                }
+        field("command");
+        field(match self.capture {
+            CaptureMode::Stdout => "stdout",
+            CaptureMode::Status => "status",
+        });
+        match &self.command {
+            CommandSpec::Shell(line) => {
+                field("shell");
+                field(line);
             }
-            Self::Release { repository, host } => {
-                field("github-release");
-                field(repository);
-                field(host);
+            CommandSpec::Args(args) => {
+                field("args");
+                args.iter().for_each(|arg| field(arg));
             }
         }
         let digest = hasher.finalize();
@@ -220,7 +203,7 @@ from = "08668dd4ffb24bf0effb2104ca4327e55e14f0341067e566cfe61c78678873e6"
     }
 
     fn command(command: CommandSpec, capture: CaptureMode) -> Fingerprint {
-        Provenance::Command { command, capture }.fingerprint()
+        Provenance { command, capture }.fingerprint()
     }
 
     fn shell(line: &str) -> Fingerprint {
@@ -260,14 +243,8 @@ from = "08668dd4ffb24bf0effb2104ca4327e55e14f0341067e566cfe61c78678873e6"
                 CaptureMode::Status
             )
         );
-        assert_eq!(
-            cache.entries["fzf_tag"][0].from,
-            Provenance::Release {
-                repository: "junegunn/fzf".to_owned(),
-                host: "https://github.com".to_owned(),
-            }
-            .fingerprint()
-        );
+        // An entry no declaration's fingerprint matches still loads; it serves nothing.
+        assert_eq!(cache.entries["fzf_tag"][0].value, "v0.75.0");
     }
 
     #[test]
@@ -281,16 +258,6 @@ from = "08668dd4ffb24bf0effb2104ca4327e55e14f0341067e566cfe61c78678873e6"
                 CommandSpec::Shell("printf a b".to_owned()),
                 CaptureMode::Status,
             ),
-            Provenance::Release {
-                repository: "o/r".to_owned(),
-                host: "https://github.com".to_owned(),
-            }
-            .fingerprint(),
-            Provenance::Release {
-                repository: "o/rh".to_owned(),
-                host: "ttps://github.com".to_owned(),
-            }
-            .fingerprint(),
         ];
         for (at, fingerprint) in fingerprints.iter().enumerate() {
             assert!(!fingerprints[..at].contains(fingerprint), "{fingerprint:?}");

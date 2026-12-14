@@ -275,7 +275,7 @@ pub(crate) fn rebuild_file(
     dest: &Path,
     resolver: &ConflictResolver<'_>,
     fill: impl FnOnce(fs::File, &Path) -> Result<(), Error>,
-) -> Result<(), Error> {
+) -> Result<(), Unpublished> {
     rebuild(ContentKind::File, dest, resolver, create_private_file, fill)
 }
 
@@ -285,7 +285,7 @@ pub(crate) fn rebuild_directory(
     dest: &Path,
     resolver: &ConflictResolver<'_>,
     fill: impl FnOnce(&Path) -> Result<(), Error>,
-) -> Result<(), Error> {
+) -> Result<(), Unpublished> {
     rebuild(
         ContentKind::Directory,
         dest,
@@ -293,6 +293,15 @@ pub(crate) fn rebuild_directory(
         create_private_directory,
         |(), staging| fill(staging),
     )
+}
+
+/// Why [`rebuild_file`] or [`rebuild_directory`] published nothing.
+#[derive(Debug)]
+pub(crate) struct Unpublished {
+    pub error: Box<Error>,
+    /// Whether the node at the destination when the rebuild began is known to be there still:
+    /// `false` when there was none, or when it was set aside and could not be put back.
+    pub kept: bool,
 }
 
 /// Build complete content at the staging path, then publish it at a vacant
@@ -304,33 +313,54 @@ fn rebuild<T>(
     resolver: &ConflictResolver<'_>,
     make: impl FnOnce(&Path) -> io::Result<T>,
     fill: impl FnOnce(T, &Path) -> Result<(), Error>,
-) -> Result<(), Error> {
+) -> Result<(), Unpublished> {
     let (mode, reporter) = (resolver.mode(), resolver.reporter());
-    let replacing = paths::occupied(dest)?;
-    if !replacing && !directory::create_parents(dest, resolver)? {
+    let lost = |error| Unpublished::new(error, false);
+    let replacing = paths::occupied(dest).map_err(lost)?;
+    if !replacing && !directory::create_parents(dest, resolver).map_err(lost)? {
         return Ok(());
     }
     if !mode.writes() {
         return Ok(());
     }
+    let mut kept = replacing;
     with_staging(dest, kind, reporter, make, |node, staging| {
         fill(node, staging)?;
-        if replacing {
-            swap(staging, kind, dest, reporter)
-        } else {
-            publish_vacated(staging, kind, dest)
+        if !replacing {
+            return publish_vacated(staging, kind, dest);
         }
+        swap(dest, reporter, || publish_vacated(staging, kind, dest)).map_err(|unpublished| {
+            kept = unpublished.kept;
+            *unpublished.error
+        })
     })
+    .map_err(|error| Unpublished::new(error, kept))
 }
 
-/// Replace `dest` with staged content, moving the existing node to `<dest>.batfiles-old` first.
-/// That path must be vacant. Remove the old node after success; attempt to restore it if
-/// publication fails.
-fn swap(staging: &Path, kind: ContentKind, dest: &Path, reporter: &Reporter) -> Result<(), Error> {
-    let aside = replace::vacant_discard_path(dest)?;
-    replace::set_aside(dest, &aside)?;
-    if let Err(error) = publish_vacated(staging, kind, dest) {
-        return Err(replace::put_back(dest, &aside, error).0);
+impl Unpublished {
+    fn new(error: Error, kept: bool) -> Self {
+        Self {
+            error: Box::new(error),
+            kept,
+        }
+    }
+}
+
+/// Replace `dest` with what `publish` puts at it once it is vacant, moving the existing node to
+/// `<dest>.batfiles-old` first. That path must be vacant. Remove the old node after success;
+/// attempt to restore it if publication fails. A failure also says whether the old node is at
+/// `dest` again: it is not when it was set aside and something else took its place.
+fn swap(
+    dest: &Path,
+    reporter: &Reporter,
+    publish: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Unpublished> {
+    let untouched = |error| Unpublished::new(error, true);
+    let aside = replace::vacant_discard_path(dest).map_err(untouched)?;
+    replace::set_aside(dest, &aside).map_err(untouched)?;
+    if let Err(error) = publish() {
+        let (error, kept) = replace::put_back(dest, &aside, error);
+        return Err(Unpublished::new(error, kept));
     }
     replace::remove_aside(&aside, reporter);
     Ok(())
@@ -524,4 +554,57 @@ fn staging_path(dest: &Path) -> PathBuf {
 /// Where content that has to arrive whole is downloaded to.
 fn scratch_path(dest: &Path) -> PathBuf {
     paths::beside(dest, ".batfiles-download")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file at `dest` holding `original`, a staged replacement beside it, and the reporter.
+    fn swapping(dir: &Path) -> (PathBuf, PathBuf, Reporter) {
+        let dest = dir.join("tool");
+        fs::write(&dest, "original").expect("the original");
+        let staging = dir.join("staging");
+        fs::write(&staging, "new").expect("the replacement");
+        (dest, staging, Reporter::new(false))
+    }
+
+    #[test]
+    fn a_swap_that_cannot_publish_puts_the_original_back_and_says_so() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (dest, _, reporter) = swapping(dir.path());
+
+        let failed = swap(&dest, &reporter, || {
+            Err(Error::Write {
+                path: dest.clone(),
+                source: io::ErrorKind::Other.into(),
+            })
+        });
+        let Err(Unpublished { error, kept }) = failed else {
+            panic!("expected a failure");
+        };
+        assert!(matches!(*error, Error::Write { .. }), "{error:?}");
+        assert!(kept, "the original is back");
+        assert_eq!(fs::read_to_string(&dest).expect("restored"), "original");
+    }
+
+    #[test]
+    fn a_node_arriving_while_the_original_is_aside_is_not_taken_for_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (dest, staging, reporter) = swapping(dir.path());
+
+        let failed = swap(&dest, &reporter, || {
+            fs::write(&dest, "arrived").expect("another writer");
+            publish_vacated(&staging, ContentKind::File, &dest)
+        });
+        let Err(Unpublished { error, kept }) = failed else {
+            panic!("expected a failure");
+        };
+        let Error::SetAside { aside, .. } = *error else {
+            panic!("expected the error to name where the original went: {error:?}");
+        };
+        assert!(!kept, "what is at the destination is not the original");
+        assert_eq!(fs::read_to_string(&dest).expect("the arrival"), "arrived");
+        assert_eq!(fs::read_to_string(aside).expect("set aside"), "original");
+    }
 }

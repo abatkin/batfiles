@@ -395,33 +395,28 @@ impl std::error::Error for SyntaxError {}
 pub(crate) struct HostNamespaces {
     facts: Value,
     env: Value,
+    /// The facts `facts` reads, by name.
+    captured: Rc<BTreeMap<String, String>>,
 }
 
 impl HostNamespaces {
-    /// Build both namespaces from `std::env::consts`, the host name, and the
+    /// Build both namespaces from the [host facts](crate::facts::capture) and the
     /// [`Environment`] captured at startup.
     pub fn capture(environment: &Environment) -> Self {
-        let facts = Rc::new(facts());
+        let captured = Rc::new(crate::facts::capture());
+        let facts = Rc::clone(&captured);
         let entries = environment.entries();
         Self {
             facts: Namespace::value(FACTS, move |key| lookup(&facts, key)),
             env: Namespace::value(ENV, move |key| lookup(&entries, key)),
+            captured,
         }
     }
-}
 
-/// Capture the host OS, architecture, family, and hostname, keyed by the names `facts` reads
-/// them by. Use the platform hostname without truncating at a dot.
-pub(crate) fn facts() -> BTreeMap<String, String> {
-    BTreeMap::from([
-        ("os".to_owned(), std::env::consts::OS.to_owned()),
-        ("arch".to_owned(), std::env::consts::ARCH.to_owned()),
-        ("family".to_owned(), std::env::consts::FAMILY.to_owned()),
-        (
-            "hostname".to_owned(),
-            gethostname::gethostname().to_string_lossy().into_owned(),
-        ),
-    ])
+    /// The host facts captured, by name.
+    pub fn facts(&self) -> &BTreeMap<String, String> {
+        &self.captured
+    }
 }
 
 /// Variable scope and captured host namespaces used to evaluate conditions, and the variables

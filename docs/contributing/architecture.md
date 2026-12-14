@@ -36,12 +36,13 @@ where rendering requires it.
 
 **6. Shell out to Git.** Use the user's executable, configuration, credentials,
 and SSH agent. Keep Git's subprocess launch and environment handling in
-`source/git/process.rs`. The supported environment is specified in
-[environment.md](../environment.md#variables-passed-on-to-git). The only other
-subprocesses are the commands a manifest declares, built and stopped in
-`subprocess.rs`: a dynamic variable's, captured in `vars/dynamic/command.rs`, and
-a `run` action's, launched in `action/run.rs`; and in `commands/update.rs` the
-`version` of a release `update` has downloaded and, on Windows, the hidden
+`source/git/process.rs`, including `git credential fill`, which a forge's
+requests in `source/forge.rs` ask for their token. The supported environment is
+specified in [environment.md](../environment.md#variables-passed-on-to-git). The
+only other subprocesses are the commands a manifest declares, built and stopped
+in `subprocess.rs`: a dynamic variable's, captured in `vars/dynamic/command.rs`,
+and a `run` action's, launched in `action/run.rs`; and in `commands/update.rs`
+the `version` of a release `update` has downloaded and, on Windows, the hidden
 PowerShell that removes the executable it set aside.
 
 **7. Dry-run never simulates a filesystem.** Use the same action implementations
@@ -118,12 +119,12 @@ path; their replacement policy differs from seeds.
 | `action/` | Each action type's implementation, and dispatch. |
 | `manifest/` | The manifest and its declarations: items, conditions, templates, repository paths, entry filters, clone lists, and `disabled.toml`. |
 | `vars/` | Variable names, `vars.toml`, environment overrides, dynamic variables, and the resolved `VarScope`. |
-| `source/` | Downloads, archives, Git, and remote materialization. `source/fetch.rs` holds the one HTTP client, for downloads and for the release lookups `vars/dynamic/lookup.rs` makes. |
+| `source/` | Downloads, archives, Git, and remote materialization: `source/remotes.rs` installs a file or archive remote from its URL or its verified release asset, and `source/remotes/releases.rs` resolves that release for it and records the resolution and its verification in the remote's stamp. `source/fetch.rs` holds the one HTTP client, for downloads and for `source/forge.rs`'s requests to a forge's release API. `source/digest.rs` holds the digest algorithms batfiles supports and the hashing a transfer does under them. `source/release/` resolves a release source and verifies its asset: `select.rs` chooses an asset by its name alone, `resolve.rs` asks the forge, `cache.rs` keeps each result in `releases.toml`, `checksums.rs` reads a publisher's checksum file, and `verify.rs` gathers what each check claims and verifies the transferred bytes against it. |
 | `filesystem/` | Path inspection, the write helpers, `RunMode`, and state-document replacement. |
 
 The crate root keeps `main.rs`, `app.rs` (parsing, and one dispatch call per
-command), and the shared `env`, `error`, `location`, `output`, `release`,
-`subprocess`, and `version`.
+command), and the shared `env`, `error`, `facts`, `location`, `output`,
+`release`, `subprocess`, and `version`.
 
 ### Vocabulary
 
@@ -170,7 +171,7 @@ Code names follow these terms beside the user-facing ones:
 | `run/inclusion.rs` | An inclusion's identity, whether this machine opens it, and reading its manifest from a materialization. |
 | `run/selection.rs` | Targets and exclusions, decided on a record's or a clone-list entry's addresses and condition. |
 | `run/triggers.rs` | Whether a `run` action's trigger fires, comparing an `after` action's last success with its targets' last changes. |
-| `vars/dynamic/` | Capturing dynamic variables, by running their commands or looking up their releases, and their cache. |
+| `vars/dynamic/` | Capturing dynamic variables by running their commands, and their cache. |
 | `vars/cases.rs` | A variable chosen by case: its guards in order, then only the chosen case's payload. |
 | `action/` | Dispatch of prepared install records. Each reports whether it changed something, which `run/triggers.rs` reads. |
 
@@ -252,6 +253,10 @@ its disposable Windows runner. macOS asks someone at the machine to approve the
 change, which a hosted runner cannot, so that run is by hand on a disposable
 Mac. Do not run it elsewhere.
 
+The unit tests of a forge's credentialed requests, in `source/forge.rs`, change
+nothing either: they serve a self-signed certificate to a client that trusts it
+alone, and give Git a fake credential helper through `-c` settings.
+
 Gate platform-specific execution tests together where practical; a test that
 needs symlink actions or a Unix shell is Unix-only. CI runs `task ci` on Linux
 and `task test` on macOS and on Windows, so the test suite, including the
@@ -319,8 +324,8 @@ per-child output, and reporting limits, is owned by
 modes: the state documents `filesystem/tomlfile.rs` rewrites, except `runs.toml`, which
 `run/history.rs` leaves alone in a dry run, and the
 dynamic-variable commands `vars/dynamic/command.rs` runs and the release
-lookups `vars/dynamic/lookup.rs` makes, which never consult `RunMode` because
-the plan itself depends on their values.
+resolutions `source/release/cache.rs` records, which never consult `RunMode` because the
+plan itself depends on their values.
 
 ### Filesystem ownership checks
 
@@ -379,9 +384,8 @@ decides. Priming loads the cache for it if any case can capture. Selecting
 evaluates guards in order with one `Bindings` each, as any condition is
 evaluated, and stops at the first that holds or fails; only the chosen payload
 is then evaluated, reading `env` as the declaring layer may: a template as a
-template is, or a command or
-lookup through the same `DynamicDeclaration` path a standalone declaration
-takes. Every case of one variable shares the variable's cache key, so one
+template is, or a command through the same `DynamicDeclaration` path a
+standalone declaration takes. Every case of one variable shares the variable's cache key, so one
 case's entry never serves another unless their resolutions are equal. A remote's
 command case it may not run is kept in the layer, for its dependencies, and
 gives no value if chosen. The memo entry records the chosen case for listings.
@@ -393,7 +397,7 @@ leaves the declaration with no value and no capture. Otherwise the resolved
 fields form its `Provenance`, and only then does the resolver run. One
 `DynamicVarResolver` per command owns the cache, and memoizes each result by
 key and then by `Provenance` and `Limits`, the effective `cache` duration and
-timeout, so equal resolutions in different scopes capture once. The limits
+`command-timeout`, so equal resolutions in different scopes capture once. The limits
 only differ between cases of one variable, which share a key. A cache entry records only the `Provenance` fingerprint, never the
 resolved fields. Scopes hold it by `Rc`, since layers are built before the scopes that
 prime them; it owns its settings, including a cloned `Reporter`, outside its one

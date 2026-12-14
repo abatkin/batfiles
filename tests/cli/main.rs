@@ -16,7 +16,6 @@ mod documentation;
 mod fetch_actions;
 mod git_clone_action;
 mod git_remotes;
-mod github_release;
 mod groups;
 mod https;
 mod inclusion;
@@ -54,6 +53,8 @@ mod file_and_archive_remotes;
 mod inclusion_composition;
 #[cfg(unix)]
 mod linking;
+#[cfg(unix)]
+mod release_remotes;
 #[cfg(unix)]
 mod remote_origins;
 // Commands run through `sh`.

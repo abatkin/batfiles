@@ -28,19 +28,31 @@ A [template](repoformat.md#templates) can send what it reads to the server in a
 URL, so one in an included manifest reads the host environment only with
 [`allow-env-templates`](repoformat.md#git) on its remote.
 
-A configured SHA-256 digest verifies downloaded bytes. Without one, content
-identity and authenticity depend on the transport and source the user selected.
-A download whose URL is built from a
-[`github-release`](repoformat.md#github-release-declarations) tag can still have
-one, but a fixed digest matches one release: when a new release is published,
-the download fails until the digest is updated, rather than accepting bytes no
-one has checked. A [templated](repoformat.md#templates) `sha256` can select a
-known digest for each tag, failing for a tag it does not know. A download given
-no digest, so that it follows every new release unattended, is vouched for by
-the transport alone.
+A configured SHA-256 digest verifies downloaded bytes. Without one, a URL's
+content identity and authenticity depend on the transport and source the user
+selected. A [release source](repoformat.md#release-sources) is never fetched
+without a claim to [verify](repoformat.md#verifying-a-release-asset) its bytes
+against, such as the digest its forge publishes, so it can follow every new
+release unattended. That digest comes from the same forge as the bytes: it
+catches a corrupted or substituted transfer, not a compromised release. A
+fixed `sha256` matches one asset, so on a remote that follows the latest
+release the download fails once a new release is published, until the digest
+is updated, rather than accepting bytes no one has checked.
+[Signed release bundles](repoformat.md#release-sources), which would vouch for
+the publisher, are not verified by this build: a remote that asks for one
+fails before anything is fetched.
 Batfiles does not require signed Git commits or make branches immutable; pin a
 commit or otherwise control the source when upstream changes are unacceptable.
 Updating a remote can change both files and included actions on the next run.
+
+A forge may include temporary credentials in an asset's `browser_download_url`.
+Batfiles ignores that field, requests payloads and checksum files by API
+asset ID, and reports release assets as `OWNER/REPO@TAG/NAME`. Older
+[release caches](state.md#releasestoml-release-cache) and saved command
+output may contain signed links. Keep them private. Batfiles removes legacy
+links from the cache only when a run resolves a release remote and saves the
+cache. If you no longer use release remotes or need immediate cleanup,
+delete `releases.toml` and any affected logs.
 
 Archive paths and entry types are validated under the [extraction
 rules](#archive-extraction), but extraction and compressed-file expansion have
@@ -237,21 +249,28 @@ without a backup, and refuses one that no stamp claims. Replacement never
 exposes a partial materialization:
 
 1. The new content is built and verified at the staging path, as a seed is.
-2. The earlier materialization is renamed to `<destination>.batfiles-old`.
-3. The new content is renamed into place.
-4. The renamed-aside materialization is removed.
-5. The stamp is rewritten.
+2. The earlier stamp is removed.
+3. The earlier materialization is renamed to `<destination>.batfiles-old`.
+4. The new content is renamed into place.
+5. The renamed-aside materialization is removed.
+6. The new stamp is written.
 
 A failure before step 2 leaves the earlier materialization and its stamp in
-place. If step 3's rename fails, the earlier materialization is renamed back. An
-occupied `.batfiles-old` path fails before anything moves, as an occupied
-staging path does. Removal in step 4 is best-effort: one that fails warns and
-leaves the path, which then blocks the next replacement until it is removed.
+place. If step 4's rename fails, the earlier materialization is renamed back,
+and its stamp written again. If another writer has taken the destination by
+then, the earlier materialization stays at `.batfiles-old`, which the error
+names, and no stamp is written, so nothing claims the node that arrived. An
+occupied `.batfiles-old` path fails before
+anything moves, as an occupied staging path does. Removal in step 5 is
+best-effort: one that fails warns and leaves the path, which then blocks the
+next replacement until it is removed.
 
-The stamp is not written with the content, so a failure at step 5 leaves the new
-materialization in place with a stamp that describes an earlier fetch, or with
-none after a first fetch. The error names the materialization and says to delete
-it and run `sync` again, which fetches it afresh.
+No stamp describes content it was not written for. A failure at step 6, or a
+run stopped after step 4, leaves the new materialization in place without one,
+which `sync` then refuses as it refuses any unclaimed node. The error names the
+materialization and the stamp; fix the cause, move the materialization aside,
+and run `sync` again, as [recovering an unstamped
+materialization](state.md#recovering-an-unstamped-materialization) describes.
 
 ### Concurrent writers
 

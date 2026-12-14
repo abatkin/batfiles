@@ -37,10 +37,12 @@ when its inclusion opens, after the leaf's variables have resolved.
 
 ## Top-level schema
 
-All four sections are optional. There is no format-version field.
+All five sections are optional. There is no format-version field.
 
 ```toml
 [remotes]                  # map<ID, Remote>
+
+[forges]                   # map<ID, Forge>
 
 [[actions]]                # ordered list<Action>
 
@@ -52,7 +54,7 @@ groups = []                # list<address | Candidate>
 ```
 
 Records are closed: only documented fields and variants are accepted. Keys in
-`[remotes]` and `[vars]` are user-chosen names, validated by the rules below.
+`[remotes]`, `[forges]`, and `[vars]` are user-chosen names, validated by the rules below.
 
 ## Names and IDs
 
@@ -112,10 +114,7 @@ A repository for git to clone.
 
 `allow-dynamic-vars` permits dynamic-variable commands in an included manifest.
 Without it, command declarations there declare nothing, and `-v` names those
-skipped. Its [`github-release`](#github-release-declarations) declarations still
-resolve: a lookup runs no code, so a remote with no permissions can supply a
-dynamic value, as it can already supply any static value. Leaf declarations need
-no permission. See
+skipped. Leaf declarations need no permission. See
 [dynamic-command execution](environment.md#how-dynamic-commands-are-run).
 
 Each permission applies only to a checkout of the repository `url` names; see
@@ -137,7 +136,8 @@ url = "https://raw.githubusercontent.com/tpope/vim-pathogen/master/autoload/path
 
 | Field    | Type   | Required | Description                                                     |
 |----------|--------|:--------:|-----------------------------------------------------------------|
-| `url`    | [template string](#templates) |   yes    | An `http://`, `https://`, or [`file://`](#file-urls) URL.       |
+| `url`    | [template string](#templates) |  one of  | An `http://`, `https://`, or [`file://`](#file-urls) URL.       |
+| `release` | string or table | one of | A [forge release](#release-sources) to take the file from.     |
 | `sha256` | [template string](#templates) |    no    | 64 hexadecimal digits: the digest the fetched bytes must have.  |
 | `executable` | boolean | no  | Whether the file lands executable. Defaults to `false`.         |
 | `decompress` | boolean | no  | Whether the download is a compressed stream holding the file, as for [`fetch-file`](actions/fetch-file.md#fetch-file). Defaults to `false`. |
@@ -171,7 +171,8 @@ archive-root = "*"
 
 | Field          | Type   | Required | Description                                                            |
 |----------------|--------|:--------:|------------------------------------------------------------------------|
-| `url`          | [template string](#templates) |   yes    | An `http://`, `https://`, or [`file://`](#file-urls) URL.              |
+| `url`          | [template string](#templates) |  one of  | An `http://`, `https://`, or [`file://`](#file-urls) URL.              |
+| `release`      | string or table | one of | A [forge release](#release-sources) to take the archive from.          |
 | `sha256`       | [template string](#templates) |    no    | 64 hexadecimal digits: the digest the fetched archive must have.       |
 | `archive-root` | string |    no    | A prefix every entry is written without, or `*` for the archive's single top-level directory. |
 | `include`      | glob or list | no | Entries to unpack, by their path once the root is stripped; absent, every entry. See [entry filters](#entry-filters). |
@@ -185,6 +186,250 @@ paths within it as within a Git clone, such as `@fzf/bin/fzf`.
 
 File and archive remotes have no manifest, so [`include-remote`](actions/include-remote.md#include-remote)
 cannot name them.
+
+### Release sources
+
+A file or archive remote takes its bytes from exactly one of `url` and
+`release`. A `release` follows a repository's releases on a [forge](#forges)
+and picks one asset from them. A string names a github.com repository; its
+latest release, the asset for this host, and the digest github.com publishes
+for it:
+
+```toml
+[remotes.fzf]
+type = "archive"
+release = "junegunn/fzf"
+```
+
+A table chooses the rest:
+
+| Field       | Type | Required | Description |
+|-------------|------|:--------:|-------------|
+| `repo`      | [template string](#templates) | yes | `OWNER/REPO`, as below. |
+| `forge`     | string | no | A [`[forges]`](#forges) key. Defaults to `github`. |
+| `tag`       | [template string](#templates) | no | One exact tag. Absent, the forge's latest release: not a draft or a prerelease. |
+| `asset`     | [template string](#templates) | no | The asset's name, or a glob over names in [entry-filter syntax](#entry-filters) without `/`. Absent, [chosen for this host](#selecting-an-asset-for-the-host). |
+| `libc`      | [template string](#templates) | no | `auto`, `gnu`, or `musl`: the C library of the Linux build chosen for this host. Defaults to `auto`. Not with `asset`. |
+| `glibc-min` | [template string](#templates) | no | The least glibc version the release's GNU build needs, such as `2.31`. Not with `asset`. |
+| `verify`    | string | no | `digest` or `packslip`. Defaults to `digest`. |
+| `checksums` | [template string](#templates) | no | A checksum file in the same release, by name or glob. |
+| `packslip`  | table  | no | `signer`, `bundle`, and `project`; only with `verify = "packslip"`. |
+
+`OWNER/REPO` is an owner of ASCII letters, digits, and `-`; one `/`; and a
+repository of those, `_`, and `.`, but not `.` or `..`. A scheme, a host, or a
+`.git` suffix is refused. A literal is checked as the manifest loads, and a
+templated one each time the remote resolves, so a variable can switch a remote
+to a fork.
+
+An `asset` or `checksums` must match exactly one asset of the release, and a
+failure lists the candidates. The remote's `sha256` pins the asset chosen.
+
+```toml
+[remotes.deploy]
+type = "file"
+executable = true
+sha256 = "22081ff92af408f11079f76879decb09a8120755b6564e09d52bf31c4bb05231"
+release = { forge = "corp", repo = "platform/deploy", tag = "v${deploy_version}", asset = "deploy-linux-amd64" }
+```
+
+The bytes are [verified](#verifying-a-release-asset) before they are
+decompressed, extracted, or published. Under `verify = "digest"` they must
+agree with the digest the forge publishes, the `checksums` entry for the
+asset's name, and `sha256`, and at least one of those must vouch for them.
+
+Under `verify = "packslip"` the release's [Packslip](https://packslip.dev/)
+bundle, `packslip.sigstore.json` unless `bundle` names another asset, must be
+signed for `project` (the forge's host and `OWNER/REPO` by default), by
+`signer` or the signer this machine accepted before, for this release. Only
+then is an asset chosen, among those the bundle signs, and its bytes must have
+the signed name, size, and SHA-256, and agree with the forge's digest, the
+`checksums` entry, and `sha256` wherever those are present or requested.
+
+```toml
+[remotes.hk]
+type = "archive"
+archive-root = "*"
+release = { repo = "jdx/hk", verify = "packslip" }
+```
+
+Digest verification is what this build performs. It accepts `verify =
+"packslip"` and its options, but verifies no bundle yet: such a remote
+resolves its release and then fails, naming the bundle, before any asset is
+downloaded.
+
+#### Selecting an asset for the host
+
+Without `asset`, batfiles chooses the asset by what its name says: its OS, its
+architecture, its C library, and its format. Words in a name are read whole,
+between characters that are not ASCII letters or digits, ignoring case, and
+each has its aliases: `darwin`, `apple`, `osx`, and `mac` say macOS; `amd64`
+and `x64` say `x86_64`; `arm64` says `aarch64`; `armv7` and `armhf` say `arm`;
+`i686` and `386` say `x86`; and `universal` says every macOS architecture. The
+names are those of [`facts.os` and `facts.arch`](environment.md#host-facts),
+with two exceptions. A name saying `android` is an Android build, even when its
+target triple also says `linux`, as `aarch64-linux-android` does. And byte
+order tells PowerPC builds apart: `ppc64le` and `powerpc64le` fit only a
+little-endian `powerpc64` host, and `ppc64` and `powerpc64` only a big-endian
+one.
+
+1. **Format.** The remote takes only what it installs. An archive remote takes
+   a tar, plain or compressed with gzip, bzip2, xz, or zstd, or a zip. A file
+   remote takes a file as it is; one with `decompress` takes a `.gz`, `.bz2`,
+   `.xz`, or `.zst` file that is not a tar, whose name without that suffix is
+   one a file remote takes as it is. Packages (`.deb`, `.rpm`, `.msi`,
+   `.dmg`), other archive formats, checksums, signatures, scripts, documents,
+   and, off Windows, `.exe` files are never chosen.
+2. **Variants.** A name with a word such as `debug`, `baseline`, `fips`,
+   `installer`, `source`, `src`, `checksums`, or `completions` names something
+   other than the program for everyone, and is never chosen.
+3. **Fit.** An asset fits when each OS and architecture its name says is the
+   host's, or it says none. Once any asset that remains says an OS or an
+   architecture, one that says neither does not fit, so a release's source
+   tarball is never taken for a missing build.
+4. **C library.** On Linux, `libc` decides among what fits, as below.
+5. **Best fit.** The asset whose name says the most that matches the host
+   wins: an OS, an architecture (`universal` counts for less), the C library
+   chosen, and on Windows `msvc`. Among those, the preferred format wins: for
+   an archive, `.tar.gz`, then `.tar.xz`, `.tar.zst`, `.tar.bz2`, `.tar`, and
+   `.zip`, but `.zip` first on Windows; for a compressed file, `.gz`, then
+   `.xz`, `.zst`, and `.bz2`; for a file on Windows, an `.exe` first.
+
+Anything still tied fails, listing the tied assets, and so does a release where
+nothing fits, listing every asset. Name the one wanted with `asset`.
+
+The C library comes from [`facts.libc` and `facts.glibc`](environment.md#the-c-library).
+A name saying `gnu`, `glibc`, `gnueabihf`, or `manylinux` is a GNU build; one
+saying `musl` or `musleabihf` is a musl build; one saying neither, or both,
+names no C library.
+
+| `libc` | Host | Chosen among |
+| --- | --- | --- |
+| `auto` | GNU | GNU builds that run and builds naming no C library; if there are none, musl builds |
+| `auto` | musl | musl builds and builds naming no C library |
+| `auto` | Unknown | Everything that fits; the C library counts for nothing, so a GNU and a musl build tie |
+| `gnu` | Any | GNU builds that run |
+| `musl` | Any | musl builds |
+
+A GNU build runs unless both its minimum glibc and the host's version are
+known and the minimum is newer. Its minimum is the higher of `glibc-min` and a
+version its name states, as `glibc2.31`, `glibc-2.31`, `glibc_2_31`,
+`manylinux_2_28`, or `manylinux2014` (glibc 2.17) do. Versions compare
+numerically one dot-separated component at a time, so `2.9` is older than
+`2.31`, and `2.39.9000` is newer than `2.39`. When nothing remains, selection
+fails, listing what fit otherwise. A musl name does not say a build is static;
+a GNU build may still need more of the host than the name says. Off Linux,
+`libc` and `glibc-min` are not read.
+
+Both fields are templates, so they can differ by architecture. Here a GNU build
+on a machine whose glibc is older than 2.31 gives way to the musl build:
+
+```toml
+[remotes.tool]
+type = "archive"
+archive-root = "*"
+release = { repo = "owner/tool", glibc-min = "${{'x86_64': '2.31', 'aarch64': '2.35'}[facts.arch]}" }
+```
+
+and here the musl build is required whatever the host:
+
+```toml
+[remotes.tool]
+type = "file"
+executable = true
+release = { repo = "owner/tool", libc = "musl" }
+```
+
+#### Resolving a release
+
+A release is resolved through its forge's API, with the
+[forge's credential](#forges): the repository, for its ID; the latest release,
+or the release of `tag`; every page of the release's assets, of which an upload
+still in progress is not one; and then the asset chosen, and the `checksums`
+file, from that same listing. The asset's size, the forge's `digest` if it
+publishes one, and whether the release is immutable come from the same answers;
+an asset with no digest, or a release that does not say, has none and is not
+immutable. A repository or tag that does not exist fails, saying which.
+
+A saved result is fresh in the [release cache](state.md#releasestoml-release-cache)
+for a day, the default [`cache`](#dynamic-variables) of a dynamic variable,
+whether `tag` is set or not, and a later `sync` within it asks the forge
+nothing. What the result depends on, such as the repository, `tag`, `asset`,
+`libc`, `checksums`, the remote's type, or for an asset chosen for this host
+the host's facts, selects its own entry, so changing any of them, or upgrading
+glibc, resolves again. When the forge cannot be reached, or answers that its
+rate limit is exhausted, the remote's entry for the same inputs is used at any
+age, with a warning giving its age, and asked about again next time; without
+one the run fails. Any other failure, such as a refusal or a missing tag, fails
+the run. An entry used this way names the asset but does not hold its bytes:
+a materialization that already holds that asset is kept, and one that does not
+still needs them fetched. [`sync --refresh-remotes`](commands/sync.md#sync)
+always asks the forge, and a failure fails the run, leaving the earlier
+materialization and cache entry in place. Apply commands use the
+materializations already present.
+
+A dry run resolves releases and caches the answer, including before the first
+install. If it proposes a different payload and the previous entry for the
+same inputs still matches the installed node and its stamp under the current
+declaration, the preview keeps that entry and its original timestamp. The next
+`sync` asks the forge again and can keep the installed asset offline. A change
+to the verification policy or other installation settings that requires a
+fresh install prevents that reuse.
+
+A release remote's [stamp](#materialization) records the asset by the
+repository, release, and asset IDs its forge assigned. An asset deleted and
+uploaded again under the same name and tag is a new asset, so the first `sync`
+that resolves the release again fetches and verifies it, and keeps the earlier
+materialization if that fails. Its cache entry is kept too, so a later `sync`
+that cannot reach the forge keeps the earlier materialization rather than
+fetching the asset that failed. A new `checksums` file alone changes nothing
+installed. A resolution reused from the cache can name an asset deleted since,
+whose download then fails until the release is resolved again; `--refresh-remotes`
+does that at once. A cached resolution without the `checksums` file the source
+names fails the run, naming the remote and the cache, which can be deleted.
+
+#### Verifying a release asset
+
+An asset's bytes are hashed as they arrive and checked before anything uses
+them. Each digest names its algorithm, and batfiles checks only those it
+supports: `sha256`, SHA-256.
+
+| Evidence | Its algorithm | Applies |
+| --- | --- | --- |
+| The forge's `digest` | Its prefix, as in `sha256:<hex>` | When the forge publishes one |
+| The `checksums` entry for the asset | SHA-256, which the format defines | Whenever `checksums` is set |
+| The remote's `sha256` | SHA-256 | Whenever it is set |
+| The signed artifact's digest | SHA-256, which Packslip defines | Under `verify = "packslip"` |
+
+The bytes must match every claim under its algorithm, their count must equal
+the size the forge lists, and at least one claim must remain; without one,
+nothing is fetched. A configured check always applies, under either `verify`,
+and one that gives a malformed digest, or a digest under an algorithm batfiles
+does not support, fails. The forge's digest is optional evidence: when it is
+missing, names no algorithm, or names one batfiles does not support, it
+vouches for nothing and the others must. But a digest naming a supported
+algorithm with a malformed value, such as `sha256:` followed by anything but
+64 hexadecimal digits, fails even when every other claim matches. The
+[release cache](state.md#releasestoml-release-cache) keeps the digest as the
+forge published it, so a result reused from it is judged the same way.
+
+A `checksums` file is in GNU `sha256sum` format:
+
+```text
+22081ff92af408f11079f76879decb09a8120755b6564e09d52bf31c4bb05231  deploy-linux-amd64
+8d5e957f297893487bd98fa830fa6413c2b7b9a5b1d8a3e7b6e5f2a1c0d9e8f7 *deploy-darwin-arm64
+```
+
+Each line ends at a line feed, with any carriage return before it ignored. A
+record is 64 hexadecimal digits, a space, a space (text mode) or `*` (binary
+mode), and a file name. The asset's entry is the record naming exactly the
+asset's name: `./deploy-linux-amd64`, a path, or a name that differs in case is
+another file, and BSD-style `SHA256 (name) = <hex>` records are not read. No
+entry, more than one even when they agree, or a line ending in the asset's
+name after a space, tab, or `*` that is not a record fails; other lines are
+not read. The file is fetched by the asset ID it resolved with, beside the
+asset, never looked up by name again, so a file deleted since fails rather than
+its replacement being read. A file larger than 1 MiB (1,048,576 bytes), as the
+forge lists it or as it arrives, fails.
 
 ### Materialization
 
@@ -214,6 +459,31 @@ is staged and verified; a failed fetch leaves the old materialization and stamp
 in place and fails the run. [`sync --refresh-remotes`](commands/sync.md#sync) forces
 refetching when a declaration is unchanged.
 
+A [release source](#release-sources) is first [resolved](#resolving-a-release),
+from the release cache or its forge, and its stamp holds the source in place of
+a URL: the forge and its API base, the repository, `tag`, `asset` or `libc` and
+`glibc-min`, `checksums`, and `verify` with its `packslip` options, as they
+resolved, beside the remote's other fields; and the payload by the IDs its forge
+assigned. A materialization is current when both match, so a cached resolution
+keeps it with the forge unreachable, and a different payload ID refetches even
+under the same name and tag. To install, the asset's bytes are fetched by its
+ID and [verified](#verifying-a-release-asset) as they are staged, the
+`checksums` file first if one is set, and only then decompressed or extracted.
+The stamp then records what verified them: their size and digests, each
+check's evidence, including the checksum file's asset and the line and record
+for the asset in it, whether the release is immutable, and the signer when
+there is one. It never records a URL the bytes were requested from, a redirect,
+or a credential. The [state reference](state.md#materialization-stamps) gives
+the stamp's schema. Under `verify = "packslip"` nothing is fetched and the
+remote fails: this build verifies no signed bundle.
+
+A failed transfer or check names the asset, its release, and the request or
+check that failed, and leaves the earlier materialization and stamp in place;
+the next `sync` tries again. Actions that follow the remote run only once the
+new content is published and stamped. If the stamp cannot be written, the new
+content is in place without one, and `sync` refuses it as below until it is
+moved aside; see [recovering a materialization](state.md#recovering-an-unstamped-materialization).
+
 An unclaimed node, including a clone left under an ID now declared as a file
 or archive, must be moved aside or removed before retrying. A Git
 materialization removes any obsolete stamp beside it.
@@ -221,7 +491,8 @@ materialization removes any obsolete stamp beside it.
 Materialization failure, including a failed [template](#templates), stops the
 run before any action. Apply commands and
 [dry runs](cmdline.md#dry-run-behavior) fetch nothing and use existing trees,
-however stale. An action whose source remote is absent fails naming the remote;
+however stale; a dry run still resolves a release source, asking its forge only
+for the release's metadata, to report what `sync` would do. An action whose source remote is absent fails naming the remote;
 a missing inclusion is handled by [plan completeness](cmdline.md#plan-completeness).
 
 ### A remote's condition
@@ -241,6 +512,79 @@ remains; that tree is not deleted.
 An action sourcing an excluded remote fails naming the remote and reason.
 Usually it should carry the same condition. An inclusion of the excluded remote
 instead contributes nothing. See [exclusion reporting](cmdline.md#exclusion-reporting).
+
+## Forges
+
+A forge is a server with GitHub's release API. `github` is built in, as
+`origin = "https://github.com"`, `api = "https://api.github.com"`, and
+`credentials = "git"`. `[forges]` declares others:
+
+```toml
+[forges.corp]
+origin = "https://ghe.example.com"
+api = "https://ghe.example.com/api/v3"
+credentials = "git"
+```
+
+| Field         | Type   | Required | Description |
+|---------------|--------|:--------:|-------------|
+| `origin`      | string | yes | The URL the forge's repositories are cloned under. |
+| `api`         | string | yes | The URL API paths are appended to, path prefix included. |
+| `credentials` | string | no  | `git` or `none`. Defaults to `none`. |
+
+Batfiles asks a forge's API for these, each under `api` and answered with
+GitHub's JSON, `Accept: application/vnd.github+json`:
+
+| Request | Read from the answer |
+| --- | --- |
+| `GET /repos/OWNER/REPO` | `id`, `full_name` |
+| `GET /repos/OWNER/REPO/releases/latest` | `id`, `tag_name`, and `immutable` if present |
+| `GET /repos/OWNER/REPO/releases/tags/TAG` | The same; `404` when there is no such release |
+| `GET /repos/OWNER/REPO/releases/ID/assets?per_page=100` | Each asset's `id`, `name`, `size`, and `digest` and `state` if present; the next page from `Link: <URL>; rel="next"`, under `api` |
+| `GET /repos/OWNER/REPO/releases/assets/ID`, `Accept: application/octet-stream` | The asset's bytes, or a redirect to them |
+
+A `403` or `429` answer with `retry-after`, or with
+`x-ratelimit-remaining: 0`, says the rate limit is exhausted; any other refusal
+denies access. These are the operations of github.com and of GitHub Enterprise
+Server, whose API sits under a path such as `/api/v3`, and batfiles' tests
+exercise them both ways. Another server that answers them the same way can be
+declared as a forge; no other product is claimed until tests exercise it.
+
+`origin` and `api` are literal `http://` or `https://` URLs naming a host, an
+optional port, and an optional path, with no credentials, query, or fragment.
+They are not templates: they decide where a credential is sent. `github` cannot
+be redeclared; declare github.com under another name to reach it without
+credentials. An included manifest's `[forges]` is ignored, as its
+[`[remotes]`](actions/include-remote.md#an-included-manifests-own-remotes) is.
+
+A manifest holds no secret. With `credentials = "git"`, batfiles asks
+`git credential fill` for the origin's host and port and the path
+`OWNER/REPO.git` under the origin's path, as Git does for a clone. Git asks only
+its configured helpers, such as `store`, `cache`, or an OS keychain, and
+[never prompts](environment.md#variables-passed-on-to-git); whether a helper
+sees the path is `credential.useHttpPath`'s to decide.
+
+The `password` Git answers with is an API token, sent as
+`Authorization: Bearer <password>`; the username plays no part. It goes only to
+the `api` URL's own scheme, host, and port, and never past a redirect away from
+them: an asset's bytes, which a forge serves by redirecting to a short-lived
+signed URL, are fetched from there without it. It is never stored or printed,
+and neither is a redirect's URL: a failure names the API URL asked and, past a
+redirect, only the host it led to. Without a password the requests are
+anonymous, and a refusal says that Git had no credential for the repository's
+clone URL; a token the API refuses fails the request rather than being dropped.
+So that a credential reaches only the server it was looked up for,
+`credentials = "git"` needs `https://` for both URLs, and an `api` on the
+origin's host and port; the one pair of hosts trusted as one forge is
+`https://github.com` with `https://api.github.com`.
+
+To give batfiles a token for a forge, store it as the password for the origin's
+host in a helper, such as with `git credential approve`:
+
+```sh
+printf 'protocol=https\nhost=ghe.example.com\nusername=token\npassword=%s\n\n' "$TOKEN" |
+  git credential approve
+```
 
 ## Sources and destinations
 
@@ -475,7 +819,6 @@ work = "false"
 profile = "personal"
 rank = "3"
 email = { command = ["git", "config", "user.email"], cache = "1d" }
-fzf_tag = { github-release = "junegunn/fzf" }
 shell = { cases = [{ when = "facts.os == 'macos'", value = "zsh" }, { value = "bash" }] }
 ```
 
@@ -491,7 +834,6 @@ host facts, the environment, dynamic variables, and other variables:
 [vars]
 email     = "me@${profile}.example.com"
 is_mac    = "${facts.os == 'macos'}"
-fzf_ver   = "${fzf_tag.substring(1)}"
 arch_name = "${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}"
 ```
 
@@ -523,13 +865,9 @@ reason.
 ### Dynamic variables
 
 A table under `[vars]` declares a variable whose value is captured rather than
-written: by running a [command](#command-declarations), or by looking up a
-[GitHub release](#github-release-declarations). A table is exactly one kind:
-`github-release` together with `command`, `capture`, or `command-timeout` is a
-load error, as is `github-url` or `timeout` beside `command`, and the error
-names the conflicting field. A table with none of `command`, `github-release`,
-and [`cases`](#variables-chosen-by-case) is a load error too. Both kinds share
-`cache`:
+written, by running a [command](#command-declarations). A table with neither
+`command` nor [`cases`](#variables-chosen-by-case) is a load error, and so is a
+field the schema does not name. Every declaration takes `cache`:
 
 | Field   | Type     | Required | Default | Description                                                          |
 |---------|----------|:--------:|---------|----------------------------------------------------------------------|
@@ -547,16 +885,11 @@ error still [shows](environment.md#how-dynamic-commands-are-run) unless
 
 #### Templated fields
 
-A declaration's source fields are [templates](#templates): `command`, as a
-string or each element of a list, `github-release`, and `github-url`.
-`capture`, `cache`, `command-timeout`, and `timeout` are literal.
+A declaration's `command` is a [template](#templates), as a string or each
+element of a list. `capture`, `cache`, and `command-timeout` are literal.
 
 ```toml
 [vars]
-fork      = "junegunn"
-ghe_host  = "https://ghe.${domain}"
-fzf_tag   = { github-release = "${fork}/fzf" }
-tool_tag  = { github-release = "platform/cli", github-url = "${ghe_host}" }
 repo_mail = { command = ["git", "-C", "${dotdir}", "config", "user.email"] }
 has_vault = { command = ["op", "vault", "get", "${vault}"], capture = "status" }
 ```
@@ -567,23 +900,21 @@ The fields are evaluated in the scope of the manifest that declares them, like a
 declaration resolves once, in the leaf, and every inclusion uses its result,
 whatever the inclusion overrides. A remote's declaration resolves in each
 inclusion of the remote, against the values visible there. What the fields
-resolve to decides what runs or is asked, and which
+resolve to decides what runs, and which
 [cache entry](state.md#dynamic-varstoml-dynamic-variable-cache) holds the
 value: each distinct resolution has its own entry, and equal resolutions share
 one capture per command.
 
-The fields are evaluated in order: `command`, or each of its elements in order;
-`github-release`, then `github-url`. When one fails to evaluate, or resolves to
-a value its field refuses, the declaration has
-[no value](#variables-with-no-value): nothing runs, no lookup is made, no cached
-value is used, and batfiles prints no warning. The reason, shown where the
+The fields are evaluated in order: `command`, or each of its elements in order.
+When one fails to evaluate, the declaration has
+[no value](#variables-with-no-value): nothing runs, no cached value is used, and batfiles prints no warning. The reason, shown where the
 variable is read by its bare name and in
 [`vars list`](commands/vars.md#vars-list), starts with the field. A field that
 read a variable with no value gives that variable's reason, such as
 ``command reads `vault`: not cached``. Any other failure gives the error and
 the variables the field read itself, such as
-``github-url resolves to a value that is not a valid URL (reads `host`)``,
-naming `host` even when it is a literal. A reason never quotes a field's
+``command cannot be evaluated at character 10: cannot use string as number (reads `secret`)``,
+naming `secret` even when it is a literal. A reason never quotes a field's
 template or what it resolved to.
 
 As in any template, a bare name with no value fails, while `vars.<name>` reads
@@ -625,8 +956,7 @@ hands its resolved text to a shell, so a variable written into it is exposed
 as one in a [`run` action's command](actions/run.md#how-the-command-runs) is:
 a value holding a quote, `;`, or `$(...)` changes what the shell runs. Prefer
 the list form for interpolated values. A value another dynamic variable
-captured is only as trustworthy as its source: a `github-release` tag is
-chosen by the owner of the upstream repository.
+captured is only as trustworthy as the command that captured it.
 
 In a string command, `${...}` is batfiles' and `$NAME` is the shell's; `$${`
 hands the shell a literal `${`. On Unix:
@@ -640,103 +970,9 @@ seen = { command = "printf '%s %s %s' \"${HOME}\" \"$HOME\" \"$${HOME}\"" }
 `${HOME}` is the batfiles variable, `/srv/dotfiles`. The shell receives `$HOME`
 and `${HOME}` and expands both from its own environment.
 
-#### GitHub release declarations
-
-A `github-release` declaration's value is the tag of a GitHub repository's
-latest release, so a manifest can follow a project's releases without a fixed
-URL. A [template](#templates) builds the download URL from it:
-
-```toml
-[vars.fzf_tag]
-github-release = "junegunn/fzf"
-cache = "1d"
-
-[remotes.fzf]
-type = "archive"
-url = "https://github.com/junegunn/fzf/releases/download/${fzf_tag}/fzf-${fzf_tag.substring(1)}-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz"
-```
-
-| Field            | Type                                      | Required | Default                | Description                                                        |
-|------------------|-------------------------------------------|:--------:|------------------------|--------------------------------------------------------------------|
-| `github-release` | template                                  |   yes    |                        | `OWNER/REPO` whose latest release's tag is the value.              |
-| `github-url`     | [template](#the-github-url-field)         |    no    | `"https://github.com"` | The GitHub host to ask, as an `http://` or `https://` URL.         |
-| `timeout`        | duration                                  |    no    | `"10s"`                | How long the whole lookup may take. Greater than zero.             |
-
-`OWNER/REPO` is an owner of ASCII letters, digits, and `-`; one `/`; and a
-repository of those, `_`, and `.`, but not `.` or `..`. A scheme, a host, or a
-`.git` suffix is refused. A literal is checked as the manifest loads, and a
-templated one each time the declaration resolves, so a variable can switch a
-manifest to a fork:
-
-```toml
-[vars]
-fork = "junegunn"
-fzf_tag = { github-release = "${fork}/fzf" }
-```
-
-The value is the tag exactly as GitHub names it, such as `v0.65.2`, with
-nothing stripped; remove a prefix in the template, as
-`${fzf_tag.substring(1)}` does above. "Latest" is GitHub's: the most recent
-release that is neither a draft nor a prerelease.
-[How a lookup is made](environment.md#how-github-release-lookups-are-made)
-defines the request and its failures. A lookup runs no code, so a remote's
-declarations need no permission. Asset naming (`amd64` or `x86_64`, `darwin` or
-`macos`, with or without a `v`) is the manifest's to spell; batfiles does not
-guess it.
-
-When an asset's name holds no version, no variable is needed:
-`https://github.com/OWNER/REPO/releases/latest/download/ASSET` is a plain URL
-that always names the latest release's asset.
-
-What a download built from the tag does on a new release depends on what
-fetches it. A [file or archive remote](#materialization) refetches when its
-resolved URL changes, so the next `sync` after a release downloads it. A
-[seed](safety.md#seeds-do-not-replace-and-so-do-not-refuse), such as
-`fetch-archive`, keeps what it first installed until
-[`--refresh-content`](safety.md#refreshing-seeds). A fixed `sha256` matches one
-release, and a templated one can select a known digest for each tag; see
-[what is not sandboxed](safety.md#what-is-not-sandboxed).
-
-##### The `github-url` field
-
-`github-url` names the host a declaration asks: GitHub Enterprise Server, for
-example. Declarations may mix hosts. No environment variable changes the
-default.
-
-```toml
-[vars.internal_cli_tag]
-github-release = "platform/cli"
-github-url = "${env.GHE_URL}"
-```
-
-It is a template like the declaration's other
-[fields](#templated-fields), so it can read variables as well as `env` and
-`facts`. In an included manifest, reading `env` needs the remote's
-[`allow-env-templates`](actions/include-remote.md#templates-and-the-host-environment),
-as any template there does; a literal URL needs nothing.
-
-The value must be an `http://` or `https://` URL naming a host, then
-optionally `:` and a decimal port from 1 to 65535, then optionally a path; one trailing `/` is removed. The
-host is a name of ASCII letters, digits, `-`, `.`, and `_`, which includes an
-IPv4 address, or an IPv6 address in brackets. The release path is appended to
-it, so a query or fragment is refused, as are credentials before an `@`: a
-lookup sends none, and the resolved URL is recorded in the cache. A literal is
-checked when the manifest loads; a templated value is checked each
-time the declaration resolves, including under `vars list --no-refresh`, because
-the resolved URL is part of what a cache entry
-[records](state.md#dynamic-varstoml-dynamic-variable-cache).
-
-A `github-url` that fails to evaluate or resolves to an invalid URL leaves the
-variable with [no value](#variables-with-no-value), as any failed
-[field](#templated-fields) does, rather than failing the run. An unset
-environment variable is the empty string, so `${env.GHE_URL}` on a machine
-without it leaves the variable with no value rather than stopping a `sync`. A
-load error may quote a literal URL or a template as written, unless it holds an
-`@` and so could hold credentials.
-
 #### Duration values
 
-`cache`, `command-timeout`, and `timeout` are strings holding a number and a unit,
+`cache` and `command-timeout` are strings holding a number and a unit,
 optionally repeated: `30s`, `5m`, `1h`, `1d`, `1w`, `1h 30m`. Units may be
 abbreviated or spelled out (`2 hrs`, `90 minutes`), separated by whitespace or
 commas, and sub-second units are accepted (`500ms`). A clock-style `HH:MM:SS`
@@ -747,8 +983,8 @@ written, and only for hours or smaller: `1.5h` and `1m 30.5s` are durations,
 A day is exactly 24 hours and a week exactly 7 days. Months and years have no
 fixed length, so they are not durations. A negative duration, written `-1h` or
 `1h ago`, is invalid. Zero is a valid `cache`, where it means a value is never
-fresh, and an invalid `command-timeout` or `timeout`, which would stop every
-capture before it could answer.
+fresh, and an invalid `command-timeout`, which would stop every capture before
+it could answer.
 
 ### Variables chosen by case
 
@@ -764,18 +1000,16 @@ cases = [
 ]
 ```
 
-Each case has an optional `when` and exactly one of `value`, `command`, or
-`github-release`:
+Each case has an optional `when` and exactly one of `value` or `command`:
 
-| Field            | Type                                    | Required | Description                                                                                              |
-|------------------|-----------------------------------------|:--------:|----------------------------------------------------------------------------------------------------------|
-| `when`           | [condition](#conditions)                |    no    | Whether the case matches. A case without one always matches.                                             |
-| `value`          | [template](#templates)                  | one of   | The variable's value, as a string `[vars]` value is.                                                     |
-| `command`        | template, or list of templates          | one of   | A [command declaration](#command-declarations), with its `capture`, `command-timeout`, and `cache`.      |
-| `github-release` | template                                | one of   | A [GitHub release declaration](#github-release-declarations), with its `github-url`, `timeout`, and `cache`. |
+| Field     | Type                           | Required | Description                                                                                         |
+|-----------|--------------------------------|:--------:|-----------------------------------------------------------------------------------------------------|
+| `when`    | [condition](#conditions)       |    no    | Whether the case matches. A case without one always matches.                                        |
+| `value`   | [template](#templates)         | one of   | The variable's value, as a string `[vars]` value is.                                                |
+| `command` | template, or list of templates | one of   | A [command declaration](#command-declarations), with its `capture`, `command-timeout`, and `cache`. |
 
-A `command` or `github-release` case takes its kind's fields and defaults, so
-each command carries its own capture and cache settings. Cases may overlap, so
+A `command` case takes a command declaration's fields and defaults, so each
+command carries its own capture and cache settings. Cases may overlap, so
 a specific case can precede a general one. On a machine that declares a `work`
 variable:
 
@@ -790,8 +1024,8 @@ cases = [
 
 `cases` is the table's only field, and lists at least one case. A case without
 `when` must be the last, since no case after it could be chosen; none is
-required. A case takes no `unless`. A case with none of `value`, `command`, and
-`github-release`, with `value` beside any other field but `when`, or with a
+required. A case takes no `unless`. A case with neither `value` nor `command`,
+with `value` beside any other field but `when`, or with a
 dynamic declaration's [errors](#dynamic-variables) is a load error naming the
 case by its position, as in ``variable `email` case 2``. Every case is checked as
 the manifest loads, whatever its guard would decide: its guard and templates
@@ -804,11 +1038,10 @@ Guards are evaluated in order, with the [condition](#the-expression) syntax and
 [truthiness](#truthiness) rules, against the scope that declares the variable.
 A false guard moves on to the next case. The first true guard, or the first
 case without one, chooses its case, and only that case's payload is evaluated:
-a `value` as a string `[vars]` value is, and a `command` or `github-release` as
-a [dynamic declaration](#dynamic-variables) is, with its
+a `value` as a string `[vars]` value is, and a `command` as a
+[dynamic declaration](#dynamic-variables) is, with its
 [templated fields](#templated-fields), [permissions](#cases-in-an-included-manifest),
-and [cache](#the-cache-of-a-chosen-case). An unchosen case's command never runs
-and its lookup is never made.
+and [cache](#the-cache-of-a-chosen-case). An unchosen case's command never runs.
 
 The variable has [no value](#variables-with-no-value) when:
 
@@ -820,7 +1053,7 @@ The variable has [no value](#variables-with-no-value) when:
   `work` does not get the personal address; the reason names the case and why:
   ``case 1 when cannot be evaluated: `work` is not declared``.
 - the chosen case's payload has no value: a template that cannot be evaluated,
-  or a command or lookup that leaves
+  or a command that leaves
   [nothing usable](state.md#freshness-and-refresh-behavior). Selection never
   resumes after a case is chosen. The reason starts with the case, as in
   `case 1: command exited with status 127`.
@@ -851,27 +1084,27 @@ An included remote's cases follow its
 
 - A chosen `command` case runs only if the leaf sets `allow-dynamic-vars` on
   the remote. Without it, the command does not run and the variable has no
-  value, with a reason naming the permission. A chosen `value` or
-  `github-release` case needs no permission. A remote's standalone command
+  value, with a reason naming the permission. A chosen `value` case needs no
+  permission. A remote's standalone command
   declaration without the permission is not declared at all; a case variable
   is declared either way.
 - A guard is a condition, so it reads `env` without permission, as a
-  condition on a remote's records does. A chosen case's `value`, `command`, or
-  `github-release` is a template, so it reads `env` only if the leaf sets
+  condition on a remote's records does. A chosen case's `value` or `command`
+  is a template, so it reads `env` only if the leaf sets
   [`allow-env-templates`](actions/include-remote.md#templates-and-the-host-environment)
   on the remote.
 
 #### The cache of a chosen case
 
-A chosen `command` or `github-release` case is
+A chosen `command` case is
 [cached](state.md#dynamic-varstoml-dynamic-variable-cache) under its
 variable's key, its entry recording what its fields resolved to. A case that
-resolves to a different command, capture mode, repository, or host never
-serves another case's entry, including under `--no-refresh`, which reports
+resolves to a different command or capture mode never serves another case's
+entry, including under `--no-refresh`, which reports
 `cached for a different declaration` rather than another case's value. Cases
 that resolve alike share an entry, as equal resolutions of one declaration
 do. Within one command they also share a capture, but only if their `cache`
-durations and timeouts agree, defaults included; otherwise each judges the
+durations and `command-timeout`s agree, defaults included; otherwise each judges the
 entry by its own `cache` and captures within its own timeout, so a `0s` case
 captures again even after another case captured the same command.
 [`vars refresh <name>`](commands/vars.md#vars-refresh) marks every case's
@@ -996,7 +1229,7 @@ decompress = true
 | Record | Template fields |
 | --- | --- |
 | [`git`](#git) remote | `url`, `ref` |
-| [`file`](#file) and [`archive`](#archive) remotes | `url`, `sha256` |
+| [`file`](#file) and [`archive`](#archive) remotes | `url`, `sha256`; a `release` table's `repo`, `tag`, `asset`, `libc`, `glibc-min`, and `checksums` |
 | [`fetch-file`](actions/fetch-file.md#fetch-file), [`fetch-archive`](actions/fetch-archive.md#fetch-archive) | `source`, `dest`, `sha256` |
 | [`git-clone`](actions/git-clone.md#git-clone) | `source`, `dest`, `ref` |
 | [`symlink`](actions/symlink.md#symlink), [`copy`](actions/copy.md#copy), [`create-dir`](actions/create-dir.md#create-dir) | `dest` |
@@ -1004,8 +1237,8 @@ decompress = true
 | [`run`](actions/run.md#run) | `command`: the shell string, or each list element; `cwd`; each `env` value |
 | [`[vars]`](#variables) | Every string value |
 | [`include-remote`](actions/include-remote.md#variables-for-one-inclusion) | Each `vars` value |
-| [Dynamic variable](#templated-fields) | `command`: the shell string, or each list element; `github-release`; `github-url` |
-| [Case](#variables-chosen-by-case) | `value`; a `command` or `github-release` case's fields, as for a dynamic variable |
+| [Dynamic variable](#templated-fields) | `command`: the shell string, or each list element |
+| [Case](#variables-chosen-by-case) | `value`; a `command` case's `command`, as for a dynamic variable |
 
 No other field is a template.
 

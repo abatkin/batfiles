@@ -280,9 +280,10 @@ Bookkeeping still runs, including the [run lock](state.md#run-lock) and
 [Templates](repoformat.md#when-a-template-is-evaluated) are evaluated, and
 reports show their resolved values.
 Dynamic commands are arbitrary programs and can themselves change files or
-contact the network. A [`github-release`](repoformat.md#github-release-declarations)
-declaration makes its lookup's network request in a dry run too. Captures of
-both kinds are saved in the cache. A
+contact the network, and their captures are saved in the cache. A dry run
+resolves release sources without downloading assets. The
+[release resolution rules](repoformat.md#resolving-a-release) determine when
+a preview updates the cache. A
 [`run` action's](actions/run.md#dry-runs) command is never launched, and
 `runs.toml` is left untouched.
 
@@ -297,7 +298,7 @@ one for a whole installed tree. Exclusion reports are identical in both modes.
 | Seed | Report keeping an occupied destination, or the intended copy/download |
 | `--refresh-content` | Build and fetch nothing; report the refresh that differing content would require, without testing equality |
 | Git clone/update | Run no Git, including read-only commands; report cloning at a vacant destination or updating a directory |
-| File/archive remote | Inspect node and stamp to decide whether to fetch, refetch, keep, or refuse |
+| File/archive remote | Resolve a [release source](repoformat.md#resolving-a-release), asking its forge only for metadata, then inspect node and stamp to decide whether to fetch, refetch, keep, or refuse |
 | Source inside a remote | Read the existing materialization, however stale; fail if missing or excluded |
 | Included manifest | Read the existing materialization, first [verifying a permitted checkout's origin](safety.md#permissions-follow-the-origin) with a local Git query; if absent, warn and mark the [plan partial](#plan-completeness) |
 

@@ -1,15 +1,13 @@
 //! Download HTTP or `file://` content into a caller-provided staging or scratch
 //! file, decompressing a fetched file whole where it is declared compressed. HTTP
-//! transfers require status 200; both verify an optional SHA-256 digest. Also make the
-//! single unfollowed request a release lookup asks.
+//! transfers require status 200; both verify an optional SHA-256 digest. Also configure the
+//! client a forge's requests go through.
 
-use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use ureq::tls::{RootCerts, TlsConfig};
 
@@ -17,6 +15,7 @@ use crate::error::Error;
 use crate::filesystem::install;
 use crate::output::Reporter;
 use crate::source::archive;
+use crate::source::digest::{Algorithm, Digest, Hashing};
 
 /// How long to wait for a connection before giving up.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -28,7 +27,7 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const BODY_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Maximum number of HTTP redirects to follow.
-const MAX_REDIRECTS: u32 = 5;
+pub(super) const MAX_REDIRECTS: u32 = 5;
 
 /// The mode a fetched file lands with.
 #[cfg(unix)]
@@ -54,21 +53,53 @@ pub(crate) struct FileSource<'a> {
 /// `dest` before it is decompressed into `into`.
 pub(crate) fn fetch_file(
     source: &FileSource<'_>,
-    mut into: fs::File,
+    into: fs::File,
     built_at: &Path,
     dest: &Path,
     reporter: &Reporter,
 ) -> Result<(), Error> {
-    if source.decompress {
+    let landing = Landing {
+        label: source.url,
+        executable: source.executable,
+        decompress: source.decompress,
+    };
+    land_file(&landing, into, built_at, dest, reporter, |sink, at| {
+        download(source.url, source.sha256, sink, at)
+    })
+}
+
+/// How a transferred file lands: `label` names its source in diagnostics, and `executable`
+/// and `decompress` mean what they do for [`FileSource`].
+pub(crate) struct Landing<'a> {
+    pub label: &'a str,
+    pub executable: bool,
+    pub decompress: bool,
+}
+
+/// Land a file in `into`, the file opened at `built_at`, from what `transfer` writes into the
+/// sink and path it is given: `into` itself or, for a compressed file, a scratch file beside
+/// `dest` that is decompressed into `into` only once `transfer` succeeds. Then give it the
+/// permissions a fetched file should have. Return what `transfer` returned.
+pub(crate) fn land_file<T>(
+    landing: &Landing<'_>,
+    mut into: fs::File,
+    built_at: &Path,
+    dest: &Path,
+    reporter: &Reporter,
+    transfer: impl FnOnce(&mut dyn Write, &Path) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let transferred = if landing.decompress {
         install::with_scratch(dest, reporter, |scratch| {
             let at = scratch.path().to_path_buf();
-            download(source.url, source.sha256, scratch, &at)?;
-            archive::decompress(scratch.file(), &mut into, built_at, source.url)
-        })?;
+            let transferred = transfer(scratch, &at)?;
+            archive::decompress(scratch.file(), &mut into, built_at, landing.label)?;
+            Ok(transferred)
+        })?
     } else {
-        download(source.url, source.sha256, &mut into, built_at)?;
-    }
-    set_download_permissions(&mut into, source.executable, built_at)
+        transfer(&mut into, built_at)?
+    };
+    set_download_permissions(&mut into, landing.executable, built_at)?;
+    Ok(transferred)
 }
 
 /// Download a complete HTTP 200 response, or a whole local file for a
@@ -78,10 +109,10 @@ pub(crate) fn fetch_file(
 pub(crate) fn download(
     url: &str,
     sha256: Option<&str>,
-    into: &mut impl Write,
+    into: &mut (impl Write + ?Sized),
     built_at: &Path,
 ) -> Result<(), Error> {
-    let digest = match file_url_path(url) {
+    let transferred = match file_url_path(url) {
         Some(path) => {
             let path = path.map_err(|source| Error::FileUrl {
                 url: url.to_owned(),
@@ -89,7 +120,7 @@ pub(crate) fn download(
             })?;
             let unreadable = Error::reading(&path);
             let file = fs::File::open(&path).map_err(unreadable)?;
-            copy_hashed(file, into, built_at, unreadable)?
+            copy_hashed(file, into, built_at, unreadable, &[Algorithm::Sha256])?
         }
         None => {
             let mut response = agent(Transfer::Download)
@@ -108,12 +139,17 @@ pub(crate) fn download(
                 into,
                 built_at,
                 |error: io::Error| failed(url, error.into()),
+                &[Algorithm::Sha256],
             )?
         }
     };
 
     if let Some(expected) = sha256 {
-        let actual = hex(&digest);
+        let actual = transferred
+            .digest(Algorithm::Sha256)
+            .expect("a SHA-256 was asked for")
+            .hex()
+            .to_owned();
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(Error::DigestMismatch {
                 url: url.to_owned(),
@@ -133,16 +169,35 @@ pub(crate) fn download_to_memory(url: &str) -> Result<Vec<u8>, Error> {
     Ok(body)
 }
 
-/// Copy everything `reader` holds into `into`, returning its SHA-256.
-/// `unreadable` turns a failure reading the source into the caller's error.
-fn copy_hashed(
+/// What a transfer wrote: its digest under each algorithm asked for, and its length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Transferred {
+    pub digests: Vec<Digest>,
+    pub size: u64,
+}
+
+impl Transferred {
+    /// The digest under `algorithm`, if it was asked for.
+    pub fn digest(&self, algorithm: Algorithm) -> Option<&Digest> {
+        self.digests
+            .iter()
+            .find(|digest| digest.algorithm() == algorithm)
+    }
+}
+
+/// Copy everything `reader` holds into `into`, hashing it under each of `algorithms` as it
+/// passes. `unreadable` turns a failure reading the source into the caller's error; a failure
+/// writing `into` names `built_at`.
+pub(super) fn copy_hashed(
     mut reader: impl Read,
-    into: &mut impl Write,
+    into: &mut (impl Write + ?Sized),
     built_at: &Path,
     unreadable: impl Fn(io::Error) -> Error,
-) -> Result<Vec<u8>, Error> {
+    algorithms: &[Algorithm],
+) -> Result<Transferred, Error> {
     let written = Error::writing(built_at);
-    let mut hasher = Sha256::new();
+    let mut hashing = Hashing::new(algorithms);
+    let mut size = 0_u64;
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let filled = reader.read(&mut buffer).map_err(&unreadable)?;
@@ -150,11 +205,15 @@ fn copy_hashed(
             break;
         }
         let arrived = &buffer[..filled];
-        hasher.update(arrived);
+        hashing.update(arrived);
         into.write_all(arrived).map_err(written)?;
+        size += filled as u64;
     }
     into.flush().map_err(written)?;
-    Ok(hasher.finalize().to_vec())
+    Ok(Transferred {
+        digests: hashing.finish(),
+        size,
+    })
 }
 
 /// Why a `file://` URL names no file on this machine.
@@ -234,41 +293,40 @@ fn platform_path(decoded: Vec<u8>) -> Result<PathBuf, FileUrlError> {
     Ok(PathBuf::from(if drive { &path[1..] } else { &path }))
 }
 
-/// The status and `Location` of a response to a request that follows no redirect.
-#[derive(Debug)]
-pub(crate) struct Unfollowed {
-    pub status: u16,
-    /// The `Location` header, if present and visible ASCII.
-    pub location: Option<String>,
-}
-
-/// Ask for `url` once, following no redirect, and return the response's status and
-/// `Location` whatever the status is. `timeout` bounds the whole request; a request that
-/// exceeds it fails with [`ureq::Error::Timeout`].
-pub(crate) fn request_unfollowed(url: &str, timeout: Duration) -> Result<Unfollowed, ureq::Error> {
-    let response = agent(Transfer::Lookup { timeout }).get(url).call()?;
-    let location = response
-        .headers()
-        .get(ureq::http::header::LOCATION)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    Ok(Unfollowed {
-        status: response.status().as_u16(),
-        location,
-    })
-}
-
 /// What a request is for, which decides its timeouts and redirect handling.
 #[derive(Debug, Clone, Copy)]
 enum Transfer {
     /// A download: redirects are followed, and an error status fails it.
     Download,
-    /// One request answered as it is, redirect or error status alike, within `timeout`.
-    Lookup { timeout: Duration },
+    /// One request to a forge or where it redirects: a download's timeouts, with each redirect
+    /// and status answered to the caller, which decides what to send where.
+    Forge,
+}
+
+/// The client a forge's requests go through, one at a time, each following no redirect and
+/// failing on no status.
+pub(super) fn forge_agent() -> ureq::Agent {
+    agent(Transfer::Forge)
+}
+
+/// The forge client, trusting only the DER `certificate`, for loopback HTTPS fixtures.
+#[cfg(all(test, unix))]
+pub(super) fn forge_agent_trusting(certificate: &[u8]) -> ureq::Agent {
+    let certificate = ureq::tls::Certificate::from_der(certificate).to_owned();
+    configured(
+        Transfer::Forge,
+        RootCerts::Specific(std::sync::Arc::new(vec![certificate])),
+    )
 }
 
 /// The client every request goes through.
 fn agent(transfer: Transfer) -> ureq::Agent {
+    // Use the OS trust store, including locally installed corporate CAs.
+    configured(transfer, RootCerts::PlatformVerifier)
+}
+
+/// The client for `transfer`, validating certificates against `roots`.
+fn configured(transfer: Transfer, roots: RootCerts) -> ureq::Agent {
     let builder = ureq::Agent::config_builder();
     let builder = match transfer {
         Transfer::Download => builder
@@ -276,19 +334,16 @@ fn agent(transfer: Transfer) -> ureq::Agent {
             .timeout_recv_response(Some(RESPONSE_TIMEOUT))
             .timeout_recv_body(Some(BODY_TIMEOUT))
             .max_redirects(MAX_REDIRECTS),
-        Transfer::Lookup { timeout } => builder
-            .timeout_global(Some(timeout))
+        Transfer::Forge => builder
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_recv_response(Some(RESPONSE_TIMEOUT))
+            .timeout_recv_body(Some(BODY_TIMEOUT))
             .max_redirects(0)
             .http_status_as_error(false),
     };
     builder
         .user_agent(format!("batfiles/{}", crate::version::VERSION))
-        // Use the OS trust store, including locally installed corporate CAs.
-        .tls_config(
-            TlsConfig::builder()
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
+        .tls_config(TlsConfig::builder().root_certs(roots).build())
         .proxy(ureq::Proxy::try_from_env())
         .build()
         .new_agent()
@@ -306,15 +361,6 @@ fn failed(url: &str, error: ureq::Error) -> Error {
             source: other,
         },
     }
-}
-
-/// Encode digest bytes as lowercase hexadecimal.
-fn hex(digest: &[u8]) -> String {
-    digest.iter().fold(String::new(), |mut written, byte| {
-        // Writing to a String cannot fail.
-        let _ = write!(written, "{byte:02x}");
-        written
-    })
 }
 
 /// Give the finished download the permissions a fetched file should have.
@@ -350,14 +396,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_digest_is_rendered_the_way_a_manifest_writes_one() {
-        assert_eq!(
-            hex(&Sha256::digest(b"")),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-    }
-
-    #[test]
     #[cfg(unix)]
     fn a_file_url_names_a_path_on_this_machine() {
         let path = |url: &str| file_url_path(url).expect("a file URL");
@@ -384,10 +422,5 @@ mod tests {
         assert_eq!(path("file://"), Err(FileUrlError::NotAbsolute));
         assert_eq!(path("file://localhost"), Err(FileUrlError::NotAbsolute));
         assert_eq!(path("file:///a%00b"), Err(FileUrlError::Undecodable));
-    }
-
-    #[test]
-    fn every_byte_is_two_digits_wide() {
-        assert_eq!(hex(&[0x00, 0x0f, 0xff]), "000fff");
     }
 }

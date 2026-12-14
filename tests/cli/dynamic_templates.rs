@@ -208,7 +208,6 @@ fn the_cache_records_a_fingerprint_and_never_what_a_field_resolved_to() {
     tree.write_manifest(
         r#"[vars]
 signed_in = { command = ["sh", "-c", "test -n \"$1\"", "sh", "${env.BATFILES_TEST_TOKEN}"], capture = "status" }
-tag = { github-release = "o/${env.BATFILES_TEST_TOKEN}", github-url = "http://127.0.0.1:9" }
 "#,
     );
     let assertion = tree
