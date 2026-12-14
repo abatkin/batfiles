@@ -38,7 +38,7 @@ pub(crate) fn fetch(client: &Client, file: &ResolvedAsset) -> Result<Vec<u8>, Er
         &file.locator,
         &[],
         &mut sink,
-        Path::new(&file.locator.browser_url),
+        Path::new(&file.locator.label),
     );
     if sink.exceeded {
         return Err(too_large());

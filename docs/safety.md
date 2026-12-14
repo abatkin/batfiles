@@ -45,6 +45,15 @@ Batfiles does not require signed Git commits or make branches immutable; pin a
 commit or otherwise control the source when upstream changes are unacceptable.
 Updating a remote can change both files and included actions on the next run.
 
+A forge may include temporary credentials in an asset's `browser_download_url`.
+Batfiles ignores that field, requests payloads and checksum files by API
+asset ID, and reports release assets as `OWNER/REPO@TAG/NAME`. Older
+[release caches](state.md#releasestoml-release-cache) and saved command
+output may contain signed links. Keep them private. Batfiles removes legacy
+links from the cache only when a run resolves a release remote and saves the
+cache. If you no longer use release remotes or need immediate cleanup,
+delete `releases.toml` and any affected logs.
+
 Archive paths and entry types are validated under the [extraction
 rules](#archive-extraction), but extraction and compressed-file expansion have
 no overall byte or entry budget. Those limits are a

@@ -117,7 +117,7 @@ impl Lookup<'_> {
 #[serde(try_from = "BTreeMap<String, Vec<CachedRelease>>")]
 pub(crate) struct ReleaseCache {
     entries: BTreeMap<String, Vec<CachedRelease>>,
-    /// Whether a lookup has changed what [`Self::save`] would write.
+    /// Whether a lookup or legacy field has changed what [`Self::save`] would write.
     #[serde(skip)]
     changed: bool,
 }
@@ -151,10 +151,14 @@ impl TryFrom<BTreeMap<String, Vec<CachedRelease>>> for ReleaseCache {
                 ));
             }
         }
-        Ok(Self {
-            entries,
-            changed: false,
-        })
+        let changed = entries.values().flatten().any(|entry| {
+            entry.payload.had_download
+                || entry
+                    .checksums
+                    .as_ref()
+                    .is_some_and(|file| file.had_download)
+        });
+        Ok(Self { entries, changed })
     }
 }
 
@@ -209,8 +213,19 @@ struct CachedAsset {
     /// The forge's `digest`, as [`ForgeDigest`] renders it, under any algorithm or none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digest: Option<String>,
-    /// The forge's download page for it.
-    download: String,
+    /// Whether the document held a `download` field, which `save` drops.
+    #[serde(
+        default,
+        rename = "download",
+        deserialize_with = "discard_download",
+        skip_serializing
+    )]
+    had_download: bool,
+}
+
+fn discard_download<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    String::deserialize(input)?;
+    Ok(true)
 }
 
 impl CachedRelease {
@@ -221,7 +236,7 @@ impl CachedRelease {
             name: resolved.asset.name.clone(),
             size: resolved.size,
             digest: resolved.forge_digest.as_ref().map(ToString::to_string),
-            download: resolved.locator.browser_url.clone(),
+            had_download: false,
         };
         Self {
             from,
@@ -255,7 +270,7 @@ impl CachedRelease {
                 name: cached.name.clone(),
             };
             ResolvedAsset {
-                locator: AssetLocator::new(&identity, cached.download.clone()),
+                locator: AssetLocator::new(&identity),
                 asset: identity,
                 size: cached.size,
                 forge_digest: cached.digest.as_deref().map(ForgeDigest::parse),
@@ -281,11 +296,11 @@ impl ReleaseCache {
     /// Load the cache, treating a missing file as an empty one. A malformed one fails and is
     /// left alone.
     pub fn load(path: &Path) -> Result<Self, Error> {
-        tomlfile::read_or_default(path)
+        tomlfile::read_or_default_without_excerpt(path)
     }
 
-    /// Rewrite the cache, if a lookup changed it, with at most [`KEPT_PER_REMOTE`] entries
-    /// under each remote, the newest.
+    /// Rewrite a changed cache or one holding legacy links, keeping the newest
+    /// [`KEPT_PER_REMOTE`] entries under each remote.
     pub fn save(&self, path: &Path) -> Result<(), Error> {
         if !self.changed {
             return Ok(());

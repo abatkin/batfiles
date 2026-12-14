@@ -540,7 +540,7 @@ GitHub's JSON, `Accept: application/vnd.github+json`:
 | `GET /repos/OWNER/REPO` | `id`, `full_name` |
 | `GET /repos/OWNER/REPO/releases/latest` | `id`, `tag_name`, and `immutable` if present |
 | `GET /repos/OWNER/REPO/releases/tags/TAG` | The same; `404` when there is no such release |
-| `GET /repos/OWNER/REPO/releases/ID/assets?per_page=100` | Each asset's `id`, `name`, `size`, `browser_download_url`, and `digest` and `state` if present; the next page from `Link: <URL>; rel="next"`, under `api` |
+| `GET /repos/OWNER/REPO/releases/ID/assets?per_page=100` | Each asset's `id`, `name`, `size`, and `digest` and `state` if present; the next page from `Link: <URL>; rel="next"`, under `api` |
 | `GET /repos/OWNER/REPO/releases/assets/ID`, `Accept: application/octet-stream` | The asset's bytes, or a redirect to them |
 
 A `403` or `429` answer with `retry-after`, or with

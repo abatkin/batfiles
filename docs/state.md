@@ -274,13 +274,11 @@ id = 101
 name = "tool-x86_64-unknown-linux-gnu.tar.gz"
 size = 4813
 digest = "sha256:22081ff92af408f11079f76879decb09a8120755b6564e09d52bf31c4bb05231"
-download = "https://github.com/owner/tool/releases/download/v1.0/tool-x86_64-unknown-linux-gnu.tar.gz"
 
 [tool.checksums]
 id = 102
 name = "SHA256SUMS"
 size = 88
-download = "https://github.com/owner/tool/releases/download/v1.0/SHA256SUMS"
 ```
 
 | Field | Required | Holds |
@@ -294,7 +292,7 @@ download = "https://github.com/owner/tool/releases/download/v1.0/SHA256SUMS"
 | `payload` | yes | The asset chosen |
 | `checksums` | no | The `checksums` file, when the source names one |
 
-An asset holds its `id`, `name`, `size`, its forge's `download` page, and the
+An asset holds its `id`, `name`, `size`, and the
 `digest` the forge published for it, if any, under whatever algorithm it named,
 with a supported algorithm's name and digest lowercased. The two are written
 together, from one answer, and replaced together.
@@ -310,7 +308,8 @@ belong to other inputs and count as absent.
 
 A key that is not a remote ID, two entries of one key with the same `from`, an
 unknown field, or a malformed value makes the document malformed, and a command
-that needs it fails. An entry without the `checksums` file its remote's source
+that needs it fails. Parse errors include the line and column when available
+and omit the source excerpt. An entry without the `checksums` file its remote's source
 names fails that remote, naming it and the file. A remote keeps at most eight entries in the file: when the
 cache is written, the eight with the newest `resolved-at` stay. Using an entry
 does not renew its timestamp, including when it is used because the forge could
@@ -318,8 +317,11 @@ not be asked.
 
 ### Lifecycle
 
-A missing file is an empty cache. The file is written only when a forge
-answered. The [release resolution rules](repoformat.md#resolving-a-release)
+A missing file is an empty cache. A run that resolves no release remotes
+leaves the file untouched. Batfiles writes the file when a forge answers
+or when it reads a legacy `download` string on a payload or checksum
+asset. It ignores the string and drops all such fields on save, even when
+reusing a fresh entry. The [release resolution rules](repoformat.md#resolving-a-release)
 determine when a dry run updates an entry or keeps its original `resolved-at`.
 
 A remote whose materialization fails keeps the entries it had before the run,

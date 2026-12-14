@@ -252,11 +252,11 @@ enum Origin<'a> {
 }
 
 impl Origin<'_> {
-    /// What a report or diagnostic names the bytes by: the URL, or the asset's download page.
+    /// What a report or diagnostic names the bytes by: the URL, or the release asset.
     fn label(&self) -> &str {
         match self {
             Self::Url { url, .. } => url,
-            Self::Release { resolved, .. } => &resolved.payload.locator.browser_url,
+            Self::Release { resolved, .. } => &resolved.payload.locator.label,
         }
     }
 

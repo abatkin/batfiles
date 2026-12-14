@@ -149,10 +149,7 @@ fn a_fresh_entry_is_reused_without_asking_the_forge() {
         reused.payload.locator.api_url,
         first.payload.locator.api_url
     );
-    assert_eq!(
-        reused.payload.locator.browser_url,
-        first.payload.locator.browser_url
-    );
+    assert_eq!(reused.payload.locator.label, first.payload.locator.label);
     assert_eq!(fixture.api.asked().len(), asked);
 }
 
@@ -510,7 +507,7 @@ fn a_malformed_cache_is_refused() {
     let entry = "from = \"0000000000000000000000000000000000000000000000000000000000000000\"\n\
                  resolved-at = \"2026-12-07T12:00:00Z\"\napi = \"a\"\n\
                  repository-id = 1\nrepository = \"o/r\"\nrelease-id = 2\ntag = \"v1\"\n\
-                 payload = { id = 3, name = \"n\", size = 4, download = \"d\" }\n";
+                 payload = { id = 3, name = \"n\", size = 4, download = \"https://example.invalid/?sig=LEGACY_SECRET\" }\n";
     for (document, expected) in [
         (
             format!("[[\"not an id\"]]\n{entry}"),
@@ -519,6 +516,13 @@ fn a_malformed_cache_is_refused() {
         (
             format!("[[tool]]\n{entry}\n[[tool]]\n{entry}"),
             "two entries with the same `from`",
+        ),
+        (
+            format!(
+                "[[tool]]\n{}",
+                entry.replace("download", "link = 1, download")
+            ),
+            "unknown field `link`",
         ),
         (
             format!("[[tool]]\n{entry}token = \"x\"\n"),
@@ -538,5 +542,6 @@ fn a_malformed_cache_is_refused() {
             .expect_err("the cache is refused")
             .to_string();
         assert!(message.contains(expected), "{expected}: {message}");
+        assert!(!message.contains("LEGACY_SECRET"));
     }
 }
