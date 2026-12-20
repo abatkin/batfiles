@@ -844,3 +844,31 @@ fn a_private_release_is_installed_and_updated_with_a_token_from_git() {
             .contains(TOKEN)
     );
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+fn incompatible_builds_require_explicit_selection_before_download() {
+    let forge = ForgeServer::http(vec![
+        ForgeAsset::new(101, "tool-linux-arm64", FIRST.as_bytes()),
+        ForgeAsset::new(102, "tool-linux-mips64", SECOND.as_bytes()),
+    ]);
+    let tree = Tree::new();
+    let remote = r#"type = "file"
+release = { forge = "corp", repo = "owner/tool", tag = "v1.0" }"#;
+    tree.write_manifest(&manifest(&forge, "none", remote));
+    let stderr = stderr_of(&sync(&tree).assert().failure());
+    for expected in [
+        "no asset fits linux x86_64",
+        "tool-linux-arm64",
+        "tool-linux-mips64",
+    ] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    assert!(!forge.downloaded(101) && !forge.downloaded(102));
+    assert!(!materialization(&tree).exists());
+
+    let explicit = remote.replace(" }", r#", asset = "tool-*-mips64" }"#);
+    tree.write_manifest(&manifest(&forge, "none", &explicit));
+    sync(&tree).assert().success();
+    assert!(forge.downloaded(102));
+}

@@ -142,6 +142,8 @@ enum Says {
     Os(&'static str),
     /// Built for this `facts.arch`.
     Arch(&'static str),
+    /// Platform-specific, but the host facts cannot establish ABI compatibility.
+    UnsupportedArch,
     /// Built for every macOS architecture.
     Universal,
     Gnu,
@@ -203,6 +205,16 @@ const WORDS: &[(&str, &[Says])] = &[
     ("musleabihf", &[Says::Arch("arm"), Says::Musl]),
     ("riscv64", &[Says::Arch("riscv64")]),
     ("riscv64gc", &[Says::Arch("riscv64")]),
+    ("mips", &[Says::UnsupportedArch]),
+    ("mipsel", &[Says::UnsupportedArch]),
+    ("mips64", &[Says::UnsupportedArch]),
+    ("mips64el", &[Says::UnsupportedArch]),
+    ("mipsr6", &[Says::UnsupportedArch]),
+    ("mipsr6el", &[Says::UnsupportedArch]),
+    ("mips64r6", &[Says::UnsupportedArch]),
+    ("mips64r6el", &[Says::UnsupportedArch]),
+    ("ppc", &[Says::Arch("powerpc")]),
+    ("powerpc", &[Says::Arch("powerpc")]),
     ("ppc64le", &[Says::Arch("powerpc64le")]),
     ("ppc64el", &[Says::Arch("powerpc64le")]),
     ("powerpc64le", &[Says::Arch("powerpc64le")]),
@@ -330,6 +342,7 @@ const NOT_INSTALLED: &[&str] = &[
 struct Described {
     os: Vec<&'static str>,
     arch: Vec<&'static str>,
+    unsupported_arch: bool,
     universal: bool,
     gnu: bool,
     musl: bool,
@@ -367,6 +380,7 @@ impl Described {
                     match said {
                         Says::Os(os) => described.os.push(os),
                         Says::Arch(arch) => described.arch.push(arch),
+                        Says::UnsupportedArch => described.unsupported_arch = true,
                         Says::Universal => described.universal = true,
                         Says::Gnu => described.gnu = true,
                         Says::Musl => described.musl = true,
@@ -387,7 +401,7 @@ impl Described {
 
     /// Whether the name says nothing about the platform.
     fn says_no_platform(&self) -> bool {
-        self.os.is_empty() && self.arch.is_empty() && !self.universal
+        self.os.is_empty() && self.arch.is_empty() && !self.unsupported_arch && !self.universal
     }
 }
 
@@ -517,7 +531,7 @@ pub(crate) fn select(
         .into_iter()
         .filter_map(|mut candidate| {
             let described = &candidate.described;
-            if any_platform && described.says_no_platform() {
+            if described.unsupported_arch || (any_platform && described.says_no_platform()) {
                 return None;
             }
             let os = if described.os.is_empty() {
