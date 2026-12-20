@@ -532,7 +532,7 @@ fn powerpc_builds_are_chosen_by_the_host_byte_order() {
 }
 
 #[test]
-fn foreign_file_builds_never_stand_in_for_a_missing_build() {
+fn recognized_foreign_file_builds_never_stand_in_for_a_missing_build() {
     let linux = host("linux", "x86_64", "gnu", "2.41");
     let pick = |names: &[&'static str]| chosen(names, &linux, Consumes::File, &auto());
     for foreign in [
@@ -544,6 +544,13 @@ fn foreign_file_builds_never_stand_in_for_a_missing_build() {
         "jq-linux-mipsr6el",
         "jq-linux-mips64r6",
         "jq-linux-mips64r6el",
+        "tool_linux_mipsle",
+        "tool_linux_mips64le",
+        "tool_Linux_mipsle_softfloat",
+        "tool-mipsisa32r6-unknown-linux-gnu",
+        "tool-mipsisa32r6el-unknown-linux-gnu",
+        "tool-mipsisa64r6-unknown-linux-gnuabi64",
+        "tool-mipsisa64r6el-unknown-linux-gnuabi64",
         "jq-linux-powerpc",
         "jq-linux-ppc",
         "jq-linux-s390x",
