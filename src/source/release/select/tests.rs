@@ -490,7 +490,20 @@ fn an_android_build_is_not_a_linux_build() {
 
 #[test]
 fn powerpc_builds_are_chosen_by_the_host_byte_order() {
-    let release = ["tool-linux-ppc64le.tar.gz", "tool-linux-ppc64.tar.gz"];
+    let release = [
+        "tool-linux-ppc64le.tar.gz",
+        "tool-linux-ppc64.tar.gz",
+        "tool-linux-powerpc.tar.gz",
+    ];
+    assert_eq!(
+        chosen(
+            &release,
+            &host("linux", "powerpc", "gnu", "2.39"),
+            Consumes::Archive,
+            &auto()
+        ),
+        Ok("tool-linux-powerpc.tar.gz")
+    );
     let powerpc = |little_endian| Host {
         little_endian,
         ..host("linux", "powerpc64", "gnu", "2.39")
@@ -516,4 +529,63 @@ fn powerpc_builds_are_chosen_by_the_host_byte_order() {
             .starts_with("no asset fits linux powerpc64le with glibc 2.39"),
         "{error}"
     );
+}
+
+#[test]
+fn recognized_foreign_file_builds_never_stand_in_for_a_missing_build() {
+    let linux = host("linux", "x86_64", "gnu", "2.41");
+    let pick = |names: &[&'static str]| chosen(names, &linux, Consumes::File, &auto());
+    for foreign in [
+        "jq-linux-mips",
+        "jq-linux-mipsel",
+        "jq-linux-mips64",
+        "jq-linux-mips64el",
+        "jq-linux-mipsr6",
+        "jq-linux-mipsr6el",
+        "jq-linux-mips64r6",
+        "jq-linux-mips64r6el",
+        "tool_linux_mipsle",
+        "tool_linux_mips64le",
+        "tool_Linux_mipsle_softfloat",
+        "tool-mipsisa32r6-unknown-linux-gnu",
+        "tool-mipsisa32r6el-unknown-linux-gnu",
+        "tool-mipsisa64r6-unknown-linux-gnuabi64",
+        "tool-mipsisa64r6el-unknown-linux-gnuabi64",
+        "jq-linux-powerpc",
+        "jq-linux-ppc",
+        "jq-linux-s390x",
+    ] {
+        let arm = "jq-linux-arm64";
+        let error = pick(&[arm, foreign]).expect_err(foreign).to_string();
+        assert!(
+            error.starts_with("no asset fits") && error.contains(arm) && error.contains(foreign),
+            "{error}"
+        );
+        let native = "jq-linux-amd64";
+        let mut names = [native, arm, foreign];
+        for _ in 0..names.len() {
+            assert_eq!(pick(&names), Ok(native));
+            names.rotate_left(1);
+        }
+    }
+    let generic = "mipstool-1.8.2";
+    assert_eq!(pick(&[generic]), Ok(generic));
+    assert!(pick(&[generic, "tool-MIPS64"]).is_err());
+    let tied = ["tool-linux-amd64", "tool-linux-x86_64"];
+    let error = pick(&tied).unwrap_err().to_string();
+    assert!(
+        error.contains("equally well") && tied.iter().all(|name| error.contains(name)),
+        "{error}"
+    );
+    let musl = "tool-linux-amd64-musl";
+    assert_eq!(pick(&["tool-linux-x86_64-glibc2.99", musl]), Ok(musl));
+}
+
+#[test]
+fn mips_names_do_not_establish_native_compatibility() {
+    for arch in ["mips", "mips64"] {
+        let linux = host("linux", arch, "gnu", "2.41");
+        let name = format!("jq-linux-{arch}");
+        assert!(chosen(&[&name], &linux, Consumes::File, &auto()).is_err());
+    }
 }

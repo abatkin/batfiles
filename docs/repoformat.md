@@ -266,11 +266,13 @@ each has its aliases: `darwin`, `apple`, `osx`, and `mac` say macOS; `amd64`
 and `x64` say `x86_64`; `arm64` says `aarch64`; `armv7` and `armhf` say `arm`;
 `i686` and `386` say `x86`; and `universal` says every macOS architecture. The
 names are those of [`facts.os` and `facts.arch`](environment.md#host-facts),
-with two exceptions. A name saying `android` is an Android build, even when its
+with these qualifications. A name saying `android` is an Android build, even when its
 target triple also says `linux`, as `aarch64-linux-android` does. And byte
 order tells PowerPC builds apart: `ppc64le` and `powerpc64le` fit only a
 little-endian `powerpc64` host, and `ppc64` and `powerpc64` only a big-endian
-one.
+one. The names `powerpc` and `ppc` mean 32-bit PowerPC. Batfiles recognizes
+MIPS names such as `mips64el` and `mipsr6` as platform-specific but skips
+them because it cannot verify byte order and ABI compatibility.
 
 1. **Format.** The remote takes only what it installs. An archive remote takes
    a tar, plain or compressed with gzip, bzip2, xz, or zstd, or a zip. A file
@@ -284,8 +286,11 @@ one.
    other than the program for everyone, and is never chosen.
 3. **Fit.** An asset fits when each OS and architecture its name says is the
    host's, or it says none. Once any asset that remains says an OS or an
-   architecture, one that says neither does not fit, so a release's source
-   tarball is never taken for a missing build.
+   architecture, one that says neither does not fit. Otherwise a portable
+   file can fit. Batfiles cannot tell from the name alone whether an archive
+   contains source code. For example, an archive remote can select the source
+   distribution `jq-1.8.2.tar.gz` when the platform builds are bare binaries
+   excluded by the format filter.
 4. **C library.** On Linux, `libc` decides among what fits, as below.
 5. **Best fit.** The asset whose name says the most that matches the host
    wins: an OS, an architecture (`universal` counts for less), the C library
@@ -295,7 +300,10 @@ one.
    `.xz`, `.zst`, and `.bz2`; for a file on Windows, an `.exe` first.
 
 Anything still tied fails, listing the tied assets, and so does a release where
-nothing fits, listing every asset. Name the one wanted with `asset`.
+nothing fits, listing every asset. If the name gives too little information
+or uses an unfamiliar platform label, check the publisher’s build list and
+set `asset` in the release table to bypass host inference. Use an exact name
+such as `asset = "jq-linux-amd64"` or a glob matching exactly one asset.
 
 The C library comes from [`facts.libc` and `facts.glibc`](environment.md#the-c-library).
 A name saying `gnu`, `glibc`, `gnueabihf`, or `manylinux` is a GNU build; one
