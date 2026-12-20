@@ -162,24 +162,11 @@ impl TryFrom<BTreeMap<String, Vec<CachedRelease>>> for ReleaseCache {
     }
 }
 
-/// What the cache holds for one remote, for [`ReleaseCache::restore`] to put back.
+/// A forge answer that becomes reusable only through [`ReleaseCache::accept`].
 #[derive(Debug)]
-pub(crate) struct Held {
+pub(crate) struct Pending {
     key: String,
-    from: String,
-    entries: Option<Vec<CachedRelease>>,
-}
-
-impl Held {
-    /// The payload previously resolved for this exact lookup, if any.
-    pub fn payload(&self) -> Option<AssetIdentity> {
-        let entry = self
-            .entries
-            .as_ref()?
-            .iter()
-            .find(|entry| entry.from == self.from)?;
-        Some(entry.resolved().payload.asset)
-    }
+    entry: CachedRelease,
 }
 
 /// One lookup's result.
@@ -328,44 +315,38 @@ impl ReleaseCache {
         Ok(document)
     }
 
-    /// What the cache holds for the remote before resolving `lookup`.
-    pub fn held(&self, lookup: &Lookup<'_>) -> Held {
-        let key = lookup.remote.as_str().to_owned();
-        let entries = self.entries.get(&key).cloned();
-        Held {
-            key,
-            entries,
-            from: lookup.fingerprint(),
-        }
+    /// The accepted payload for the same remote and lookup as `pending`, if any.
+    pub fn previous_payload(&self, pending: &Pending) -> Option<AssetIdentity> {
+        let entry = self
+            .entries
+            .get(&pending.key)?
+            .iter()
+            .find(|entry| entry.from == pending.entry.from)?;
+        Some(entry.resolved().payload.asset)
     }
 
-    /// Hold for the remote what `held` recorded, discarding what lookups recorded since.
-    pub fn restore(&mut self, held: Held) {
-        let Held { key, entries, .. } = held;
-        if self.entries.get(&key) == entries.as_ref() {
-            return;
-        }
-        match entries {
-            Some(entries) => self.entries.insert(key, entries),
-            None => self.entries.remove(&key),
-        };
+    /// Make a forge answer reusable, replacing only the entry for this lookup.
+    pub fn accept(&mut self, pending: Pending) {
+        let entries = self.entries.entry(pending.key).or_default();
+        entries.retain(|entry| entry.from != pending.entry.from);
+        entries.push(pending.entry);
         self.changed = true;
     }
 
     /// Resolve `lookup` at `now`. Reuse an entry for the same lookup younger than the default
     /// `cache` duration unless `refresh` is [`Refresh::Always`]; otherwise ask the forge
-    /// through the client `client` gives, and record its answer. When the forge
+    /// through the client `client` gives, and return its answer with a pending update. When the forge
     /// [cannot be asked](crate::source::forge::ForgeError::unavailable) and `refresh` allows
     /// it, reuse an entry for the same lookup at any age, keeping its timestamp, and warn
     /// through `reporter`. Every other failure fails, and leaves the cache as it was.
     pub fn resolve<C>(
-        &mut self,
+        &self,
         lookup: &Lookup<'_>,
         refresh: Refresh,
         now: Timestamp,
         reporter: &Reporter,
         client: impl FnOnce() -> C,
-    ) -> Result<ResolvedRelease, Error>
+    ) -> Result<(ResolvedRelease, Option<Pending>), Error>
     where
         C: Borrow<Client>,
     {
@@ -379,7 +360,7 @@ impl ReleaseCache {
             && refresh == Refresh::IfStale
             && entry.age(now) < DEFAULT_CACHE
         {
-            return Ok(entry.resolved());
+            return Ok((entry.resolved(), None));
         }
         match resolve::resolve(
             client().borrow(),
@@ -388,11 +369,11 @@ impl ReleaseCache {
             lookup.consumes,
         ) {
             Ok(resolved) => {
-                let entries = self.entries.entry(key.to_owned()).or_default();
-                entries.retain(|entry| entry.from != from);
-                entries.push(CachedRelease::new(from, now, &resolved));
-                self.changed = true;
-                Ok(resolved)
+                let pending = Pending {
+                    key: key.to_owned(),
+                    entry: CachedRelease::new(from, now, &resolved),
+                };
+                Ok((resolved, Some(pending)))
             }
             Err(Error::Forge(error)) if error.unavailable() && refresh == Refresh::IfStale => {
                 let Some(entry) = cached else {
@@ -409,7 +390,7 @@ impl ReleaseCache {
                      release `{}` as resolved {ago}",
                     lookup.remote, lookup.source.repository, entry.tag
                 ));
-                Ok(entry.resolved())
+                Ok((entry.resolved(), None))
             }
             Err(error) => Err(error),
         }

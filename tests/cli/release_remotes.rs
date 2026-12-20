@@ -78,22 +78,20 @@ fn forget_resolutions(tree: &Tree) {
     fs::remove_file(tree.path("cache/releases.toml")).expect("the release cache");
 }
 
-/// Make what the forge answered too old to use while the forge can be asked: the cache's one
-/// entry was resolved long ago.
+/// Make every resolution too old to reuse without asking the forge.
 fn age_resolutions(tree: &Tree) {
     let cache = tree.path("cache/releases.toml");
     let resolved = fs::read_to_string(&cache).expect("the release cache");
-    let start = resolved.find("resolved-at = ").expect("a resolution time");
-    let end = start + resolved[start..].find('\n').expect("a line");
-    fs::write(
-        &cache,
-        format!(
-            "{}resolved-at = \"2026-01-01T00:00:00Z\"{}",
-            &resolved[..start],
-            &resolved[end..]
-        ),
-    )
-    .expect("an older cache");
+    let mut aged = String::new();
+    for line in resolved.lines() {
+        aged.push_str(if line.starts_with("resolved-at = ") {
+            r#"resolved-at = "2026-01-01T00:00:00Z""#
+        } else {
+            line
+        });
+        aged.push('\n');
+    }
+    fs::write(cache, aged).expect("an older cache");
 }
 
 /// A `SHA256SUMS` asset, `id`, listing `bytes` as `name`.
@@ -504,6 +502,76 @@ sha256 = "{}""#,
 }
 
 #[test]
+fn a_failed_archive_update_preserves_the_file_update_and_its_trigger_for_retry() {
+    let assets = |id, version: &'static str| {
+        vec![
+            ForgeAsset::new(id, FILE, version.as_bytes()),
+            checksums(id + 1, version.as_bytes(), FILE),
+            ForgeAsset::new(id + 2, ARCHIVE, &archive(version)),
+        ]
+    };
+    let forge = ForgeServer::http(assets(100, FIRST));
+    let tree = Tree::new();
+    let remotes = format!("{FILE_REMOTE}\n\n[remotes.tools]\n{ARCHIVE_REMOTE}");
+    tree.write_manifest(&manifest(&forge, "none", &remotes));
+    let cache = || {
+        let text = fs::read_to_string(tree.path("cache/releases.toml")).expect("release cache");
+        toml::from_str::<toml::Table>(&text).expect("valid cache")
+    };
+    let unpacked = tree.path("repo/remotes/tools/bin/tool");
+    sync(&tree).assert().success();
+    age_resolutions(&tree);
+    let aged = cache();
+    forge.update(|list| {
+        *list = assets(200, SECOND);
+        let mut corrupted = list[2].bytes.clone();
+        corrupted[0] ^= 1;
+        list[2].served = Some(corrupted);
+    });
+    let stderr = stderr_of(&sync(&tree).assert().failure());
+    assert!(stderr.contains("the forge's digest"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(materialization(&tree)).expect("the file"),
+        SECOND
+    );
+    assert_eq!(
+        fs::read_to_string(&unpacked).expect("the unpacked tool"),
+        FIRST
+    );
+    assert_eq!(runs(&tree), 1);
+    let partial = cache();
+    assert_eq!(partial["tool"][0]["payload"]["id"].as_integer(), Some(200));
+    assert_ne!(
+        partial["tool"][0]["resolved-at"],
+        aged["tool"][0]["resolved-at"]
+    );
+    assert_eq!(partial["tools"], aged["tools"]);
+
+    // Only the archive needs a retry. The action follows the file alone.
+    forge.update(|list| list[2].served = None);
+    forge.forget();
+    sync(&tree).assert().success();
+    assert!(!forge.downloaded(200));
+    assert!(!forge.downloaded(201));
+    assert!(forge.downloaded(202));
+    assert_eq!(
+        fs::read_to_string(&unpacked).expect("the unpacked tool"),
+        SECOND
+    );
+    let complete = cache();
+    assert_eq!(complete["tool"], partial["tool"]);
+    assert_eq!(
+        complete["tools"][0]["payload"]["id"].as_integer(),
+        Some(202)
+    );
+    assert_eq!(runs(&tree), 2);
+    forge.forget();
+    sync(&tree).assert().success();
+    assert!(forge.asked().is_empty());
+    assert_eq!(runs(&tree), 2);
+}
+
+#[test]
 fn a_bad_replacement_keeps_the_installation_until_valid_bytes_arrive() {
     let forge = ForgeServer::http(vec![ForgeAsset::new(101, ARCHIVE, &archive(FIRST))]);
     let tree = Tree::new();
@@ -734,7 +802,9 @@ fn an_unwritten_stamp_leaves_an_unstamped_materialization_to_move_aside() {
     sync(&tree).assert().success();
 
     forge.update(|assets| assets[0] = ForgeAsset::new(102, ARCHIVE, &archive(SECOND)));
-    forget_resolutions(&tree);
+    age_resolutions(&tree);
+    let cache = || fs::read_to_string(tree.path("cache/releases.toml")).expect("release cache");
+    let aged = cache();
     let stderr = stderr_of(&sync_unable_to_stamp(&tree).assert().failure());
     let installed = materialization(&tree);
     assert!(
@@ -755,6 +825,8 @@ fn an_unwritten_stamp_leaves_an_unstamped_materialization_to_move_aside() {
     );
     assert_eq!(runs(&tree), 1, "the dependent does not run");
 
+    assert_eq!(cache(), aged);
+
     // The cause fixed, the ownership guard still refuses the unstamped materialization.
     for occupied in occupied_temporaries(&tree) {
         fs::remove_dir(occupied).expect("an occupied temporary path");
@@ -768,6 +840,8 @@ fn an_unwritten_stamp_leaves_an_unstamped_materialization_to_move_aside() {
         "{stderr}"
     );
     assert_eq!(runs(&tree), 1);
+
+    assert_eq!(cache(), aged);
 
     // Moved aside, it is installed and stamped afresh, and the dependent runs.
     fs::rename(&installed, tree.path("aside")).expect("the materialization moves aside");
