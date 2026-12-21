@@ -17,7 +17,8 @@ use crate::source::release::cache::{Lookup, Pending, Refresh, ReleaseCache};
 use crate::source::release::resolve::ResolvedRelease;
 use crate::source::release::select::{Consumes, Host};
 use crate::source::release::{
-    AssetIdentity, AssetSelector, Evidence, Libc, ReleaseSelector, ReleaseSource, Verified,
+    AssetIdentity, AssetKey, AssetSelector, Evidence, Libc, ReleaseSelector, ReleaseSource,
+    Verified,
 };
 
 /// What resolving the run's release remotes needs: the leaf's `[forges]`, this host, and the
@@ -151,7 +152,6 @@ pub(super) struct ReleaseStamp {
 impl PartialEq for ReleaseStamp {
     fn eq(&self, other: &Self) -> bool {
         self.forge == other.forge
-            && self.api == other.api
             && self.origin == other.origin
             && self.repository == other.repository
             && self.tag == other.tag
@@ -160,13 +160,22 @@ impl PartialEq for ReleaseStamp {
             && self.glibc_min == other.glibc_min
             && self.checksums == other.checksums
             && self.verify == other.verify
-            && self.payload == other.payload
+            && self.payload_key() == other.payload_key()
     }
 }
 
 impl Eq for ReleaseStamp {}
 
 impl ReleaseStamp {
+    fn payload_key(&self) -> AssetKey<'_> {
+        AssetKey {
+            api: &self.api,
+            repository_id: self.payload.repository_id,
+            release_id: self.payload.release_id,
+            asset_id: self.payload.id,
+        }
+    }
+
     /// The stamp of `source` resolved to `payload`, not yet installed.
     pub fn new(source: &ReleaseSource, payload: &AssetIdentity) -> Self {
         let (asset, libc, glibc_min) = match &source.asset {
@@ -220,7 +229,6 @@ impl ReleaseStamp {
 }
 
 /// An asset by the IDs its forge assigned, under the stamp's `api`, with the names it had.
-/// Equal when the IDs are.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct AssetStamp {
@@ -246,15 +254,6 @@ impl AssetStamp {
         }
     }
 }
-
-impl PartialEq for AssetStamp {
-    fn eq(&self, other: &Self) -> bool {
-        (self.repository_id, self.release_id, self.id)
-            == (other.repository_id, other.release_id, other.id)
-    }
-}
-
-impl Eq for AssetStamp {}
 
 /// What verified the installed bytes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -298,5 +297,82 @@ impl EvidenceStamp {
             },
             Evidence::ManifestPin => Self::ManifestPin,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::release::{ReleaseIdentity, RepositoryIdentity};
+
+    const STAMP: &str = r#"
+forge = "corp"
+api = "https://example.org/api/v3"
+origin = "https://example.org"
+repository = "owner/tool"
+asset = "tool-*"
+verify = "digest"
+
+[payload]
+repository-id = 42
+repository = "owner/tool"
+release-id = 7
+tag = "v1"
+id = 101
+name = "tool-linux"
+
+[verified]
+size = 4
+digests = ["sha256:0000000000000000000000000000000000000000000000000000000000000000"]
+evidence = [{ kind = "forge-digest" }]
+"#;
+
+    #[test]
+    fn installed_release_fields_round_trip() {
+        let stamp: ReleaseStamp = toml::from_str(STAMP).expect("a release stamp");
+        assert_eq!(
+            toml::Value::try_from(stamp).expect("a serialized stamp"),
+            toml::from_str::<toml::Value>(STAMP).expect("stamp fields")
+        );
+    }
+
+    #[test]
+    fn runtime_and_installed_payloads_agree_on_replacements() {
+        let installed: ReleaseStamp = toml::from_str(STAMP).expect("a release stamp");
+        let original = AssetIdentity {
+            release: ReleaseIdentity {
+                repository: RepositoryIdentity {
+                    api: installed.api.clone(),
+                    id: 42,
+                    full_name: "owner/tool".into(),
+                },
+                id: 7,
+                tag: "v1".into(),
+            },
+            id: 101,
+            name: "tool-linux".into(),
+        };
+        let check = |same: bool, change: fn(&mut AssetIdentity)| {
+            let mut candidate = original.clone();
+            change(&mut candidate);
+            let pending = ReleaseStamp {
+                api: candidate.release.repository.api.clone(),
+                payload: AssetStamp::new(&candidate),
+                verified: None,
+                ..installed.clone()
+            };
+            assert_eq!(original == candidate, same, "{candidate:?}");
+            assert_eq!(installed == pending, same, "{pending:?}");
+        };
+        check(true, |_| {});
+        check(true, |a| a.release.repository.full_name = "new/tool".into());
+        check(true, |a| a.release.tag = "v2".into());
+        check(true, |a| a.name = "tool-renamed".into());
+        check(false, |a| a.id += 1);
+        check(false, |a| a.release.id += 1);
+        check(false, |a| a.release.repository.id += 1);
+        check(false, |a| {
+            a.release.repository.api = "https://api.github.com".into()
+        });
     }
 }
