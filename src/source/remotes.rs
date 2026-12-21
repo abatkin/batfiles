@@ -27,6 +27,7 @@ use crate::source::archive;
 use crate::source::fetch;
 use crate::source::forge::Client;
 use crate::source::git;
+use crate::source::release::cache::Pending;
 use crate::source::release::resolve::ResolvedRelease;
 use crate::source::release::select::Consumes;
 use crate::source::release::{ReleaseSource, Verified, verify};
@@ -143,10 +144,10 @@ pub(crate) fn materialize(
                         sha256: sha256.as_deref(),
                         consumes,
                     };
-                    let (url, origin) = source(declared, &fields, releases, &client, &fetching)?;
+                    let (url, origin, pending) =
+                        source(declared, &fields, releases, &client, &fetching)?;
                     let wanted = Stamp::file(remote, url, sha256, origin.stamp());
-                    fetch(&fetching, wanted, &origin, releases, None, None)
-                        .inspect_err(|_| releases.revert(id))?
+                    fetch(&fetching, wanted, &origin, releases, pending, None, None)?
                 }
                 Remote::Archive(remote) => {
                     let sha256 = digest(&fields, remote.sha256.as_ref())?;
@@ -156,12 +157,14 @@ pub(crate) fn materialize(
                         sha256: sha256.as_deref(),
                         consumes: Consumes::Archive,
                     };
-                    let (url, origin) = source(declared, &fields, releases, &client, &fetching)?;
+                    let (url, origin, pending) =
+                        source(declared, &fields, releases, &client, &fetching)?;
                     let wanted = Stamp::archive(remote, url, sha256, origin.stamp());
                     let filter = EntryFilter::new(remote.include.as_ref(), remote.exclude.as_ref());
                     let executable = ExecutableFilter::new(remote.executable.as_ref());
-                    fetch(&fetching, wanted, &origin, releases, filter, executable)
-                        .inspect_err(|_| releases.revert(id))?
+                    fetch(
+                        &fetching, wanted, &origin, releases, pending, filter, executable,
+                    )?
                 }
             };
             if moved {
@@ -201,7 +204,7 @@ fn source<'a>(
     releases: &mut Releases<'_>,
     client: &'a OnceCell<Client>,
     fetching: &Fetching<'_>,
-) -> Result<(Option<String>, Origin<'a>), Error> {
+) -> Result<(Option<String>, Origin<'a>, Option<Pending>), Error> {
     let Declared {
         url,
         release,
@@ -216,11 +219,12 @@ fn source<'a>(
                 url,
                 sha256: sha256.map(str::to_owned),
             },
+            None,
         ));
     }
     let release = release.expect("validation requires a url or a release");
     let source = ReleaseSource::new(release, sha256, releases.forges(), fields)?;
-    let resolved = releases.resolve(
+    let (resolved, pending) = releases.resolve(
         fetching.id,
         &source,
         consumes,
@@ -235,6 +239,7 @@ fn source<'a>(
             resolved: Box::new(resolved),
             client,
         },
+        pending,
     ))
 }
 
@@ -292,10 +297,13 @@ impl Origin<'_> {
 }
 
 /// Fetch a file or archive from `origin` unless its stamp matches `wanted` and `refetch` is
-/// false. Refuse occupied destinations without a matching ownership stamp. When a dry run
-/// previews a different payload, restore the previous lookup in `releases` if it matches the
-/// installed node and stamp under the current declaration. Return whether a fetch was made
-/// or proposed.
+/// false. Refuse occupied destinations without a matching ownership stamp. Return whether
+/// a fetch was made or proposed.
+///
+/// Accept `pending` into `releases` after confirming the installation is unchanged or
+/// writing the new stamp. Accept a preview unless it proposes a replacement and the
+/// previous entry for the same lookup still matches the installed node and stamp under
+/// the current declaration. Any error drops `pending`.
 ///
 /// Once the new content is complete and verified, and before it is published, the earlier stamp
 /// is removed, so that no stamp ever describes bytes it was not written for. When publication
@@ -306,6 +314,7 @@ fn fetch(
     mut wanted: Stamp,
     origin: &Origin<'_>,
     releases: &mut Releases<'_>,
+    mut pending: Option<Pending>,
     mut filter: Option<EntryFilter<'_>>,
     mut executable: Option<ExecutableFilter<'_>>,
 ) -> Result<bool, Error> {
@@ -323,6 +332,9 @@ fn fetch(
     let replacing = match decide(found.as_ref(), recorded.as_ref(), &wanted, refetch) {
         Plan::Unchanged => {
             reporter.detail(1, &format!("unchanged {}", dest.display()));
+            if let Some(update) = pending {
+                releases.accept(update);
+            }
             return Ok(false);
         }
         Plan::Refuse(found) => {
@@ -402,15 +414,19 @@ fn fetch(
             source: Box::new(error),
         })?;
     } else if replacing
+        && let Some(update) = &pending
         && let Origin::Release { source, .. } = origin
-        && let Some(payload) = releases.previous_payload(id)
+        && let Some(payload) = releases.previous_payload(update)
         && let Some(release) = wanted.release_mut()
     {
         // Only keep a fallback that would leave this installation unchanged offline.
         *release = ReleaseStamp::new(source, &payload);
         if recorded.as_ref() == Some(&wanted) {
-            releases.revert(id);
+            pending = None;
         }
+    }
+    if let Some(update) = pending {
+        releases.accept(update);
     }
 
     let verb = match (&wanted, replacing) {

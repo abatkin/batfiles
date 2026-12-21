@@ -13,7 +13,7 @@ use crate::manifest::item::ItemId;
 use crate::manifest::release;
 use crate::output::Reporter;
 use crate::source::forge::Client;
-use crate::source::release::cache::{Held, Lookup, Refresh, ReleaseCache};
+use crate::source::release::cache::{Lookup, Pending, Refresh, ReleaseCache};
 use crate::source::release::resolve::ResolvedRelease;
 use crate::source::release::select::{Consumes, Host};
 use crate::source::release::{
@@ -28,8 +28,6 @@ pub(crate) struct Releases<'a> {
     path: PathBuf,
     now: Timestamp,
     cache: Option<ReleaseCache>,
-    /// The remote resolved last, and what the cache held for it before.
-    before: Option<(ItemId, Held)>,
 }
 
 impl<'a> Releases<'a> {
@@ -46,7 +44,6 @@ impl<'a> Releases<'a> {
             path,
             now: Timestamp::now(),
             cache: None,
-            before: None,
         }
     }
 
@@ -58,7 +55,7 @@ impl<'a> Releases<'a> {
     /// Resolve `source`, the release of `remote`, which installs what `consumes` says, asking
     /// the forge through `client` when the cache cannot answer: always when `refresh` is set.
     /// A malformed cache fails, as does a cached resolution without the checksum file `source`
-    /// names. Until another remote is resolved, [`Self::revert`] undoes what this recorded.
+    /// names. Only a new forge answer carries a pending cache update.
     pub fn resolve<'c>(
         &mut self,
         remote: &ItemId,
@@ -67,11 +64,11 @@ impl<'a> Releases<'a> {
         refresh: bool,
         reporter: &Reporter,
         client: impl FnOnce() -> &'c Client,
-    ) -> Result<ResolvedRelease, Error> {
+    ) -> Result<(ResolvedRelease, Option<Pending>), Error> {
         if self.cache.is_none() {
             self.cache = Some(ReleaseCache::load(&self.path)?);
         }
-        let cache = self.cache.as_mut().expect("loaded above");
+        let cache = self.cache.as_ref().expect("loaded above");
         let lookup = Lookup {
             remote,
             source,
@@ -83,9 +80,7 @@ impl<'a> Releases<'a> {
         } else {
             Refresh::IfStale
         };
-        let held = cache.held(&lookup);
-        let resolved = cache.resolve(&lookup, refresh, self.now, reporter, client)?;
-        self.before = Some((remote.clone(), held));
+        let (resolved, pending) = cache.resolve(&lookup, refresh, self.now, reporter, client)?;
         if let Some(checksums) = source.checksums()
             && resolved.checksums.is_none()
         {
@@ -95,29 +90,23 @@ impl<'a> Releases<'a> {
                 checksums: checksums.to_owned(),
             });
         }
-        Ok(resolved)
+        Ok((resolved, pending))
     }
 
-    /// The previous payload for the last lookup of `remote`.
-    pub fn previous_payload(&self, remote: &ItemId) -> Option<AssetIdentity> {
-        let (resolved, held) = self.before.as_ref()?;
-        if resolved != remote {
-            return None;
-        }
-        held.payload()
+    /// The accepted payload for this exact lookup, if any.
+    pub fn previous_payload(&self, pending: &Pending) -> Option<AssetIdentity> {
+        self.cache.as_ref()?.previous_payload(pending)
     }
 
-    /// Restore the last lookup's snapshot for `remote` after a failed installation or
-    /// a preview of a replacement for the installed payload.
-    pub fn revert(&mut self, remote: &ItemId) {
-        if let Some((_, held)) = self.before.take_if(|(resolved, _)| resolved == remote)
-            && let Some(cache) = &mut self.cache
-        {
-            cache.restore(held);
-        }
+    /// Include a new resolution in the run's final save.
+    pub fn accept(&mut self, pending: Pending) {
+        self.cache
+            .as_mut()
+            .expect("loaded during resolution")
+            .accept(pending);
     }
 
-    /// Save what the forges answered, warning through `reporter` if it cannot be saved.
+    /// Save accepted resolutions, warning through `reporter` if it cannot be saved.
     pub fn save(&self, reporter: &Reporter) {
         if let Some(cache) = &self.cache
             && let Err(error) = cache.save(&self.path)

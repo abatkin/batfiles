@@ -119,7 +119,7 @@ path; their replacement policy differs from seeds.
 | `action/` | Each action type's implementation, and dispatch. |
 | `manifest/` | The manifest and its declarations: items, conditions, templates, repository paths, entry filters, clone lists, and `disabled.toml`. |
 | `vars/` | Variable names, `vars.toml`, environment overrides, dynamic variables, and the resolved `VarScope`. |
-| `source/` | Downloads, archives, Git, and remote materialization: `source/remotes.rs` installs a file or archive remote from its URL or its verified release asset, and `source/remotes/releases.rs` resolves that release for it and records the resolution and its verification in the remote's stamp. `source/fetch.rs` holds the one HTTP client, for downloads and for `source/forge.rs`'s requests to a forge's release API. `source/digest.rs` holds the digest algorithms batfiles supports and the hashing a transfer does under them. `source/release/` resolves a release source and verifies its asset: `select.rs` chooses an asset by its name alone, `resolve.rs` asks the forge, `cache.rs` keeps each result in `releases.toml`, `checksums.rs` reads a publisher's checksum file, and `verify.rs` gathers what each check claims and verifies the transferred bytes against it. |
+| `source/` | Downloads, archives, Git, and remote materialization: `source/remotes.rs` installs a file or archive remote from its URL or its verified release asset, and `source/remotes/releases.rs` resolves that release for it and records the resolution and its verification in the remote's stamp. `source/fetch.rs` holds the one HTTP client, for downloads and for `source/forge.rs`'s requests to a forge's release API. `source/digest.rs` holds the digest algorithms batfiles supports and the hashing a transfer does under them. `source/release/` resolves a release source and verifies its asset: `select.rs` chooses an asset by its name alone, `resolve.rs` asks the forge, `cache.rs` keeps accepted results in `releases.toml`, `checksums.rs` reads a publisher's checksum file, and `verify.rs` gathers what each check claims and verifies the transferred bytes against it. |
 | `filesystem/` | Path inspection, the write helpers, `RunMode`, and state-document replacement. |
 
 The crate root keeps `main.rs`, `app.rs` (parsing, and one dispatch call per
@@ -188,6 +188,12 @@ A run proceeds in this order:
    read `runs.toml`.
 4. For `sync` and `clone`, [materialize](../repoformat.md#materialization) remotes,
    recording each that changes. Apply commands use the trees already present.
+   A release lookup returns the candidate and, for a new forge answer, a
+   pending cache update. `source/remotes.rs` accepts it after confirming an
+   unchanged installation, writing the new stamp, or checking the
+   [preview rules](../repoformat.md#resolving-a-release). Dropping an update
+   leaves the cache untouched. `Releases` saves accepted updates once at the
+   end of materialization, even if a later remote failed.
 5. Assemble and select, opening only reached, admitted
    [inclusions](../actions/include-remote.md#include-remote) and building each
    opened inclusion's scope as it opens, which works out its variables,

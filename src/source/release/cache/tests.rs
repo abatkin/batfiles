@@ -94,6 +94,21 @@ impl Fixture {
         || self.api.client()
     }
 
+    /// Accept a new forge answer for this remote at the start of a test.
+    fn prime(&self, cache: &mut ReleaseCache, remote: &ItemId) -> ResolvedRelease {
+        let (resolved, pending) = cache
+            .resolve(
+                &self.lookup(remote),
+                Refresh::IfStale,
+                at(NOW),
+                &reporter(),
+                self.client(),
+            )
+            .expect("the release resolves");
+        cache.accept(pending.expect("a new answer"));
+        resolved
+    }
+
     fn refuse(&self, reply: Reply) {
         *self.refusal.lock().expect("the refusal") = Some(reply);
     }
@@ -114,19 +129,11 @@ fn a_fresh_entry_is_reused_without_asking_the_forge() {
     let fixture = Fixture::new();
     let remote = tool();
     let mut cache = ReleaseCache::default();
-    let first = cache
-        .resolve(
-            &fixture.lookup(&remote),
-            Refresh::IfStale,
-            at(NOW),
-            &reporter(),
-            fixture.client(),
-        )
-        .expect("the release resolves");
+    let first = fixture.prime(&mut cache, &remote);
     assert_eq!(ids(&first), (101, Some(201)));
     let asked = fixture.api.asked().len();
 
-    let reused = cache
+    let (reused, pending) = cache
         .resolve(
             &fixture.lookup(&remote),
             Refresh::IfStale,
@@ -135,6 +142,7 @@ fn a_fresh_entry_is_reused_without_asking_the_forge() {
             no_client,
         )
         .expect("a fresh entry");
+    assert!(pending.is_none());
     assert_eq!(ids(&reused), ids(&first));
     assert_eq!(
         reused
@@ -154,24 +162,52 @@ fn a_fresh_entry_is_reused_without_asking_the_forge() {
 }
 
 #[test]
+fn abandoning_a_replacement_leaves_the_accepted_entry_and_timestamp_untouched() {
+    let fixture = Fixture::new();
+    let remote = tool();
+    let mut cache = ReleaseCache::default();
+    fixture.prime(&mut cache, &remote);
+    cache.changed = false;
+    *fixture.uploads.lock().expect("the uploads") = (102, 202);
+    let lookup = fixture.lookup(&remote);
+    let (candidate, pending) = cache
+        .resolve(
+            &lookup,
+            Refresh::Always,
+            at("2026-12-07T13:00:00Z"),
+            &reporter(),
+            fixture.client(),
+        )
+        .expect("a replacement");
+    assert_eq!(ids(&candidate), (102, Some(202)));
+    drop(pending.expect("the replacement is pending"));
+
+    let (accepted, pending) = cache
+        .resolve(
+            &lookup,
+            Refresh::IfStale,
+            at("2026-12-07T14:00:00Z"),
+            &reporter(),
+            no_client,
+        )
+        .expect("the original entry");
+    assert_eq!(ids(&accepted), (101, Some(201)));
+    assert!(pending.is_none());
+    assert_eq!(cache.entries["tool"][0].resolved_at, at(NOW));
+    assert!(!cache.changed);
+}
+
+#[test]
 fn a_stale_entry_refreshes_and_a_replacement_replaces_the_pair() {
     let fixture = Fixture::new();
     let remote = tool();
     let mut cache = ReleaseCache::default();
-    cache
-        .resolve(
-            &fixture.lookup(&remote),
-            Refresh::IfStale,
-            at(NOW),
-            &reporter(),
-            fixture.client(),
-        )
-        .expect("the release resolves");
+    fixture.prime(&mut cache, &remote);
 
     // The payload and its checksum file are deleted and uploaded again under their names.
     *fixture.uploads.lock().expect("the uploads") = (102, 202);
     let later = at("2026-12-08T12:00:00Z");
-    let refreshed = cache
+    let (refreshed, pending) = cache
         .resolve(
             &fixture.lookup(&remote),
             Refresh::IfStale,
@@ -180,6 +216,7 @@ fn a_stale_entry_refreshes_and_a_replacement_replaces_the_pair() {
             fixture.client(),
         )
         .expect("a stale entry refreshes");
+    cache.accept(pending.expect("a new answer"));
     assert_eq!(ids(&refreshed), (102, Some(202)));
 
     let entries = &cache.entries["tool"];
@@ -199,17 +236,9 @@ fn a_forced_refresh_asks_the_forge_and_never_falls_back() {
     let fixture = Fixture::new();
     let remote = tool();
     let mut cache = ReleaseCache::default();
-    cache
-        .resolve(
-            &fixture.lookup(&remote),
-            Refresh::IfStale,
-            at(NOW),
-            &reporter(),
-            fixture.client(),
-        )
-        .expect("the release resolves");
+    fixture.prime(&mut cache, &remote);
     *fixture.uploads.lock().expect("the uploads") = (102, 202);
-    let forced = cache
+    let (forced, pending) = cache
         .resolve(
             &fixture.lookup(&remote),
             Refresh::Always,
@@ -218,6 +247,7 @@ fn a_forced_refresh_asks_the_forge_and_never_falls_back() {
             fixture.client(),
         )
         .expect("a forced refresh");
+    cache.accept(pending.expect("a new answer"));
     assert_eq!(ids(&forced), (102, Some(202)));
 
     fixture.refuse((
@@ -247,15 +277,7 @@ fn a_rate_limited_or_unreachable_forge_reuses_the_entry_and_keeps_its_timestamp(
     let fixture = Fixture::new();
     let remote = tool();
     let mut cache = ReleaseCache::default();
-    cache
-        .resolve(
-            &fixture.lookup(&remote),
-            Refresh::IfStale,
-            at(NOW),
-            &reporter(),
-            fixture.client(),
-        )
-        .expect("the release resolves");
+    fixture.prime(&mut cache, &remote);
     cache.changed = false;
     let stale = at("2026-12-10T12:00:00Z");
 
@@ -267,7 +289,7 @@ fn a_rate_limited_or_unreachable_forge_reuses_the_entry_and_keeps_its_timestamp(
         ],
         "{}".to_owned(),
     ));
-    let reused = cache
+    let (reused, pending) = cache
         .resolve(
             &fixture.lookup(&remote),
             Refresh::IfStale,
@@ -276,6 +298,7 @@ fn a_rate_limited_or_unreachable_forge_reuses_the_entry_and_keeps_its_timestamp(
             fixture.client(),
         )
         .expect("a rate-limited forge falls back");
+    assert!(pending.is_none());
     assert_eq!(ids(&reused), (101, Some(201)));
     assert_eq!(
         cache.entries["tool"][0].resolved_at,
@@ -315,11 +338,12 @@ fn a_rate_limited_or_unreachable_forge_reuses_the_entry_and_keeps_its_timestamp(
         .get_mut("tool")
         .expect("the remote")
         .push(CachedRelease::new(from, at(NOW), &resolved));
-    let reused = cache
+    let (reused, pending) = cache
         .resolve(&lookup, Refresh::IfStale, stale, &reporter(), || {
             Client::new(&offline, "owner/tool")
         })
         .expect("an unreachable forge falls back");
+    assert!(pending.is_none());
     assert_eq!(ids(&reused), (101, Some(201)));
 }
 
@@ -328,15 +352,7 @@ fn a_refusal_that_is_not_a_rate_limit_fails_whatever_is_cached() {
     let fixture = Fixture::new();
     let remote = tool();
     let mut cache = ReleaseCache::default();
-    cache
-        .resolve(
-            &fixture.lookup(&remote),
-            Refresh::IfStale,
-            at(NOW),
-            &reporter(),
-            fixture.client(),
-        )
-        .expect("the release resolves");
+    fixture.prime(&mut cache, &remote);
     fixture.refuse((
         403,
         vec![("x-ratelimit-remaining", "41".to_owned())],
@@ -359,15 +375,7 @@ fn new_inputs_resolve_again_and_earlier_ones_stay() {
     let fixture = Fixture::new();
     let remote = tool();
     let mut cache = ReleaseCache::default();
-    cache
-        .resolve(
-            &fixture.lookup(&remote),
-            Refresh::IfStale,
-            at(NOW),
-            &reporter(),
-            fixture.client(),
-        )
-        .expect("the release resolves");
+    fixture.prime(&mut cache, &remote);
     let asked = fixture.api.asked().len();
 
     let mut upgraded = Fixture {
@@ -377,7 +385,7 @@ fn new_inputs_resolve_again_and_earlier_ones_stay() {
         },
         ..fixture
     };
-    cache
+    let (_, pending) = cache
         .resolve(
             &upgraded.lookup(&remote),
             Refresh::IfStale,
@@ -386,6 +394,7 @@ fn new_inputs_resolve_again_and_earlier_ones_stay() {
             upgraded.client(),
         )
         .expect("a glibc upgrade selects again");
+    cache.accept(pending.expect("a new answer"));
     assert!(
         upgraded.api.asked().len() > asked,
         "the forge was asked again"
@@ -394,7 +403,7 @@ fn new_inputs_resolve_again_and_earlier_ones_stay() {
 
     // A named asset does not depend on the host, so a host change reuses it.
     upgraded.source.asset = AssetSelector::Pattern("tool-linux-*".to_owned());
-    cache
+    let (_, pending) = cache
         .resolve(
             &upgraded.lookup(&remote),
             Refresh::IfStale,
@@ -403,8 +412,9 @@ fn new_inputs_resolve_again_and_earlier_ones_stay() {
             upgraded.client(),
         )
         .expect("the named asset resolves");
+    cache.accept(pending.expect("a new answer"));
     upgraded.host.arch = "aarch64".to_owned();
-    cache
+    let (_, pending) = cache
         .resolve(
             &upgraded.lookup(&remote),
             Refresh::IfStale,
@@ -413,6 +423,7 @@ fn new_inputs_resolve_again_and_earlier_ones_stay() {
             no_client,
         )
         .expect("the host does not decide a named asset");
+    assert!(pending.is_none());
 }
 
 #[test]
@@ -420,15 +431,7 @@ fn the_cache_round_trips_and_keeps_the_newest_entries_of_each_remote() {
     let fixture = Fixture::new();
     let remote = tool();
     let mut cache = ReleaseCache::default();
-    let resolved = cache
-        .resolve(
-            &fixture.lookup(&remote),
-            Refresh::IfStale,
-            at(NOW),
-            &reporter(),
-            fixture.client(),
-        )
-        .expect("the release resolves");
+    let resolved = fixture.prime(&mut cache, &remote);
     let entries = cache.entries.get_mut("tool").expect("the remote");
     for day in 1..=9 {
         let from = format!("{day:064}");
@@ -467,8 +470,8 @@ fn the_cache_round_trips_and_keeps_the_newest_entries_of_each_remote() {
 fn a_forge_digest_round_trips_as_supported_unsupported_malformed_or_absent() {
     let fixture = Fixture::new();
     let remote = tool();
-    let mut cache = ReleaseCache::default();
-    let mut resolved = cache
+    let cache = ReleaseCache::default();
+    let (mut resolved, _) = cache
         .resolve(
             &fixture.lookup(&remote),
             Refresh::IfStale,
