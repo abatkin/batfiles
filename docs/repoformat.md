@@ -211,9 +211,8 @@ A table chooses the rest:
 | `asset`     | [template string](#templates) | no | The asset's name, or a glob over names in [entry-filter syntax](#entry-filters) without `/`. Absent, [chosen for this host](#selecting-an-asset-for-the-host). |
 | `libc`      | [template string](#templates) | no | `auto`, `gnu`, or `musl`: the C library of the Linux build chosen for this host. Defaults to `auto`. Not with `asset`. |
 | `glibc-min` | [template string](#templates) | no | The least glibc version the release's GNU build needs, such as `2.31`. Not with `asset`. |
-| `verify`    | string | no | `digest` or `packslip`. Defaults to `digest`. |
+| `verify`    | string | no | Only `digest` is supported. It applies by default. |
 | `checksums` | [template string](#templates) | no | A checksum file in the same release, by name or glob. |
-| `packslip`  | table  | no | `signer`, `bundle`, and `project`; only with `verify = "packslip"`. |
 
 `OWNER/REPO` is an owner of ASCII letters, digits, and `-`; one `/`; and a
 repository of those, `_`, and `.`, but not `.` or `..`. A scheme, a host, or a
@@ -233,29 +232,9 @@ release = { forge = "corp", repo = "platform/deploy", tag = "v${deploy_version}"
 ```
 
 The bytes are [verified](#verifying-a-release-asset) before they are
-decompressed, extracted, or published. Under `verify = "digest"` they must
+decompressed, extracted, or published. They must
 agree with the digest the forge publishes, the `checksums` entry for the
 asset's name, and `sha256`, and at least one of those must vouch for them.
-
-Under `verify = "packslip"` the release's [Packslip](https://packslip.dev/)
-bundle, `packslip.sigstore.json` unless `bundle` names another asset, must be
-signed for `project` (the forge's host and `OWNER/REPO` by default), by
-`signer` or the signer this machine accepted before, for this release. Only
-then is an asset chosen, among those the bundle signs, and its bytes must have
-the signed name, size, and SHA-256, and agree with the forge's digest, the
-`checksums` entry, and `sha256` wherever those are present or requested.
-
-```toml
-[remotes.hk]
-type = "archive"
-archive-root = "*"
-release = { repo = "jdx/hk", verify = "packslip" }
-```
-
-Digest verification is what this build performs. It accepts `verify =
-"packslip"` and its options, but verifies no bundle yet: such a remote
-resolves its release and then fails, naming the bundle, before any asset is
-downloaded.
 
 #### Selecting an asset for the host
 
@@ -406,17 +385,15 @@ supports: `sha256`, SHA-256.
 | The forge's `digest` | Its prefix, as in `sha256:<hex>` | When the forge publishes one |
 | The `checksums` entry for the asset | SHA-256, which the format defines | Whenever `checksums` is set |
 | The remote's `sha256` | SHA-256 | Whenever it is set |
-| The signed artifact's digest | SHA-256, which Packslip defines | Under `verify = "packslip"` |
 
 The bytes must match every claim under its algorithm, their count must equal
 the size the forge lists, and at least one claim must remain; without one,
-nothing is fetched. A configured check always applies, under either `verify`,
-and one that gives a malformed digest, or a digest under an algorithm batfiles
-does not support, fails. The forge's digest is optional evidence: when it is
-missing, names no algorithm, or names one batfiles does not support, it
-vouches for nothing and the others must. But a digest naming a supported
-algorithm with a malformed value, such as `sha256:` followed by anything but
-64 hexadecimal digits, fails even when every other claim matches. The
+nothing is fetched. A configured digest check always applies. It fails if
+the digest is malformed or uses an unsupported algorithm. The forge's digest
+is optional evidence. If it is missing or lacks a supported algorithm,
+another claim must vouch for the bytes. A malformed value for a supported
+algorithm, such as `sha256:` followed by anything but 64 hexadecimal digits,
+fails even when every other claim matches. The
 [release cache](state.md#releasestoml-release-cache) keeps the digest as the
 forge published it, so a result reused from it is judged the same way.
 
@@ -470,7 +447,7 @@ refetching when a declaration is unchanged.
 A [release source](#release-sources) is first [resolved](#resolving-a-release),
 from the release cache or its forge, and its stamp holds the source in place of
 a URL: the forge and its API base, the repository, `tag`, `asset` or `libc` and
-`glibc-min`, `checksums`, and `verify` with its `packslip` options, as they
+`glibc-min`, `checksums`, and `verify`, as they
 resolved, beside the remote's other fields; and the payload by the IDs its forge
 assigned. A materialization is current when both match, so a cached resolution
 keeps it with the forge unreachable, and a different payload ID refetches even
@@ -479,11 +456,9 @@ ID and [verified](#verifying-a-release-asset) as they are staged, the
 `checksums` file first if one is set, and only then decompressed or extracted.
 The stamp then records what verified them: their size and digests, each
 check's evidence, including the checksum file's asset and the line and record
-for the asset in it, whether the release is immutable, and the signer when
-there is one. It never records a URL the bytes were requested from, a redirect,
-or a credential. The [state reference](state.md#materialization-stamps) gives
-the stamp's schema. Under `verify = "packslip"` nothing is fetched and the
-remote fails: this build verifies no signed bundle.
+for the asset in it, and whether the release is immutable. It never records
+a URL the bytes were requested from, a redirect, or a credential. The
+[state reference](state.md#materialization-stamps) gives the stamp's schema.
 
 A failed transfer or check names the asset, its release, and the request or
 check that failed, and leaves the earlier materialization and stamp in place;

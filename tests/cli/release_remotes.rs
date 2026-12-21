@@ -748,25 +748,39 @@ fn a_replaced_checksum_file_alone_keeps_the_install_and_its_evidence() {
 }
 
 #[test]
-fn a_packslip_release_fails_closed_without_downloading() {
-    let forge = ForgeServer::http(vec![ForgeAsset::new(101, ARCHIVE, &archive(FIRST))]);
+fn unsupported_verification_is_rejected_before_resolving_an_installed_release() {
+    let bytes = FIRST.as_bytes();
+    let forge = ForgeServer::http(vec![
+        ForgeAsset::new(101, FILE, bytes),
+        checksums(201, bytes, FILE),
+    ]);
     let tree = Tree::new();
-    tree.write_manifest(&manifest(
-        &forge,
-        "none",
-        r#"type = "archive"
-release = { forge = "corp", repo = "owner/tool", tag = "v1.0", asset = "tool-*.tar.gz", verify = "packslip" }"#,
-    ));
+    let pinned = format!("{FILE_REMOTE}\nsha256 = \"{}\"", sha256(bytes));
+    tree.write_manifest(&manifest(&forge, "none", &pinned));
+    sync(&tree).assert().success();
+    assert!(forge.downloaded(101) && forge.downloaded(201));
+    let before = stamp_text(&tree);
+    for kind in ["forge-digest", "manifest-pin", "checksum-file"] {
+        assert!(before.contains(&format!(r#"kind = "{kind}""#)), "{before}");
+    }
+    forge.forget();
 
-    let stderr = stderr_of(&sync(&tree).assert().failure());
-
-    assert!(
-        stderr.contains("signed bundle `packslip.sigstore.json`, which was not verified"),
-        "{stderr}"
+    for (setting, error) in [
+        (r#"verify = "unsupported""#, "unknown variant `unsupported`"),
+        ("unsupported = {}", "unknown field `unsupported`"),
+    ] {
+        let invalid = pinned.replace("release = {", &format!("release = {{ {setting},"));
+        tree.write_manifest(&manifest(&forge, "none", &invalid));
+        let stderr = stderr_of(&sync(&tree).arg("--refresh-remotes").assert().failure());
+        assert!(stderr.contains(error), "{stderr}");
+        assert!(forge.asked().is_empty());
+    }
+    assert_eq!(
+        fs::read(materialization(&tree)).expect("installed file"),
+        bytes
     );
-    assert!(!forge.downloaded(101));
-    assert!(!materialization(&tree).exists());
-    assert_eq!(runs(&tree), 0);
+    assert_eq!(stamp_text(&tree), before);
+    assert_eq!(runs(&tree), 1);
 }
 
 /// `sync`, run by a shell that first occupies, as directories, the temporary paths batfiles'

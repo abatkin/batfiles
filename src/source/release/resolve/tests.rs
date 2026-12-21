@@ -94,7 +94,8 @@ pub(in crate::source::release) fn source(
         repository: "owner/tool".to_owned(),
         release,
         asset,
-        policy: Policy::Digest {
+        policy: Policy {
+            verify: Default::default(),
             checksums: Some("SHA256SUMS".to_owned()),
             pin: None,
         },
@@ -243,10 +244,7 @@ fn absent_optional_fields_mean_no_digest_and_not_immutable() {
         _ => not_found(),
     });
     let mut source = source(&api.forge, ReleaseSelector::Latest, for_host());
-    source.policy = Policy::Digest {
-        checksums: None,
-        pin: None,
-    };
+    source.policy.checksums = None;
 
     let resolved =
         resolve(&api.client(), &source, &linux(), Consumes::File).expect("the release resolves");
@@ -296,10 +294,7 @@ fn a_pattern_must_match_exactly_one_asset_and_a_failure_lists_them() {
     );
 
     let mut checked = source(&api.forge, release.clone(), for_host());
-    checked.policy = Policy::Digest {
-        checksums: Some("*.sha256".to_owned()),
-        pin: None,
-    };
+    checked.policy.checksums = Some("*.sha256".to_owned());
     let message = resolve(&api.client(), &checked, &linux(), Consumes::Archive)
         .expect_err("no checksum file")
         .to_string();

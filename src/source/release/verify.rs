@@ -6,31 +6,21 @@ use std::io::Write;
 use std::path::Path;
 
 use super::resolve::ResolvedRelease;
-use super::{AssetIdentity, Expected, Mismatch, Policy, ReleaseSource, SignedRelease, Verified};
+use super::{AssetIdentity, Expected, Mismatch, ReleaseSource, Verified};
 use crate::error::Error;
 use crate::source::forge::Client;
 
 /// What `release.payload` must be for `source`: the forge's digest and the remote's `sha256`,
 /// and, when `source` names a checksum file, the entry for the payload in `release.checksums`,
-/// fetched through `client` by its locator. `signed` is the verified bundle, whose signed digest
-/// and size come first; `verify = "packslip"` fails without one, and under `digest` one given is
-/// checked too.
+/// fetched through `client` by its locator.
 pub(crate) fn expected(
     client: &Client,
     source: &ReleaseSource,
     release: &ResolvedRelease,
-    signed: Option<&SignedRelease>,
 ) -> Result<Expected, Error> {
     let payload = &release.payload;
-    let pin = source.policy.pin();
-    let mut expected = match (&source.policy, signed) {
-        (Policy::Packslip { bundle, .. }, None) => Err(Mismatch::Unbundled {
-            bundle: bundle.clone(),
-        }),
-        (_, Some(signed)) => Expected::signed(payload, signed, pin),
-        (Policy::Digest { .. }, None) => Expected::new(payload, pin),
-    }
-    .map_err(|mismatch| failed(&payload.asset, mismatch))?;
+    let mut expected = Expected::new(payload, source.policy.pin.as_deref())
+        .map_err(|mismatch| failed(&payload.asset, mismatch))?;
     if source.checksums().is_some() {
         let file = release
             .checksums

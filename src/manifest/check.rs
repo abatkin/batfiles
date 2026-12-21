@@ -327,12 +327,6 @@ pub(crate) enum ManifestError {
     )]
     ForgeCredentialsElsewhere { record: DeclarationName },
 
-    /// A `packslip` table under a release not verified by Packslip.
-    #[error(
-        "{record}: release has a `packslip` table, which applies only with `verify = \"packslip\"`"
-    )]
-    PackslipWithoutVerify { record: DeclarationName },
-
     /// A host-selection field beside an explicit `asset`, which selection then never reads.
     #[error(
         "{record}: release has `{field}` and `asset`; `{field}` chooses among builds for this \

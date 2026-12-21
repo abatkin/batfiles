@@ -489,8 +489,7 @@ name = "SHA256SUMS"
 | `asset` | no | The asset's name or glob; absent when it is chosen for the host |
 | `libc`, `glibc-min` | no | For an asset chosen for the host: `libc`, `auto` by default, and `glibc-min` if set |
 | `checksums` | no | The checksum file's name or glob |
-| `verify` | yes | `digest` or `packslip` |
-| `packslip` | no | `signer`, `bundle`, and `project`, under `verify = "packslip"` |
+| `verify` | yes | `digest` |
 | `payload` | yes | The asset installed |
 | `verified` | yes | What verified its bytes |
 
@@ -498,12 +497,11 @@ An asset, the `payload` or a piece of evidence's, holds its repository's
 `repository-id` and `repository`, its release's `release-id` and `tag`, and its
 own `id` and `name`, as the forge gave them; only the IDs identify it.
 `verified` holds the bytes' `size`, their `digests` as `<algorithm>:<hex>`,
-`immutable = true` if the forge said the release is, the `signer` of a signed
-bundle if one vouched for them, and an `evidence` entry for each claim they
-matched, in the order checked. Its `kind` is `forge-digest`, `manifest-pin` for
-the remote's `sha256`, `checksum-file` with the file's `asset`, the `line` of
-the asset's record, counted from 1, and the record itself as `entry`, or
-`packslip` with the `bundle` asset and its `signer`. No URL the bytes were
+`immutable = true` if the forge said the release is immutable, and an
+`evidence` entry for each claim they matched, in the order checked. Its
+`kind` is `forge-digest`, `manifest-pin` for the remote's `sha256`, or
+`checksum-file` with the file's `asset`, the `line` of the asset's record,
+counted from 1, and the record itself as `entry`. No URL the bytes were
 requested from, redirect, or credential is recorded.
 
 A materialization is current when its stamp records the declaration as it

@@ -92,9 +92,6 @@ Every check that applies must agree:
   the first `sync` after a new release until you update it.
 
 An asset nothing vouches for is never downloaded: `sync` fails and says so.
-`verify = "packslip"`, which
-checks a signed release bundle, is accepted in a manifest, but this build
-verifies no bundle: such a remote fails before anything is downloaded.
 
 ## Why a remote upgrades and a download action does not
 

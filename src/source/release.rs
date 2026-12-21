@@ -23,9 +23,6 @@ pub(crate) mod resolve;
 pub(crate) mod select;
 pub(crate) mod verify;
 
-/// The bundle a Packslip release publishes unless `bundle` names another.
-const DEFAULT_BUNDLE: &str = "packslip.sigstore.json";
-
 /// A forge with its fields as declared, or the built-in github.com.
 #[derive(Debug, Clone)]
 pub(crate) struct Forge {
@@ -121,42 +118,22 @@ impl ReleaseSource {
             release.checksums.as_ref(),
             ValueRule::AssetName,
         )?;
-        let pin = sha256.map(str::to_ascii_lowercase);
-        let policy = match (release.verify, &release.packslip) {
-            (Verify::Packslip, options) => Policy::Packslip {
-                signer: options.as_ref().and_then(|options| options.signer.clone()),
-                bundle: options
-                    .as_ref()
-                    .and_then(|options| options.bundle.clone())
-                    .unwrap_or_else(|| DEFAULT_BUNDLE.to_owned()),
-                project: options
-                    .as_ref()
-                    .and_then(|options| options.project.clone())
-                    .unwrap_or_else(|| {
-                        let host = forge.origin.split_once("://").map_or("", |(_, rest)| rest);
-                        format!("{host}/{repository}")
-                    }),
-                checksums,
-                pin,
-            },
-            (Verify::Digest, _) => Policy::Digest { checksums, pin },
-        };
         Ok(Self {
             forge,
             repository,
             release: tag.map_or(ReleaseSelector::Latest, ReleaseSelector::Tag),
             asset,
-            policy,
+            policy: Policy {
+                verify: release.verify,
+                checksums,
+                pin: sha256.map(str::to_ascii_lowercase),
+            },
         })
     }
 
-    /// The checksum file's pattern, under either policy.
+    /// The checksum file's pattern, if configured.
     pub fn checksums(&self) -> Option<&str> {
-        match &self.policy {
-            Policy::Digest { checksums, .. } | Policy::Packslip { checksums, .. } => {
-                checksums.as_deref()
-            }
-        }
+        self.policy.checksums.as_deref()
     }
 }
 
@@ -248,27 +225,10 @@ impl Eq for Version {}
 /// What [`Expected`] must hold for a remote's asset. Each requested check must produce its
 /// claim; `pin` is the remote's `sha256`.
 #[derive(Debug, Clone)]
-pub(crate) enum Policy {
-    Digest {
-        checksums: Option<String>,
-        pin: Option<String>,
-    },
-    Packslip {
-        signer: Option<String>,
-        bundle: String,
-        project: String,
-        checksums: Option<String>,
-        pin: Option<String>,
-    },
-}
-
-impl Policy {
-    /// The remote's `sha256`, under either policy.
-    pub fn pin(&self) -> Option<&str> {
-        match self {
-            Self::Digest { pin, .. } | Self::Packslip { pin, .. } => pin.as_deref(),
-        }
-    }
+pub(crate) struct Policy {
+    pub verify: Verify,
+    pub checksums: Option<String>,
+    pub pin: Option<String>,
 }
 
 /// A repository, by the ID its forge assigned. A rename or transfer keeps it; a repository
@@ -419,25 +379,6 @@ fn tagged(name: &str, value: &str) -> Result<Digest, Unusable> {
     Digest::parse(algorithm, value).ok_or(Unusable::Malformed(algorithm))
 }
 
-/// A release's Packslip bundle, verified for the expected project, signer, and release.
-/// Only the bundle's verifier makes one, before any artifact is chosen; selection then chooses
-/// among `artifacts` alone, so an asset the bundle does not sign is never a candidate and no
-/// payload is requested before the bundle is trusted.
-#[derive(Debug, Clone)]
-pub(crate) struct SignedRelease {
-    pub bundle: AssetIdentity,
-    pub signer: String,
-    pub artifacts: Vec<SignedArtifact>,
-}
-
-/// One artifact a verified bundle signs, with the SHA-256 Packslip's metadata gives it.
-#[derive(Debug, Clone)]
-pub(crate) struct SignedArtifact {
-    pub name: String,
-    pub size: u64,
-    pub sha256: String,
-}
-
 /// Where a claim about an asset's digest came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Evidence {
@@ -452,11 +393,6 @@ pub(crate) enum Evidence {
     },
     /// The remote's `sha256`.
     ManifestPin,
-    /// The artifact's digest in a verified bundle.
-    Packslip {
-        bundle: AssetIdentity,
-        signer: String,
-    },
 }
 
 impl fmt::Display for Evidence {
@@ -467,7 +403,6 @@ impl fmt::Display for Evidence {
                 write!(f, "line {line} of checksum file `{}`", asset.name)
             }
             Self::ManifestPin => f.write_str("the remote's sha256"),
-            Self::Packslip { bundle, .. } => write!(f, "signed bundle `{}`", bundle.name),
         }
     }
 }
@@ -511,7 +446,6 @@ pub(crate) struct Expected {
     /// A forge digest under an algorithm batfiles does not support, which vouched for nothing.
     pub ignored: Option<String>,
     pub immutable: bool,
-    pub signer: Option<String>,
 }
 
 impl Expected {
@@ -550,56 +484,7 @@ impl Expected {
             claims,
             ignored,
             immutable: resolved.immutable,
-            signer: None,
         })
-    }
-
-    /// What `resolved` must be as the artifact `signed` signs under its name: the signed size
-    /// and SHA-256 as well as the forge's word and the remote's `pin`. The bundle must belong
-    /// to `resolved`'s release and sign exactly one artifact of that name.
-    pub fn signed(
-        resolved: &ResolvedAsset,
-        signed: &SignedRelease,
-        pin: Option<&str>,
-    ) -> Result<Self, Mismatch> {
-        if signed.bundle.release != resolved.asset.release {
-            return Err(Mismatch::OtherRelease {
-                bundle: signed.bundle.release.tag.clone(),
-                asset: resolved.asset.release.tag.clone(),
-            });
-        }
-        let name = &resolved.asset.name;
-        let mut named = signed
-            .artifacts
-            .iter()
-            .filter(|artifact| artifact.name == *name);
-        let artifact = match (named.next(), named.next()) {
-            (Some(artifact), None) => artifact,
-            (first, _) => {
-                return Err(Mismatch::Unsigned {
-                    name: name.clone(),
-                    signed: if first.is_some() { 2 } else { 0 },
-                });
-            }
-        };
-        if resolved.size != artifact.size {
-            return Err(Mismatch::Size {
-                expected: artifact.size,
-                actual: resolved.size,
-            });
-        }
-        let claim = Claim::requested(
-            Evidence::Packslip {
-                bundle: signed.bundle.clone(),
-                signer: signed.signer.clone(),
-            },
-            Algorithm::Sha256.name(),
-            &artifact.sha256,
-        )?;
-        let mut expected = Self::new(resolved, pin)?;
-        expected.claims.insert(0, claim);
-        expected.signer = Some(signed.signer.clone());
-        Ok(expected)
     }
 
     /// Add `claim`, such as a checksum file's entry for the asset.
@@ -668,7 +553,6 @@ impl Expected {
                 .map(|claim| claim.evidence)
                 .collect(),
             immutable: self.immutable,
-            signer: self.signer,
         })
     }
 }
@@ -713,18 +597,6 @@ pub(crate) enum Mismatch {
         value: String,
     },
 
-    #[error(
-        "`verify = \"packslip\"` requires it to be checked against signed bundle `{bundle}`, \
-         which was not verified"
-    )]
-    Unbundled { bundle: String },
-
-    #[error("the signed bundle is release `{bundle}`'s, not release `{asset}`'s")]
-    OtherRelease { bundle: String, asset: String },
-
-    #[error("the signed bundle signs {} artifact named `{name}`", if *.signed == 0 { "no" } else { "more than one" })]
-    Unsigned { name: String, signed: usize },
-
     #[error("it is {actual} bytes, not the {expected} expected")]
     Size { expected: u64, actual: u64 },
 
@@ -753,7 +625,6 @@ pub(crate) struct Verified {
     /// What vouched for them, in the order of [`Expected::claims`].
     pub evidence: Vec<Evidence>,
     pub immutable: bool,
-    pub signer: Option<String>,
 }
 
 #[cfg(test)]
@@ -844,13 +715,8 @@ mod tests {
                 glibc_min: None
             }
         );
-        assert!(matches!(
-            source.policy,
-            Policy::Digest {
-                checksums: None,
-                pin: None
-            }
-        ));
+        assert_eq!(source.policy.verify, Verify::Digest);
+        assert!(source.checksums().is_none() && source.policy.pin.is_none());
     }
 
     #[test]
@@ -871,7 +737,7 @@ mod tests {
             }
         );
         assert_eq!(source.checksums(), Some("SHA256SUMS"));
-        assert!(matches!(source.policy, Policy::Digest { pin: Some(ref pin), .. } if pin == "ab"));
+        assert_eq!(source.policy.pin.as_deref(), Some("ab"));
 
         let message = declared("release = { repo = \"a/b\", libc = \"${arch}\" }\n", None)
             .expect_err("`aarch64` is not a libc")
@@ -880,20 +746,6 @@ mod tests {
             message.contains("remote tool") && message.contains("libc"),
             "{message}"
         );
-    }
-
-    #[test]
-    fn a_packslip_project_defaults_to_the_origin_host_and_repository() {
-        let source = declared(
-            "release = { repo = \"jdx/hk\", verify = \"packslip\" }\n",
-            None,
-        )
-        .expect("a source");
-        assert!(matches!(
-            source.policy,
-            Policy::Packslip { ref project, ref bundle, .. }
-                if project == "github.com/jdx/hk" && bundle == DEFAULT_BUNDLE
-        ));
     }
 
     #[test]
@@ -949,7 +801,7 @@ mod tests {
     }
 
     const NAME: &str = "hk-x86_64-unknown-linux-gnu.tar.gz";
-    const SIGNED: &str = "aa00000000000000000000000000000000000000000000000000000000000000";
+    const SHA: &str = "aa00000000000000000000000000000000000000000000000000000000000000";
     const OTHER: &str = "bb00000000000000000000000000000000000000000000000000000000000000";
 
     #[test]
@@ -983,97 +835,24 @@ mod tests {
         );
     }
 
-    fn signed_release() -> SignedRelease {
-        SignedRelease {
-            bundle: asset(922_514_152, 7, "v2.15.0", 100, "packslip.sigstore.json"),
-            signer: "ps1_example".to_owned(),
-            artifacts: vec![SignedArtifact {
-                name: NAME.to_owned(),
-                size: 4,
-                sha256: SIGNED.to_owned(),
-            }],
-        }
-    }
-
-    #[test]
-    fn a_signed_artifact_carries_its_name_size_and_digest_into_verification() {
-        let signed = signed_release();
-        let candidate = resolved(asset(922_514_152, 7, "v2.15.0", 101, NAME), 4, None);
-        let expected = Expected::signed(&candidate, &signed, None)
-            .expect("the asset carries the signed name and size");
-
-        let verified = expected
-            .clone()
-            .verify(&transferred(SIGNED, 4))
-            .expect("the signed digest and size match");
-        assert_eq!(verified.signer.as_deref(), Some("ps1_example"));
-        assert!(matches!(verified.evidence[..], [Evidence::Packslip { .. }]));
-
-        assert_eq!(verified.digests, [sha(SIGNED)]);
-        let message = expected
-            .clone()
-            .verify(&transferred(OTHER, 4))
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            message,
-            format!(
-                "its SHA-256 is {OTHER}, not the {SIGNED} that signed bundle \
-                 `packslip.sigstore.json` gives"
-            )
-        );
-        assert!(matches!(
-            expected.verify(&transferred(SIGNED, 5)),
-            Err(Mismatch::Size { expected: 4, .. })
-        ));
-
-        let unsigned = resolved(asset(922_514_152, 7, "v2.15.0", 102, "hk.tar.gz"), 4, None);
-        assert!(matches!(
-            Expected::signed(&unsigned, &signed, None),
-            Err(Mismatch::Unsigned { signed: 0, .. })
-        ));
-        let mut twice = signed_release();
-        twice.artifacts.push(twice.artifacts[0].clone());
-        assert!(matches!(
-            Expected::signed(&candidate, &twice, None),
-            Err(Mismatch::Unsigned { signed: 2, .. })
-        ));
-    }
-
-    #[test]
-    fn a_bundle_vouches_only_for_its_own_release() {
-        let signed = signed_release();
-        for other in [
-            asset(922_514_152, 8, "v2.16.0", 101, NAME),
-            asset(1, 7, "v2.15.0", 101, NAME),
-        ] {
-            let message = Expected::signed(&resolved(other, 4, None), &signed, None)
-                .unwrap_err()
-                .to_string();
-            assert!(message.contains("release `v2.15.0`'s"), "{message}");
-        }
-    }
-
     #[test]
     fn every_claim_must_agree_and_one_must_exist() {
-        let signed = signed_release();
         let candidate = resolved(asset(922_514_152, 7, "v2.15.0", 101, NAME), 4, Some(OTHER));
-        let expected = Expected::signed(&candidate, &signed, None)
-            .expect("the asset carries the signed name and size");
-        assert!(
-            expected.verify(&transferred(SIGNED, 4)).is_err(),
-            "a forge digest that disagrees with the signature fails"
-        );
+        let expected = Expected::new(&candidate, Some(SHA)).expect("valid claims");
+        assert!(matches!(
+            expected.verify(&transferred(SHA, 4)),
+            Err(Mismatch::Digest { evidence, .. }) if *evidence == Evidence::ForgeDigest
+        ));
 
         let unvouched = Expected::new(&candidate_without_digest(), None).expect("no evidence");
         assert!(matches!(
-            unvouched.verify(&transferred(SIGNED, 4)),
+            unvouched.verify(&transferred(SHA, 4)),
             Err(Mismatch::NoEvidence { ignored: None })
         ));
-        let pinned = Expected::new(&candidate_without_digest(), Some(&SIGNED.to_uppercase()))
-            .expect("a pin");
+        let pinned =
+            Expected::new(&candidate_without_digest(), Some(&SHA.to_uppercase())).expect("a pin");
         let verified = pinned
-            .verify(&transferred(SIGNED, 4))
+            .verify(&transferred(SHA, 4))
             .expect("the pin matches");
         assert_eq!(verified.evidence, [Evidence::ManifestPin]);
     }
@@ -1090,11 +869,8 @@ mod tests {
 
     #[test]
     fn a_forge_digest_is_supported_unsupported_or_malformed_and_renders_as_it_parsed() {
-        let upper = format!("SHA256:{}", SIGNED.to_uppercase());
-        assert_eq!(
-            ForgeDigest::parse(&upper),
-            ForgeDigest::Supported(sha(SIGNED))
-        );
+        let upper = format!("SHA256:{}", SHA.to_uppercase());
+        assert_eq!(ForgeDigest::parse(&upper), ForgeDigest::Supported(sha(SHA)));
         for unsupported in ["sha512:abc", "md5:", "aa00", ""] {
             assert_eq!(
                 ForgeDigest::parse(unsupported),
@@ -1102,7 +878,7 @@ mod tests {
                 "{unsupported}"
             );
         }
-        for malformed in ["sha256:abc", "sha256:", &format!("sha256:{SIGNED}0")] {
+        for malformed in ["sha256:abc", "sha256:", &format!("sha256:{SHA}0")] {
             assert!(
                 matches!(
                     ForgeDigest::parse(malformed),
@@ -1127,10 +903,10 @@ mod tests {
     #[test]
     fn an_unsupported_forge_digest_gives_way_to_other_evidence() {
         let candidate = with_forge_digest("sha512:abc");
-        let pinned = Expected::new(&candidate, Some(SIGNED)).expect("the digest is ignored");
+        let pinned = Expected::new(&candidate, Some(SHA)).expect("the digest is ignored");
         assert_eq!(pinned.algorithms(), [Algorithm::Sha256]);
         let verified = pinned
-            .verify(&transferred(SIGNED, 4))
+            .verify(&transferred(SHA, 4))
             .expect("the pin vouches for it");
         assert_eq!(verified.evidence, [Evidence::ManifestPin]);
 
@@ -1146,22 +922,18 @@ mod tests {
     #[test]
     fn a_malformed_supported_forge_digest_fails_even_beside_a_matching_pin() {
         let candidate = with_forge_digest("sha256:abc");
-        let message = Expected::new(&candidate, Some(SIGNED))
+        let message = Expected::new(&candidate, Some(SHA))
             .unwrap_err()
             .to_string();
         assert_eq!(
             message,
             "the forge's digest is malformed: `abc` is not a SHA-256 digest"
         );
-        assert!(
-            Expected::signed(&candidate, &signed_release(), None).is_err(),
-            "nor beside a signature"
-        );
     }
 
     #[test]
     fn a_requested_check_needs_a_supported_algorithm_and_a_well_formed_digest() {
-        let message = Claim::requested(Evidence::ManifestPin, "sha512", SIGNED)
+        let message = Claim::requested(Evidence::ManifestPin, "sha512", SHA)
             .unwrap_err()
             .to_string();
         assert_eq!(
@@ -1173,21 +945,11 @@ mod tests {
             Expected::new(&candidate_without_digest(), Some("abc")),
             Err(Mismatch::Malformed { .. })
         ));
-
-        let mut malformed = signed_release();
-        malformed.artifacts[0].sha256 = "abc".to_owned();
-        let message = Expected::signed(&candidate_without_digest(), &malformed, None)
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            message,
-            "signed bundle `packslip.sigstore.json` is malformed: `abc` is not a SHA-256 digest"
-        );
     }
 
     #[test]
     fn a_claim_whose_algorithm_the_transfer_did_not_hash_fails() {
-        let pinned = Expected::new(&candidate_without_digest(), Some(SIGNED)).expect("a pin");
+        let pinned = Expected::new(&candidate_without_digest(), Some(SHA)).expect("a pin");
         let unhashed = Transferred {
             digests: Vec::new(),
             size: 4,

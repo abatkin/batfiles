@@ -17,7 +17,7 @@ use crate::source::release::cache::{Lookup, Pending, Refresh, ReleaseCache};
 use crate::source::release::resolve::ResolvedRelease;
 use crate::source::release::select::{Consumes, Host};
 use crate::source::release::{
-    AssetIdentity, AssetSelector, Evidence, Libc, Policy, ReleaseSelector, ReleaseSource, Verified,
+    AssetIdentity, AssetSelector, Evidence, Libc, ReleaseSelector, ReleaseSource, Verified,
 };
 
 /// What resolving the run's release remotes needs: the leaf's `[forges]`, this host, and the
@@ -141,9 +141,7 @@ pub(super) struct ReleaseStamp {
     glibc_min: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checksums: Option<String>,
-    verify: VerifyStamp,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    packslip: Option<PackslipStamp>,
+    verify: release::Verify,
     payload: AssetStamp,
     /// Absent only before installation; a stamp read without it claims nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,7 +160,6 @@ impl PartialEq for ReleaseStamp {
             && self.glibc_min == other.glibc_min
             && self.checksums == other.checksums
             && self.verify == other.verify
-            && self.packslip == other.packslip
             && self.payload == other.payload
     }
 }
@@ -187,22 +184,6 @@ impl ReleaseStamp {
                 glibc_min.as_ref().map(ToString::to_string),
             ),
         };
-        let (verify, packslip) = match &source.policy {
-            Policy::Digest { .. } => (VerifyStamp::Digest, None),
-            Policy::Packslip {
-                signer,
-                bundle,
-                project,
-                ..
-            } => (
-                VerifyStamp::Packslip,
-                Some(PackslipStamp {
-                    signer: signer.clone(),
-                    bundle: bundle.clone(),
-                    project: project.clone(),
-                }),
-            ),
-        };
         Self {
             forge: source.forge.name.as_str().to_owned(),
             api: source.forge.api.clone(),
@@ -216,8 +197,7 @@ impl ReleaseStamp {
             libc,
             glibc_min,
             checksums: source.checksums().map(str::to_owned),
-            verify,
-            packslip,
+            verify: source.policy.verify,
             payload: AssetStamp::new(payload),
             verified: None,
         }
@@ -229,7 +209,6 @@ impl ReleaseStamp {
             size: verified.size,
             digests: verified.digests.iter().map(ToString::to_string).collect(),
             immutable: verified.immutable,
-            signer: verified.signer.clone(),
             evidence: verified.evidence.iter().map(EvidenceStamp::new).collect(),
         });
     }
@@ -238,22 +217,6 @@ impl ReleaseStamp {
     pub fn is_installed(&self) -> bool {
         self.verified.is_some()
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum VerifyStamp {
-    Digest,
-    Packslip,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct PackslipStamp {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    signer: Option<String>,
-    bundle: String,
-    project: String,
 }
 
 /// An asset by the IDs its forge assigned, under the stamp's `api`, with the names it had.
@@ -302,8 +265,6 @@ struct VerifiedStamp {
     digests: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     immutable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    signer: Option<String>,
     evidence: Vec<EvidenceStamp>,
 }
 
@@ -324,10 +285,6 @@ enum EvidenceStamp {
         entry: String,
     },
     ManifestPin,
-    Packslip {
-        bundle: AssetStamp,
-        signer: String,
-    },
 }
 
 impl EvidenceStamp {
@@ -340,10 +297,6 @@ impl EvidenceStamp {
                 entry: entry.clone(),
             },
             Evidence::ManifestPin => Self::ManifestPin,
-            Evidence::Packslip { bundle, signer } => Self::Packslip {
-                bundle: AssetStamp::new(bundle),
-                signer: signer.clone(),
-            },
         }
     }
 }

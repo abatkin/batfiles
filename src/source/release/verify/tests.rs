@@ -6,9 +6,7 @@ use crate::source::release::checksums::LIMIT;
 use crate::source::release::resolve::resolve;
 use crate::source::release::resolve::tests::{Api, Reply, linux, not_found, ok};
 use crate::source::release::select::Consumes;
-use crate::source::release::{
-    AssetIdentity, AssetSelector, Evidence, ReleaseSelector, SignedArtifact,
-};
+use crate::source::release::{AssetSelector, Evidence, Policy, ReleaseSelector};
 
 const NAME: &str = "tool-linux-amd64.tar.gz";
 const PAYLOAD: &str = "the payload's bytes\n";
@@ -73,25 +71,19 @@ impl Fixture {
         (source, resolved)
     }
 
-    /// Resolve the release `policy` follows, then verify its payload, with `signed` under a
-    /// Packslip policy, returning what was staged.
-    fn verify(
-        &self,
-        policy: &Policy,
-        signed: Option<&SignedRelease>,
-    ) -> Result<(Verified, Vec<u8>), Error> {
+    /// Verify the resolved payload and return what was staged.
+    fn verify(&self, policy: &Policy) -> Result<(Verified, Vec<u8>), Error> {
         let (source, resolved) = self.resolve(policy);
-        self.verify_resolved(&source, &resolved, signed)
+        self.verify_resolved(&source, &resolved)
     }
 
     fn verify_resolved(
         &self,
         source: &ReleaseSource,
         resolved: &ResolvedRelease,
-        signed: Option<&SignedRelease>,
     ) -> Result<(Verified, Vec<u8>), Error> {
         let client = self.client();
-        let expected = expected(&client, source, resolved, signed)?;
+        let expected = expected(&client, source, resolved)?;
         let mut staged = Vec::new();
         let verified = transfer(&client, expected, &mut staged, Path::new("staged"))?;
         Ok((verified, staged))
@@ -138,37 +130,10 @@ fn listed(id: u64, name: &str, size: u64, extra: &str) -> String {
 }
 
 fn digest(checksums: bool, pin: Option<&str>) -> Policy {
-    Policy::Digest {
+    Policy {
+        verify: Default::default(),
         checksums: checksums.then(|| "SHA256SUMS".to_owned()),
         pin: pin.map(str::to_owned),
-    }
-}
-
-fn packslip(checksums: bool) -> Policy {
-    Policy::Packslip {
-        signer: None,
-        bundle: "packslip.sigstore.json".to_owned(),
-        project: "example.com/owner/tool".to_owned(),
-        checksums: checksums.then(|| "SHA256SUMS".to_owned()),
-        pin: None,
-    }
-}
-
-/// A verified bundle of the fixture's release, signing the payload as `sha256`.
-fn signed(fixture: &Fixture, sha256: &str) -> SignedRelease {
-    let (_, resolved) = fixture.resolve(&digest(false, None));
-    SignedRelease {
-        bundle: AssetIdentity {
-            release: resolved.payload.asset.release.clone(),
-            id: 300,
-            name: "packslip.sigstore.json".to_owned(),
-        },
-        signer: "ps1_example".to_owned(),
-        artifacts: vec![SignedArtifact {
-            name: NAME.to_owned(),
-            size: PAYLOAD.len() as u64,
-            sha256: sha256.to_owned(),
-        }],
     }
 }
 
@@ -180,7 +145,7 @@ fn sha(hex: &str) -> Digest {
 fn a_valid_download_is_verified_against_every_claim() {
     let fixture = Fixture::new(Release::default());
     let (verified, staged) = fixture
-        .verify(&digest(true, Some(SHA)), None)
+        .verify(&digest(true, Some(SHA)))
         .expect("every claim agrees");
 
     assert_eq!(staged, PAYLOAD.as_bytes());
@@ -212,7 +177,7 @@ fn a_missing_or_unsupported_forge_digest_gives_way_to_other_evidence() {
         ..Release::default()
     });
     let (verified, _) = fixture
-        .verify(&digest(true, None), None)
+        .verify(&digest(true, None))
         .expect("the checksum file vouches for it");
     assert!(matches!(
         verified.evidence[..],
@@ -221,7 +186,7 @@ fn a_missing_or_unsupported_forge_digest_gives_way_to_other_evidence() {
 
     fixture.release.lock().expect("the release").digest = Some(format!("sha512:{OTHER}{OTHER}"));
     let (verified, _) = fixture
-        .verify(&digest(false, Some(SHA)), None)
+        .verify(&digest(false, Some(SHA)))
         .expect("the pin vouches for it");
     assert_eq!(verified.evidence, [Evidence::ManifestPin]);
 }
@@ -234,7 +199,7 @@ fn without_usable_evidence_nothing_is_fetched() {
         ..Release::default()
     });
     let message = fixture
-        .verify(&digest(false, None), None)
+        .verify(&digest(false, None))
         .unwrap_err()
         .to_string();
     assert_eq!(
@@ -253,7 +218,7 @@ fn a_malformed_supported_forge_digest_fails_despite_a_valid_checksum_or_pin() {
         ..Release::default()
     });
     for policy in [digest(true, None), digest(false, Some(SHA))] {
-        let message = fixture.verify(&policy, None).unwrap_err().to_string();
+        let message = fixture.verify(&policy).unwrap_err().to_string();
         assert_eq!(
             message,
             "asset `tool-linux-amd64.tar.gz` of release `v1.0`: the forge's digest is \
@@ -269,10 +234,7 @@ fn a_digest_or_size_that_disagrees_fails() {
         checksums: vec![(201, format!("{OTHER}  {NAME}\n"))],
         ..Release::default()
     });
-    let message = fixture
-        .verify(&digest(true, None), None)
-        .unwrap_err()
-        .to_string();
+    let message = fixture.verify(&digest(true, None)).unwrap_err().to_string();
     assert_eq!(
         message,
         format!(
@@ -281,7 +243,7 @@ fn a_digest_or_size_that_disagrees_fails() {
         )
     );
     let message = fixture
-        .verify(&digest(false, Some(OTHER)), None)
+        .verify(&digest(false, Some(OTHER)))
         .unwrap_err()
         .to_string();
     assert!(
@@ -294,7 +256,7 @@ fn a_digest_or_size_that_disagrees_fails() {
         ..Release::default()
     });
     let message = fixture
-        .verify(&digest(false, None), None)
+        .verify(&digest(false, None))
         .unwrap_err()
         .to_string();
     assert_eq!(
@@ -323,10 +285,7 @@ fn a_checksum_file_without_one_entry_for_the_asset_fails() {
             checksums: vec![(201, text)],
             ..Release::default()
         });
-        let message = fixture
-            .verify(&digest(true, None), None)
-            .unwrap_err()
-            .to_string();
+        let message = fixture.verify(&digest(true, None)).unwrap_err().to_string();
         assert!(
             message.starts_with(&format!(
                 "checksum file `SHA256SUMS` of release `v1.0`: {expected}"
@@ -350,7 +309,7 @@ fn a_checksum_file_over_the_limit_fails_as_described_or_as_it_arrives() {
         ..Release::default()
     });
     let message = described
-        .verify(&digest(true, None), None)
+        .verify(&digest(true, None))
         .unwrap_err()
         .to_string();
     assert_eq!(message, expected);
@@ -362,7 +321,7 @@ fn a_checksum_file_over_the_limit_fails_as_described_or_as_it_arrives() {
         ..Release::default()
     });
     let message = understated
-        .verify(&digest(true, None), None)
+        .verify(&digest(true, None))
         .unwrap_err()
         .to_string();
     assert_eq!(message, expected);
@@ -371,71 +330,11 @@ fn a_checksum_file_over_the_limit_fails_as_described_or_as_it_arrives() {
 }
 
 #[test]
-fn a_configured_checksum_file_is_enforced_under_both_policies() {
-    let fixture = Fixture::new(Release::default());
-    let bundle = signed(&fixture, SHA);
-    let (verified, _) = fixture
-        .verify(&packslip(true), Some(&bundle))
-        .expect("the signature and the checksum file agree");
-    assert!(matches!(
-        verified.evidence[..],
-        [
-            Evidence::Packslip { .. },
-            Evidence::ForgeDigest,
-            Evidence::ChecksumFile { .. }
-        ]
-    ));
-    assert_eq!(verified.signer.as_deref(), Some("ps1_example"));
-
-    fixture.release.lock().expect("the release").checksums =
-        vec![(201, format!("{OTHER}  {NAME}\n"))];
-    for (policy, signed) in [(digest(true, None), None), (packslip(true), Some(&bundle))] {
-        let message = fixture.verify(&policy, signed).unwrap_err().to_string();
-        assert!(
-            message.ends_with("that line 1 of checksum file `SHA256SUMS` gives"),
-            "{message}"
-        );
-    }
-    let (verified, _) = fixture
-        .verify(&packslip(false), Some(&bundle))
-        .expect("no checksum file is configured");
-    assert!(matches!(
-        verified.evidence[..],
-        [Evidence::Packslip { .. }, Evidence::ForgeDigest]
-    ));
-
-    let message = fixture
-        .verify(&packslip(false), Some(&signed(&fixture, OTHER)))
-        .unwrap_err()
-        .to_string();
-    assert!(
-        message.ends_with("that signed bundle `packslip.sigstore.json` gives"),
-        "{message}"
-    );
-}
-
-#[test]
-fn a_packslip_source_without_a_verified_bundle_fails_whatever_else_vouches() {
-    let fixture = Fixture::new(Release::default());
-    let message = fixture
-        .verify(&packslip(true), None)
-        .unwrap_err()
-        .to_string();
-    assert_eq!(
-        message,
-        "asset `tool-linux-amd64.tar.gz` of release `v1.0`: `verify = \"packslip\"` requires it \
-         to be checked against signed bundle `packslip.sigstore.json`, which was not verified"
-    );
-    assert!(!fixture.fetched(201), "{:?}", fixture.api.asked());
-    assert!(!fixture.fetched(101), "{:?}", fixture.api.asked());
-}
-
-#[test]
 fn an_expectation_transfers_the_asset_it_was_gathered_for() {
     let fixture = Fixture::new(Release::default());
     let (source, resolved) = fixture.resolve(&digest(false, None));
     let client = fixture.client();
-    let expected = expected(&client, &source, &resolved, None).expect("the forge vouches");
+    let expected = expected(&client, &source, &resolved).expect("the forge vouches");
     assert_eq!(expected.locator.api_url, resolved.payload.locator.api_url);
     let verified = transfer(&client, expected, &mut Vec::new(), Path::new("staged"))
         .expect("the forge's digest matches");
@@ -459,7 +358,7 @@ fn a_replaced_checksum_file_is_read_by_the_locator_resolved_with_the_payload() {
         .checksums
         .push((301, format!("{OTHER}  {NAME}\n")));
     let (verified, _) = fixture
-        .verify_resolved(&source, &resolved, None)
+        .verify_resolved(&source, &resolved)
         .expect("the resolved upload vouches for it");
     assert!(matches!(
         &verified.evidence[..],
@@ -475,7 +374,7 @@ fn a_replaced_checksum_file_is_read_by_the_locator_resolved_with_the_payload() {
         .checksums
         .remove(0);
     let message = fixture
-        .verify_resolved(&source, &resolved, None)
+        .verify_resolved(&source, &resolved)
         .unwrap_err()
         .to_string();
     assert!(
