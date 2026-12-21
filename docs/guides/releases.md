@@ -92,10 +92,6 @@ Every check that applies must agree:
   the first `sync` after a new release until you update it.
 
 An asset nothing vouches for is never downloaded: `sync` fails and says so.
-Use the default digest policy for installations today. The manifest accepts
-[`verify = "packslip"`](../repoformat.md#release-sources) for future signed
-bundle verification. Requesting it makes a real `sync` fail before downloading
-the checksum file or payload, even if a dry run shows the expected release.
 
 ## Why a remote upgrades and a download action does not
 

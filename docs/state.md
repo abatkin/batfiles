@@ -489,7 +489,7 @@ name = "SHA256SUMS"
 | `asset` | no | The asset's name or glob; absent when it is chosen for the host |
 | `libc`, `glibc-min` | no | For an asset chosen for the host: `libc`, `auto` by default, and `glibc-min` if set |
 | `checksums` | no | The checksum file's name or glob |
-| `verify` | yes | `digest`. This build cannot install a release requiring Packslip. |
+| `verify` | yes | `digest` |
 | `payload` | yes | The asset installed |
 | `verified` | yes | What verified its bytes |
 

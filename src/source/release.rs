@@ -23,9 +23,6 @@ pub(crate) mod resolve;
 pub(crate) mod select;
 pub(crate) mod verify;
 
-/// The bundle a Packslip release publishes unless `bundle` names another.
-const DEFAULT_BUNDLE: &str = "packslip.sigstore.json";
-
 /// A forge with its fields as declared, or the built-in github.com.
 #[derive(Debug, Clone)]
 pub(crate) struct Forge {
@@ -121,43 +118,22 @@ impl ReleaseSource {
             release.checksums.as_ref(),
             ValueRule::AssetName,
         )?;
-        let policy = match (release.verify, &release.packslip) {
-            (Verify::Packslip, options) => Policy::Packslip {
-                signer: options.as_ref().and_then(|options| options.signer.clone()),
-                bundle: options
-                    .as_ref()
-                    .and_then(|options| options.bundle.clone())
-                    .unwrap_or_else(|| DEFAULT_BUNDLE.to_owned()),
-                project: options
-                    .as_ref()
-                    .and_then(|options| options.project.clone())
-                    .unwrap_or_else(|| {
-                        let host = forge.origin.split_once("://").map_or("", |(_, rest)| rest);
-                        format!("{host}/{repository}")
-                    }),
-                checksums,
-            },
-            (Verify::Digest, _) => Policy::Digest {
-                checksums,
-                pin: sha256.map(str::to_ascii_lowercase),
-            },
-        };
         Ok(Self {
             forge,
             repository,
             release: tag.map_or(ReleaseSelector::Latest, ReleaseSelector::Tag),
             asset,
-            policy,
+            policy: Policy {
+                verify: release.verify,
+                checksums,
+                pin: sha256.map(str::to_ascii_lowercase),
+            },
         })
     }
 
-    /// The checksum file's pattern, under either policy.
+    /// The checksum file's pattern, if configured.
     pub fn checksums(&self) -> Option<&str> {
-        match &self.policy {
-            Policy::Digest { checksums, .. } | Policy::Packslip { checksums, .. } => {
-                checksums.as_deref()
-            }
-        }
+        self.policy.checksums.as_deref()
     }
 }
 
@@ -249,17 +225,10 @@ impl Eq for Version {}
 /// What [`Expected`] must hold for a remote's asset. Each requested check must produce its
 /// claim; `pin` is the remote's `sha256`.
 #[derive(Debug, Clone)]
-pub(crate) enum Policy {
-    Digest {
-        checksums: Option<String>,
-        pin: Option<String>,
-    },
-    Packslip {
-        signer: Option<String>,
-        bundle: String,
-        project: String,
-        checksums: Option<String>,
-    },
+pub(crate) struct Policy {
+    pub verify: Verify,
+    pub checksums: Option<String>,
+    pub pin: Option<String>,
 }
 
 /// A repository, by the ID its forge assigned. A rename or transfer keeps it; a repository
@@ -628,12 +597,6 @@ pub(crate) enum Mismatch {
         value: String,
     },
 
-    #[error(
-        "`verify = \"packslip\"` requires it to be checked against signed bundle `{bundle}`, \
-         which was not verified"
-    )]
-    Unbundled { bundle: String },
-
     #[error("it is {actual} bytes, not the {expected} expected")]
     Size { expected: u64, actual: u64 },
 
@@ -752,13 +715,8 @@ mod tests {
                 glibc_min: None
             }
         );
-        assert!(matches!(
-            source.policy,
-            Policy::Digest {
-                checksums: None,
-                pin: None
-            }
-        ));
+        assert_eq!(source.policy.verify, Verify::Digest);
+        assert!(source.checksums().is_none() && source.policy.pin.is_none());
     }
 
     #[test]
@@ -779,7 +737,7 @@ mod tests {
             }
         );
         assert_eq!(source.checksums(), Some("SHA256SUMS"));
-        assert!(matches!(source.policy, Policy::Digest { pin: Some(ref pin), .. } if pin == "ab"));
+        assert_eq!(source.policy.pin.as_deref(), Some("ab"));
 
         let message = declared("release = { repo = \"a/b\", libc = \"${arch}\" }\n", None)
             .expect_err("`aarch64` is not a libc")
@@ -788,20 +746,6 @@ mod tests {
             message.contains("remote tool") && message.contains("libc"),
             "{message}"
         );
-    }
-
-    #[test]
-    fn a_packslip_project_defaults_to_the_origin_host_and_repository() {
-        let source = declared(
-            "release = { repo = \"jdx/hk\", verify = \"packslip\" }\n",
-            None,
-        )
-        .expect("a source");
-        assert!(matches!(
-            source.policy,
-            Policy::Packslip { ref project, ref bundle, .. }
-                if project == "github.com/jdx/hk" && bundle == DEFAULT_BUNDLE
-        ));
     }
 
     #[test]

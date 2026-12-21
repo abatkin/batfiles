@@ -38,11 +38,6 @@ catches a corrupted or substituted transfer, not a compromised release. A
 fixed `sha256` matches one asset, so on a remote that follows the latest
 release the download fails once a new release is published, until the digest
 is updated, rather than accepting bytes no one has checked.
-[Signed release bundles](repoformat.md#release-sources) could authenticate
-the publisher in a future build. This build rejects `verify = "packslip"`
-during installation even when all digests agree. It may query release
-metadata, but it downloads neither the checksum file nor the payload and
-leaves any previous installation in place.
 Batfiles does not require signed Git commits or make branches immutable; pin a
 commit or otherwise control the source when upstream changes are unacceptable.
 Updating a remote can change both files and included actions on the next run.

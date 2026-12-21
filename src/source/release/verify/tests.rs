@@ -6,7 +6,7 @@ use crate::source::release::checksums::LIMIT;
 use crate::source::release::resolve::resolve;
 use crate::source::release::resolve::tests::{Api, Reply, linux, not_found, ok};
 use crate::source::release::select::Consumes;
-use crate::source::release::{AssetSelector, Evidence, ReleaseSelector};
+use crate::source::release::{AssetSelector, Evidence, Policy, ReleaseSelector};
 
 const NAME: &str = "tool-linux-amd64.tar.gz";
 const PAYLOAD: &str = "the payload's bytes\n";
@@ -130,18 +130,10 @@ fn listed(id: u64, name: &str, size: u64, extra: &str) -> String {
 }
 
 fn digest(checksums: bool, pin: Option<&str>) -> Policy {
-    Policy::Digest {
+    Policy {
+        verify: Default::default(),
         checksums: checksums.then(|| "SHA256SUMS".to_owned()),
         pin: pin.map(str::to_owned),
-    }
-}
-
-fn packslip() -> Policy {
-    Policy::Packslip {
-        signer: None,
-        bundle: "packslip.sigstore.json".to_owned(),
-        project: "example.com/owner/tool".to_owned(),
-        checksums: Some("SHA256SUMS".to_owned()),
     }
 }
 
@@ -335,19 +327,6 @@ fn a_checksum_file_over_the_limit_fails_as_described_or_as_it_arrives() {
     assert_eq!(message, expected);
     assert!(understated.fetched(201));
     assert!(!understated.fetched(101));
-}
-
-#[test]
-fn a_packslip_source_without_a_verified_bundle_fails_whatever_else_vouches() {
-    let fixture = Fixture::new(Release::default());
-    let message = fixture.verify(&packslip()).unwrap_err().to_string();
-    assert_eq!(
-        message,
-        "asset `tool-linux-amd64.tar.gz` of release `v1.0`: `verify = \"packslip\"` requires it \
-         to be checked against signed bundle `packslip.sigstore.json`, which was not verified"
-    );
-    assert!(!fixture.fetched(201), "{:?}", fixture.api.asked());
-    assert!(!fixture.fetched(101), "{:?}", fixture.api.asked());
 }
 
 #[test]

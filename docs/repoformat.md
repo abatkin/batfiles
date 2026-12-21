@@ -211,9 +211,8 @@ A table chooses the rest:
 | `asset`     | [template string](#templates) | no | The asset's name, or a glob over names in [entry-filter syntax](#entry-filters) without `/`. Absent, [chosen for this host](#selecting-an-asset-for-the-host). |
 | `libc`      | [template string](#templates) | no | `auto`, `gnu`, or `musl`: the C library of the Linux build chosen for this host. Defaults to `auto`. Not with `asset`. |
 | `glibc-min` | [template string](#templates) | no | The least glibc version the release's GNU build needs, such as `2.31`. Not with `asset`. |
-| `verify`    | string | no | `digest` or `packslip`. Defaults to `digest`. |
+| `verify`    | string | no | Only `digest` is supported. It applies by default. |
 | `checksums` | [template string](#templates) | no | A checksum file in the same release, by name or glob. |
-| `packslip`  | table  | no | `signer`, `bundle`, and `project`; only with `verify = "packslip"`. |
 
 `OWNER/REPO` is an owner of ASCII letters, digits, and `-`; one `/`; and a
 repository of those, `_`, and `.`, but not `.` or `..`. A scheme, a host, or a
@@ -233,29 +232,9 @@ release = { forge = "corp", repo = "platform/deploy", tag = "v${deploy_version}"
 ```
 
 The bytes are [verified](#verifying-a-release-asset) before they are
-decompressed, extracted, or published. Under `verify = "digest"` they must
+decompressed, extracted, or published. They must
 agree with the digest the forge publishes, the `checksums` entry for the
 asset's name, and `sha256`, and at least one of those must vouch for them.
-
-`verify = "packslip"` requires a signed [Packslip](https://packslip.dev/)
-bundle. This build accepts the setting and its options but cannot verify a
-bundle. After resolving the release, a real sync reports that the bundle
-was not verified and stops before downloading the checksum file or payload.
-Even matching digests and an existing installation cannot satisfy the request.
-A dry run can preview the release using metadata alone.
-
-The following declaration therefore fails on installation. The error names
-`packslip.sigstore.json` unless `packslip.bundle` specifies another name.
-`packslip.project` defaults to the forge's host and `OWNER/REPO`.
-Publisher identity checks using `packslip.signer` are reserved for future
-signing support.
-
-```toml
-[remotes.hk]
-type = "archive"
-archive-root = "*"
-release = { repo = "jdx/hk", verify = "packslip" }
-```
 
 #### Selecting an asset for the host
 
@@ -468,7 +447,7 @@ refetching when a declaration is unchanged.
 A [release source](#release-sources) is first [resolved](#resolving-a-release),
 from the release cache or its forge, and its stamp holds the source in place of
 a URL: the forge and its API base, the repository, `tag`, `asset` or `libc` and
-`glibc-min`, `checksums`, and `verify` with its `packslip` options, as they
+`glibc-min`, `checksums`, and `verify`, as they
 resolved, beside the remote's other fields; and the payload by the IDs its forge
 assigned. A materialization is current when both match, so a cached resolution
 keeps it with the forge unreachable, and a different payload ID refetches even

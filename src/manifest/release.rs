@@ -6,7 +6,7 @@ use std::fmt;
 
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::DeclarationName;
 use super::check::{ManifestError, ValueRule, check_optional_template, check_template};
@@ -42,8 +42,6 @@ pub(crate) struct Release {
     pub verify: Verify,
     /// A checksum asset in the same release, by name or one-segment glob.
     pub checksums: Option<TemplateString>,
-    /// Bundle options for `verify = "packslip"`.
-    pub packslip: Option<PackslipOptions>,
 }
 
 /// Deserialize a remote's `release` field: a table, or a string as the github.com shorthand
@@ -70,7 +68,6 @@ pub(crate) fn string_or_table<'de, D: Deserializer<'de>>(
                 glibc_min: None,
                 verify: Verify::default(),
                 checksums: None,
-                packslip: None,
             })
         }
 
@@ -83,9 +80,8 @@ pub(crate) fn string_or_table<'de, D: Deserializer<'de>>(
 }
 
 impl Release {
-    /// Check the release's templates, that `libc` and `glibc-min` go without `asset`, that
-    /// `packslip` goes with `verify = "packslip"`, and that `forge` names `github` or one of
-    /// `forges`.
+    /// Check the release's templates, that `libc` and `glibc-min` go without `asset`,
+    /// and that `forge` names `github` or one of `forges`.
     pub fn validate(
         &self,
         forges: &BTreeMap<ItemId, Forge>,
@@ -117,11 +113,6 @@ impl Release {
                 }
             }
         }
-        if self.packslip.is_some() && self.verify != Verify::Packslip {
-            return Err(ManifestError::PackslipWithoutVerify {
-                record: record.clone(),
-            });
-        }
         match &self.forge {
             Some(forge) if forge.as_str() != GITHUB && !forges.contains_key(forge) => {
                 Err(ManifestError::ForgeUndeclared {
@@ -135,26 +126,12 @@ impl Release {
 }
 
 /// `verify`: the policy an asset's bytes are checked under.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Verify {
     /// At least one SHA-256 claim: the forge's digest, a checksum file, or a pin.
     #[default]
     Digest,
-    /// Require a signed Packslip bundle. Installation fails until verification is supported.
-    Packslip,
-}
-
-/// `packslip`: how to find and trust a release's signed bundle.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub(crate) struct PackslipOptions {
-    /// The signer's `ps1_` fingerprint, which replaces first-use trust.
-    pub signer: Option<String>,
-    /// The bundle's asset name; absent, `packslip.sigstore.json`.
-    pub bundle: Option<String>,
-    /// The signed project; absent, the origin's host and `OWNER/REPO`.
-    pub project: Option<String>,
 }
 
 /// A `[forges]` entry: a server with GitHub's release API.
@@ -296,17 +273,17 @@ mod tests {
     }
 
     #[test]
-    fn a_table_names_a_forge_a_tag_an_asset_and_a_policy() {
+    fn a_table_names_a_forge_a_tag_an_asset_and_a_checksum_file() {
         let release = release(
             "release = { forge = \"corp\", repo = \"platform/deploy\", tag = \"v${v}\", \
-             asset = \"deploy-*-linux\", verify = \"packslip\", packslip = { signer = \"ps1_x\" } }\n",
+             asset = \"deploy-*-linux\", checksums = \"SHA256SUMS\" }\n",
         );
         assert!(
             release
                 .validate(&corp(), &DeclarationName::Remote(id("tool")))
                 .is_ok()
         );
-        assert_eq!(release.verify, Verify::Packslip);
+        assert_eq!(release.checksums.unwrap().source(), "SHA256SUMS");
     }
 
     #[test]
@@ -343,10 +320,6 @@ mod tests {
             (
                 "release = { repo = \"a/b\", asset = \"t-*\", glibc-min = \"2.31\" }\n",
                 "release has `glibc-min` and `asset`",
-            ),
-            (
-                "release = { repo = \"a/b\", packslip = { signer = \"ps1_x\" } }\n",
-                "`verify = \"packslip\"`",
             ),
             (
                 "release = { repo = \"a/b\", forge = \"other\" }\n",

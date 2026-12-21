@@ -6,26 +6,21 @@ use std::io::Write;
 use std::path::Path;
 
 use super::resolve::ResolvedRelease;
-use super::{AssetIdentity, Expected, Mismatch, Policy, ReleaseSource, Verified};
+use super::{AssetIdentity, Expected, Mismatch, ReleaseSource, Verified};
 use crate::error::Error;
 use crate::source::forge::Client;
 
 /// What `release.payload` must be for `source`: the forge's digest and the remote's `sha256`,
 /// and, when `source` names a checksum file, the entry for the payload in `release.checksums`,
-/// fetched through `client` by its locator. Reject unsupported signing before any download.
+/// fetched through `client` by its locator.
 pub(crate) fn expected(
     client: &Client,
     source: &ReleaseSource,
     release: &ResolvedRelease,
 ) -> Result<Expected, Error> {
     let payload = &release.payload;
-    let mut expected = match &source.policy {
-        Policy::Packslip { bundle, .. } => Err(Mismatch::Unbundled {
-            bundle: bundle.clone(),
-        }),
-        Policy::Digest { pin, .. } => Expected::new(payload, pin.as_deref()),
-    }
-    .map_err(|mismatch| failed(&payload.asset, mismatch))?;
+    let mut expected = Expected::new(payload, source.policy.pin.as_deref())
+        .map_err(|mismatch| failed(&payload.asset, mismatch))?;
     if source.checksums().is_some() {
         let file = release
             .checksums

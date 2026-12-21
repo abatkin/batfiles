@@ -125,38 +125,6 @@ names, and files of SHA-512 or other digests are refused or not read. Each
 would add a format or an algorithm to the allowlist, with the algorithm taken
 from the format or a configured field, and tests of its records.
 
-## Signed release bundles
-
-A release can publish a [Packslip](https://packslip.dev/) bundle: a statement,
-signed by the project's own release workflow, of each asset's platform, URL,
-and SHA-256. A release source already accepts
-[`verify = "packslip"`](../repoformat.md#release-sources) and its `packslip`
-options, and fails before anything is downloaded. Verifying the bundle with the
-`packslip` crate would let it select this host's asset from the bundle and
-check the fetched bytes against the signed digest. Unlike the forge's published
-digest, a signature also catches a release asset replaced after publication.
-Few projects publish a bundle.
-
-The crate's verify-only build shares batfiles' AWS-LC crypto provider, but
-still more than doubles the dependency tree and grows the release binary by
-about a fifth, much of it an asynchronous HTTP client that offline
-verification never calls. A slimmer verify-only build, or wider adoption,
-would change that balance. Packslip's
-consumer rules also need state for each remote, holding the repository and
-signing workflow first accepted, and an explicit approval when the signer
-changes. The Sigstore trust root built into the crate ages with the batfiles
-binary.
-
-For [issue #49](https://github.com/abatkin/batfiles/issues/49), exercise
-[the artifact checks from the reviewed commit](https://github.com/abatkin/batfiles/commit/ae4ba77839abe80c594e65d6475a04ff7705243c)
-with verified bundle fixtures. Reject a wrong repository, project, release
-or tag, an unexpected signer or issuer, and missing or duplicate artifact
-names. Check the signed size against both metadata and transferred bytes.
-Reject malformed or mismatched signed SHA-256 values and disagreement with
-any forge digest, publisher checksum or manifest pin. Record the verified
-signer identity only on successful installation. On failure, preserve the
-previous installation, stamp and signer trust.
-
 ## Resolving a release again when its asset is gone
 
 A release remote reuses a cached resolution for a day. When the asset it names
