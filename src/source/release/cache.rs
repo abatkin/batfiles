@@ -333,12 +333,14 @@ impl ReleaseCache {
         self.changed = true;
     }
 
-    /// Resolve `lookup` at `now`. Reuse an entry for the same lookup younger than the default
-    /// `cache` duration unless `refresh` is [`Refresh::Always`]; otherwise ask the forge
-    /// through the client `client` gives, and return its answer with a pending update. When the forge
-    /// [cannot be asked](crate::source::forge::ForgeError::unavailable) and `refresh` allows
-    /// it, reuse an entry for the same lookup at any age, keeping its timestamp, and warn
-    /// through `reporter`. Every other failure fails, and leaves the cache as it was.
+    /// Resolve `lookup` at `now`. Unless `refresh` is [`Refresh::Always`], reuse an entry
+    /// for the same lookup younger than the default `cache` duration. Otherwise call
+    /// `client` to ask the forge. Only a new forge answer comes with a [`Pending`]
+    /// update for [`Self::accept`].
+    ///
+    /// If the forge [cannot be asked](crate::source::forge::ForgeError::unavailable)
+    /// and `refresh` allows it, reuse an entry for the same lookup at any age, keeping
+    /// its timestamp, and warn through `reporter`. Propagate all other errors.
     pub fn resolve<C>(
         &self,
         lookup: &Lookup<'_>,

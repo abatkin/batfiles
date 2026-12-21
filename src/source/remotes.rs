@@ -297,10 +297,13 @@ impl Origin<'_> {
 }
 
 /// Fetch a file or archive from `origin` unless its stamp matches `wanted` and `refetch` is
-/// false. Refuse occupied destinations without a matching ownership stamp. When a dry run
-/// previews a different payload, keep the previous lookup in `releases` if it matches the
-/// installed node and stamp under the current declaration. Return whether a fetch was made
-/// or proposed.
+/// false. Refuse occupied destinations without a matching ownership stamp. Return whether
+/// a fetch was made or proposed.
+///
+/// Accept `pending` into `releases` after confirming the installation is unchanged or
+/// writing the new stamp. Accept a preview unless it proposes a replacement and the
+/// previous entry for the same lookup still matches the installed node and stamp under
+/// the current declaration. Any error drops `pending`.
 ///
 /// Once the new content is complete and verified, and before it is published, the earlier stamp
 /// is removed, so that no stamp ever describes bytes it was not written for. When publication
