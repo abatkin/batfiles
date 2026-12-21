@@ -548,3 +548,24 @@ fn a_malformed_cache_is_refused() {
         assert!(!message.contains("LEGACY_SECRET"));
     }
 }
+
+#[test]
+fn cached_release_fields_round_trip() {
+    let entry = r#"
+from = "0000000000000000000000000000000000000000000000000000000000000000"
+resolved-at = "2026-12-07T12:00:00Z"
+api = "https://example.org/api/v3"
+repository-id = 42
+repository = "owner/tool"
+release-id = 7
+tag = "v1"
+payload = { id = 101, name = "tool-linux", size = 4 }
+checksums = { id = 201, name = "SHA256SUMS", size = 80 }
+"#;
+    let cached: CachedRelease = toml::from_str(entry).expect("a cache entry");
+    let rebuilt = CachedRelease::new(cached.from.clone(), cached.resolved_at, &cached.resolved());
+    assert_eq!(
+        toml::Value::try_from(rebuilt).expect("a serialized entry"),
+        toml::from_str::<toml::Value>(entry).expect("cache fields")
+    );
+}

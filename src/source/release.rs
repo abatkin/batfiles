@@ -273,9 +273,29 @@ impl PartialEq for ReleaseIdentity {
     }
 }
 
+/// Payload identity within a forge's API namespace. Names and resolved tags are descriptive.
+#[derive(PartialEq, Eq)]
+pub(super) struct AssetKey<'a> {
+    pub api: &'a str,
+    pub repository_id: u64,
+    pub release_id: u64,
+    pub asset_id: u64,
+}
+
+impl AssetIdentity {
+    fn key(&self) -> AssetKey<'_> {
+        AssetKey {
+            api: &self.release.repository.api,
+            repository_id: self.release.repository.id,
+            release_id: self.release.id,
+            asset_id: self.id,
+        }
+    }
+}
+
 impl PartialEq for AssetIdentity {
     fn eq(&self, other: &Self) -> bool {
-        self.release == other.release && self.id == other.id
+        self.key() == other.key()
     }
 }
 

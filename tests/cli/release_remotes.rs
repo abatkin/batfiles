@@ -476,6 +476,25 @@ fn preview_upgrade(remote: &str, name: &str, first: &[u8], second: &[u8]) {
 }
 
 #[test]
+fn a_new_pin_or_selector_rechecks_the_same_payload() {
+    let bytes = archive(FIRST);
+    let forge = ForgeServer::http(vec![ForgeAsset::new(101, ARCHIVE, &bytes)]);
+    let tree = Tree::new();
+    tree.write_manifest(&manifest(&forge, "none", ARCHIVE_REMOTE));
+    sync(&tree).assert().success();
+
+    let pinned = format!("{ARCHIVE_REMOTE}\nsha256 = \"{}\"", sha256(&bytes));
+    let exact = pinned.replace("tool-*.tar.gz", ARCHIVE);
+    for remote in [pinned, exact] {
+        forge.forget();
+        tree.write_manifest(&manifest(&forge, "none", &remote));
+        sync(&tree).assert().success();
+        assert!(forge.downloaded(101), "{remote}");
+        assert!(stamp_text(&tree).contains("manifest-pin"));
+    }
+}
+
+#[test]
 fn a_preview_with_a_new_pin_cannot_fall_back_on_the_old_installation() {
     let forge = ForgeServer::http(vec![ForgeAsset::new(100, ARCHIVE, &archive(FIRST))]);
     let tree = Tree::new();
