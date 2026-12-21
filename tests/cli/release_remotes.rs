@@ -766,7 +766,46 @@ release = { forge = "corp", repo = "owner/tool", tag = "v1.0", asset = "tool-*.t
     );
     assert!(!forge.downloaded(101));
     assert!(!materialization(&tree).exists());
+    assert!(!stamp(&tree).exists());
     assert_eq!(runs(&tree), 0);
+}
+
+#[test]
+fn requiring_packslip_rejects_an_installed_file_even_when_all_digests_match() {
+    let bytes = FIRST.as_bytes();
+    let forge = ForgeServer::http(vec![
+        ForgeAsset::new(101, FILE, bytes),
+        checksums(201, bytes, FILE),
+    ]);
+    let tree = Tree::new();
+    let pinned = format!("{FILE_REMOTE}\nsha256 = \"{}\"", sha256(bytes));
+    tree.write_manifest(&manifest(&forge, "none", &pinned));
+    sync(&tree).assert().success();
+    assert!(forge.downloaded(101) && forge.downloaded(201));
+    let before = stamp_text(&tree);
+    for kind in ["forge-digest", "manifest-pin", "checksum-file"] {
+        assert!(before.contains(&format!(r#"kind = "{kind}""#)), "{before}");
+    }
+    forge.forget();
+
+    let signed = pinned.replace(
+        "release = {",
+        r#"release = { verify = "packslip", packslip = { bundle = "tool.sigstore.json" },"#,
+    );
+    tree.write_manifest(&manifest(&forge, "none", &signed));
+    sync(&tree).arg("--dry-run").assert().success();
+    let stderr = stderr_of(&sync(&tree).assert().failure());
+    assert!(
+        stderr.contains("signed bundle `tool.sigstore.json`, which was not verified"),
+        "{stderr}"
+    );
+    assert!(!forge.downloaded(101) && !forge.downloaded(201));
+    assert_eq!(
+        fs::read(materialization(&tree)).expect("installed file"),
+        bytes
+    );
+    assert_eq!(stamp_text(&tree), before);
+    assert_eq!(runs(&tree), 1);
 }
 
 /// `sync`, run by a shell that first occupies, as directories, the temporary paths batfiles'

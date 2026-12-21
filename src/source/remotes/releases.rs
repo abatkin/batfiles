@@ -229,14 +229,13 @@ impl ReleaseStamp {
             size: verified.size,
             digests: verified.digests.iter().map(ToString::to_string).collect(),
             immutable: verified.immutable,
-            signer: verified.signer.clone(),
             evidence: verified.evidence.iter().map(EvidenceStamp::new).collect(),
         });
     }
 
     /// Whether it records an installation, as a stamp read from disk must.
     pub fn is_installed(&self) -> bool {
-        self.verified.is_some()
+        self.verify == VerifyStamp::Digest && self.packslip.is_none() && self.verified.is_some()
     }
 }
 
@@ -302,8 +301,6 @@ struct VerifiedStamp {
     digests: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     immutable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    signer: Option<String>,
     evidence: Vec<EvidenceStamp>,
 }
 
@@ -324,10 +321,6 @@ enum EvidenceStamp {
         entry: String,
     },
     ManifestPin,
-    Packslip {
-        bundle: AssetStamp,
-        signer: String,
-    },
 }
 
 impl EvidenceStamp {
@@ -340,10 +333,6 @@ impl EvidenceStamp {
                 entry: entry.clone(),
             },
             Evidence::ManifestPin => Self::ManifestPin,
-            Evidence::Packslip { bundle, signer } => Self::Packslip {
-                bundle: AssetStamp::new(bundle),
-                signer: signer.clone(),
-            },
         }
     }
 }

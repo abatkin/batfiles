@@ -289,7 +289,7 @@ impl Origin<'_> {
                 client,
             } => {
                 let client = client.get_or_init(|| Client::new(&source.forge, &source.repository));
-                let expected = verify::expected(client, source, resolved, None)?;
+                let expected = verify::expected(client, source, resolved)?;
                 verify::transfer(client, expected, into, at).map(Some)
             }
         }

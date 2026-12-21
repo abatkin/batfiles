@@ -141,7 +141,7 @@ pub(crate) enum Verify {
     /// At least one SHA-256 claim: the forge's digest, a checksum file, or a pin.
     #[default]
     Digest,
-    /// A Packslip bundle signed for the project and release, which also chooses the asset.
+    /// Require a signed Packslip bundle. Installation fails until verification is supported.
     Packslip,
 }
 

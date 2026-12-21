@@ -237,13 +237,18 @@ decompressed, extracted, or published. Under `verify = "digest"` they must
 agree with the digest the forge publishes, the `checksums` entry for the
 asset's name, and `sha256`, and at least one of those must vouch for them.
 
-Under `verify = "packslip"` the release's [Packslip](https://packslip.dev/)
-bundle, `packslip.sigstore.json` unless `bundle` names another asset, must be
-signed for `project` (the forge's host and `OWNER/REPO` by default), by
-`signer` or the signer this machine accepted before, for this release. Only
-then is an asset chosen, among those the bundle signs, and its bytes must have
-the signed name, size, and SHA-256, and agree with the forge's digest, the
-`checksums` entry, and `sha256` wherever those are present or requested.
+`verify = "packslip"` requires a signed [Packslip](https://packslip.dev/)
+bundle. This build accepts the setting and its options but cannot verify a
+bundle. After resolving the release, a real sync reports that the bundle
+was not verified and stops before downloading the checksum file or payload.
+Even matching digests and an existing installation cannot satisfy the request.
+A dry run can preview the release using metadata alone.
+
+The following declaration therefore fails on installation. The error names
+`packslip.sigstore.json` unless `packslip.bundle` specifies another name.
+`packslip.project` defaults to the forge's host and `OWNER/REPO`.
+Publisher identity checks using `packslip.signer` are reserved for future
+signing support.
 
 ```toml
 [remotes.hk]
@@ -251,11 +256,6 @@ type = "archive"
 archive-root = "*"
 release = { repo = "jdx/hk", verify = "packslip" }
 ```
-
-Digest verification is what this build performs. It accepts `verify =
-"packslip"` and its options, but verifies no bundle yet: such a remote
-resolves its release and then fails, naming the bundle, before any asset is
-downloaded.
 
 #### Selecting an asset for the host
 
@@ -406,17 +406,15 @@ supports: `sha256`, SHA-256.
 | The forge's `digest` | Its prefix, as in `sha256:<hex>` | When the forge publishes one |
 | The `checksums` entry for the asset | SHA-256, which the format defines | Whenever `checksums` is set |
 | The remote's `sha256` | SHA-256 | Whenever it is set |
-| The signed artifact's digest | SHA-256, which Packslip defines | Under `verify = "packslip"` |
 
 The bytes must match every claim under its algorithm, their count must equal
 the size the forge lists, and at least one claim must remain; without one,
-nothing is fetched. A configured check always applies, under either `verify`,
-and one that gives a malformed digest, or a digest under an algorithm batfiles
-does not support, fails. The forge's digest is optional evidence: when it is
-missing, names no algorithm, or names one batfiles does not support, it
-vouches for nothing and the others must. But a digest naming a supported
-algorithm with a malformed value, such as `sha256:` followed by anything but
-64 hexadecimal digits, fails even when every other claim matches. The
+nothing is fetched. A configured digest check always applies. It fails if
+the digest is malformed or uses an unsupported algorithm. The forge's digest
+is optional evidence. If it is missing or lacks a supported algorithm,
+another claim must vouch for the bytes. A malformed value for a supported
+algorithm, such as `sha256:` followed by anything but 64 hexadecimal digits,
+fails even when every other claim matches. The
 [release cache](state.md#releasestoml-release-cache) keeps the digest as the
 forge published it, so a result reused from it is judged the same way.
 
@@ -479,11 +477,9 @@ ID and [verified](#verifying-a-release-asset) as they are staged, the
 `checksums` file first if one is set, and only then decompressed or extracted.
 The stamp then records what verified them: their size and digests, each
 check's evidence, including the checksum file's asset and the line and record
-for the asset in it, whether the release is immutable, and the signer when
-there is one. It never records a URL the bytes were requested from, a redirect,
-or a credential. The [state reference](state.md#materialization-stamps) gives
-the stamp's schema. Under `verify = "packslip"` nothing is fetched and the
-remote fails: this build verifies no signed bundle.
+for the asset in it, and whether the release is immutable. It never records
+a URL the bytes were requested from, a redirect, or a credential. The
+[state reference](state.md#materialization-stamps) gives the stamp's schema.
 
 A failed transfer or check names the asset, its release, and the request or
 check that failed, and leaves the earlier materialization and stamp in place;

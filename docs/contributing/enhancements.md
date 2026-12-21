@@ -147,6 +147,16 @@ signing workflow first accepted, and an explicit approval when the signer
 changes. The Sigstore trust root built into the crate ages with the batfiles
 binary.
 
+For [issue #49](https://github.com/abatkin/batfiles/issues/49), exercise
+[the artifact checks from the reviewed commit](https://github.com/abatkin/batfiles/commit/ae4ba77839abe80c594e65d6475a04ff7705243c)
+with verified bundle fixtures. Reject a wrong repository, project, release
+or tag, an unexpected signer or issuer, and missing or duplicate artifact
+names. Check the signed size against both metadata and transferred bytes.
+Reject malformed or mismatched signed SHA-256 values and disagreement with
+any forge digest, publisher checksum or manifest pin. Record the verified
+signer identity only on successful installation. On failure, preserve the
+previous installation, stamp and signer trust.
+
 ## Resolving a release again when its asset is gone
 
 A release remote reuses a cached resolution for a day. When the asset it names
