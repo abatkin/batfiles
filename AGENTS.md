@@ -30,6 +30,8 @@ specification before changing behavior and update it in the same change.
 | Shared options, output, selection, dry-run, exit statuses | `docs/cmdline.md` |
 | Environment parsing, location/color precedence, dynamic-command execution | `docs/environment.md` |
 | Manifest schema, shared action fields, clone-list syntax | `docs/repoformat.md` |
+| Remote types, release sources, materialization, forges | `docs/remotes.md` |
+| Variable declarations, conditions, expressions, templates | `docs/variables.md` |
 | Action-specific fields and behavior | `docs/actions/` |
 | Hosted installer and checkout stubs | `docs/installer.md` |
 | Destination safety, seed installation, archive safety, Git update policy | `docs/safety.md` |

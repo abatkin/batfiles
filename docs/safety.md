@@ -7,16 +7,16 @@ content, and updates Git checkouts.
 
 Batfiles protects what is already at a destination; it is not a security
 boundary. It runs with the invoking user's permissions, and a [dynamic
-variable](repoformat.md#dynamic-variables)'s command is an arbitrary program run
+variable](variables.md#dynamic-variables)'s command is an arbitrary program run
 as that user, with no sandbox, in dry runs as well as real ones. A leaf
 repository's commands always run; an included remote's run only where the leaf
-sets [`allow-dynamic-vars`](repoformat.md#git) on it. What such a command does
+sets [`allow-dynamic-vars`](remotes.md#git) on it. What such a command does
 besides printing its value is outside every rule below.
 
 A [`run` action's](actions/run.md#run) command is likewise an arbitrary program
 run as the invoking user, with no sandbox, though never in a dry run. A leaf's
 always runs when its trigger fires; an included remote's only where the leaf
-sets [`allow-commands`](repoformat.md#git) on it. Nothing a command does is
+sets [`allow-commands`](remotes.md#git) on it. Nothing a command does is
 covered by the rules below.
 
 Batfiles assumes the user trusts the leaf repository and deliberately selected
@@ -24,14 +24,14 @@ its included repositories. Those repositories can name destinations outside the
 home directory and contribute installation actions. Git and filesystem access
 are not sandboxed, and batfiles does not elevate privileges.
 
-A [template](repoformat.md#templates) can send what it reads to the server in a
+A [template](variables.md#templates) can send what it reads to the server in a
 URL, so one in an included manifest reads the host environment only with
-[`allow-env-templates`](repoformat.md#git) on its remote.
+[`allow-env-templates`](remotes.md#git) on its remote.
 
 A configured SHA-256 digest verifies downloaded bytes. Without one, a URL's
 content identity and authenticity depend on the transport and source the user
-selected. A [release source](repoformat.md#release-sources) is never fetched
-without a claim to [verify](repoformat.md#verifying-a-release-asset) its bytes
+selected. A [release source](remotes.md#release-sources) is never fetched
+without a claim to [verify](remotes.md#verifying-a-release-asset) its bytes
 against, such as the digest its forge publishes, so it can follow every new
 release unattended. That digest comes from the same forge as the bytes: it
 catches a corrupted or substituted transfer, not a compromised release. A
@@ -215,7 +215,7 @@ kept without being built, since nothing there could be replaced.
 
 ## Staging and publication
 
-Seeds and fetched [remote materializations](repoformat.md#materialization) are
+Seeds and fetched [remote materializations](remotes.md#materialization) are
 built at `<destination>.batfiles-incomplete`, beside their destination.
 [Backups](#conflicts-and-backups) and nodes waiting to be discarded sit beside
 it too.
@@ -241,7 +241,7 @@ fallback check occupancy and then rename.
 ### Replacing a materialization
 
 A file or archive remote's materialization is tool-owned: batfiles
-[replaces one](repoformat.md#materialization) that its stamp says it fetched,
+[replaces one](remotes.md#materialization) that its stamp says it fetched,
 without a backup, and refuses one that no stamp claims. Replacement never
 exposes a partial materialization:
 
@@ -340,7 +340,7 @@ for digest verification.
 ## Git updates
 
 Both Git action types and a declared remote's
-[materialization](repoformat.md#materialization) use the same clone and update
+[materialization](remotes.md#materialization) use the same clone and update
 rules. Existing clones keep their configured remotes: changing a manifest's
 `source` or a remote's `url` does not repoint one, and a remote's
 [permissions stop applying](#permissions-follow-the-origin). Move the clone aside
@@ -371,7 +371,7 @@ A clone whose declared `ref` cannot be resolved stays at its destination in
 the checkout state reached before the failure; later runs retry the ref.
 Removing an action, list entry, or remote from the manifest does not remove its
 clone or materialization. Neither does a
-[remote's condition](repoformat.md#a-remotes-condition) that stops passing; the
+[remote's condition](remotes.md#a-remotes-condition) that stops passing; the
 materialization stays in place but is not read.
 
 ### Clone validation
@@ -401,7 +401,7 @@ update another checkout. Git inherits configuration and credentials subject to
 
 ### Permissions follow the origin
 
-[`allow-dynamic-vars`, `allow-env-templates`, and `allow-commands`](repoformat.md#git)
+[`allow-dynamic-vars`, `allow-env-templates`, and `allow-commands`](remotes.md#git)
 grant a permission to the repository a Git remote's `url` names, not to whatever is
 checked out at `remotes/<id>`. Before an inclusion of a remote granted any of them
 is used, batfiles compares the `origin` URL recorded in the checkout's own

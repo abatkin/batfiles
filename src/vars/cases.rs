@@ -1,6 +1,6 @@
 //! A variable chosen by case: the first case whose guard holds decides its value, and only that
 //! case's payload is evaluated. See [variables chosen by
-//! case](../../docs/repoformat.md#variables-chosen-by-case).
+//! case](../../docs/variables.md#variables-chosen-by-case).
 
 use std::collections::BTreeSet;
 use std::rc::Rc;

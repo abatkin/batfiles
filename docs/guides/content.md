@@ -56,7 +56,7 @@ source = "https://downloads.example.com/editor/theme.toml"
 dest = "~/.config/my-editor/theme.toml"
 ```
 
-A [template](../repoformat.md#templates) can fetch each machine's build:
+A [template](../variables.md#templates) can fetch each machine's build:
 
 ```toml
 [[actions]]
@@ -97,7 +97,7 @@ The three refresh options affect different things:
 | `sync --refresh-remotes` | File and archive sources under `remotes/` |
 | `--refresh-vars` | Dynamic variables evaluated for that run |
 
-See [seed refresh](../safety.md#refreshing-seeds), [remotes](../repoformat.md#materialization),
+See [seed refresh](../safety.md#refreshing-seeds), [remotes](../remotes.md#materialization),
 and [dynamic captures](../state.md#when-declarations-are-evaluated).
 
 ## Maintain a Git checkout

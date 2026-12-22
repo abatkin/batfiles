@@ -107,7 +107,7 @@ A declaration left with no value shows why its capture failed, such as
 `command exited with status 127`. This is where
 to find it: batfiles prints no warning when a capture leaves
 [no value](../state.md#freshness-and-refresh-behavior). A declaration whose
-[field](../repoformat.md#templated-fields) failed captures nothing, and shows
+[field](../variables.md#templated-fields) failed captures nothing, and shows
 the field and why, never the field's template or values:
 
 ```text
@@ -115,7 +115,7 @@ has_vault = no value (batfiles.toml, command reads `vault`: not cached)
 mistyped  = no value (batfiles.toml, command cannot be evaluated at character 10: cannot use string as number (reads `secret`))
 ```
 
-A winning [template](../repoformat.md#variables) shows its value, then the
+A winning [template](../variables.md#variables) shows its value, then the
 template as written after its origin. A template that could not be evaluated
 shows `no value` with the reason, which names variables but never values. A
 value with no `${` shows as it is:
@@ -127,7 +127,7 @@ profile  = "personal" (batfiles.toml)
 work     = no value (batfiles.toml, template "${nope}", `nope` is not declared)
 ```
 
-A variable [chosen by case](../repoformat.md#variables-chosen-by-case) names
+A variable [chosen by case](../variables.md#variables-chosen-by-case) names
 the chosen case by its position, then describes that case as a template or
 dynamic declaration in its place is described. One that chose no case says why:
 
@@ -142,7 +142,7 @@ work_email = no value (batfiles.toml, case 1 when cannot be evaluated: `work` is
 
 An inclusion's override shows the same way under its block. A listing or `-vv`,
 like any other command, fails on
-[variables that refer to each other in a cycle](../repoformat.md#when-a-template-is-evaluated),
+[variables that refer to each other in a cycle](../variables.md#when-a-template-is-evaluated),
 even when nothing reads them, and prints none of that scope's variables.
 
 `command` means captured now; cache ages use the largest
@@ -163,10 +163,10 @@ keys, and `vars get` supplies a bare persisted value for scripts.
 batfiles vars eval <template> [--var <key=value>]... [--no-manifest-vars] [--no-refresh]
 ```
 
-Evaluate `<template>` as a leaf [`[vars]` value](../repoformat.md#variables)
+Evaluate `<template>` as a leaf [`[vars]` value](../variables.md#variables)
 would be evaluated, and print the result alone on standard output. It reads the
 leaf's variables after [precedence](../environment.md#variable-precedence),
-`vars`, `facts`, and `env`, as [templates](../repoformat.md#templates) do. Text
+`vars`, `facts`, and `env`, as [templates](../variables.md#templates) do. Text
 outside `${...}` is kept as written, so quote the template for the shell:
 
 ```sh
@@ -180,7 +180,7 @@ as a condition, this fails: it is not true, false, 1, 0, yes, no, on, off, or em
 
 The second line, on standard error, says how a `when` or `unless` reading a
 variable that holds the value would take it, by the
-[truthiness table](../repoformat.md#truthiness). `--quiet` suppresses it. A
+[truthiness table](../variables.md#truthiness). `--quiet` suppresses it. A
 value the table accepts says which way each condition goes:
 
 ```text
@@ -215,15 +215,15 @@ An entry [`vars refresh`](#vars-refresh) marked reads
 `marked stale, cached 2d ago`, with its real age.
 
 A stale value is still used; otherwise the variable has
-[no value](../repoformat.md#variables-with-no-value). The warning is printed
+[no value](../variables.md#variables-with-no-value). The warning is printed
 whether or not the template can then be evaluated.
 
 A template that does not parse fails before anything else is read, and so does
-one that reads [`vars` without a name](../repoformat.md#identifiers), such as
+one that reads [`vars` without a name](../variables.md#identifiers), such as
 `${vars[which]}`. One that cannot be evaluated exits 1 with the reason a template field would give, naming
 variables but never values, and prints nothing on standard output. So does a
 leaf whose
-[variables refer to each other in a cycle](../repoformat.md#when-a-template-is-evaluated),
+[variables refer to each other in a cycle](../variables.md#when-a-template-is-evaluated),
 whether or not the template reads them, before any dynamic variable is
 captured.
 

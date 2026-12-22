@@ -450,7 +450,7 @@ pub(crate) struct IncludeRemoteAction {
 
     /// Action allow-list using unqualified IDs. `None` applies no action allow-list; an empty
     /// list selects nothing. See [filter
-    /// combinations](../../docs/repoformat.md#selecting-part-of-a-remote).
+    /// combinations](../../docs/actions/include-remote.md#selecting-part-of-a-remote).
     pub install_actions: Option<ItemIdList>,
     pub install_groups: Option<ItemIdList>,
     pub exclude_actions: Option<ItemIdList>,

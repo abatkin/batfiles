@@ -166,7 +166,7 @@ pub(crate) struct GitRemote {
     pub url: TemplateString,
 
     /// The branch, tag, or commit the materialization should be on, following
-    /// [`git-clone`](../../docs/repoformat.md#ref-following-one-branch-tag-or-commit)'s
+    /// [`git-clone`](../../docs/actions/git-clone.md#ref-following-one-branch-tag-or-commit)'s
     /// rules. Absent, the materialization follows whatever branch it is on.
     #[serde(rename = "ref")]
     pub git_ref: Option<TemplateString>,

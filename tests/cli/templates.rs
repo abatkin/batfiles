@@ -1,4 +1,4 @@
-//! CLI tests for [templates](../../docs/repoformat.md#templates): `${...}` in remote and
+//! CLI tests for [templates](../../docs/variables.md#templates): `${...}` in remote and
 //! action fields, when they are parsed and evaluated, what they resolve against, and how
 //! they fail.
 

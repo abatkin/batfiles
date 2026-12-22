@@ -110,7 +110,7 @@ commands consider the named action or group. Exclusions come from:
 
 - [Persistent disables](state.md#disabledtoml-disabled-actions-and-groups).
 - Run-only skips: CLI options and [environment lists](environment.md#run-only-skips).
-- The record's [condition](repoformat.md#conditions).
+- The record's [condition](variables.md#conditions).
 - For included records, the inclusion's [filters](actions/include-remote.md#selecting-part-of-a-remote),
   checked before all other exclusions.
 
@@ -169,7 +169,7 @@ waive lists. Missing state is empty; missing manifests and unreadable or
 malformed documents fail before action execution. Variable loading follows
 [precedence](environment.md#variable-precedence).
 
-Only `sync` [materializes remotes](repoformat.md#materialization); apply commands
+Only `sync` [materializes remotes](remotes.md#materialization); apply commands
 use existing trees. Every command evaluates remote conditions, and none waives
 them: sourcing an excluded remote fails. Only `sync` reports the remote's
 exclusion as skipped materialization work.
@@ -251,7 +251,7 @@ A `run` action that is selected but whose [trigger](actions/run.md#triggers)
 does not fire is not excluded: `-v` prints `not run:` and the reason under its
 heading.
 
-A condition that [cannot be evaluated](repoformat.md#when-a-condition-cannot-be-evaluated)
+A condition that [cannot be evaluated](variables.md#when-a-condition-cannot-be-evaluated)
 warns at every verbosity, without the `- skipped:` frame. The warning identifies
 the record, condition, failure, and remedy, without revealing the offending value.
 
@@ -277,12 +277,12 @@ original filesystem; earlier reported writes are not simulated.
 
 Bookkeeping still runs, including the [run lock](state.md#run-lock) and
 [dynamic-variable evaluation](state.md#when-declarations-are-evaluated).
-[Templates](repoformat.md#when-a-template-is-evaluated) are evaluated, and
+[Templates](variables.md#when-a-template-is-evaluated) are evaluated, and
 reports show their resolved values.
 Dynamic commands are arbitrary programs and can themselves change files or
 contact the network, and their captures are saved in the cache. A dry run
 resolves release sources without downloading assets. The
-[release resolution rules](repoformat.md#resolving-a-release) determine when
+[release resolution rules](remotes.md#resolving-a-release) determine when
 a preview updates the cache. A
 [`run` action's](actions/run.md#dry-runs) command is never launched, and
 `runs.toml` is left untouched.
@@ -298,7 +298,7 @@ one for a whole installed tree. Exclusion reports are identical in both modes.
 | Seed | Report keeping an occupied destination, or the intended copy/download |
 | `--refresh-content` | Build and fetch nothing; report the refresh that differing content would require, without testing equality |
 | Git clone/update | Run no Git, including read-only commands; report cloning at a vacant destination or updating a directory |
-| File/archive remote | Resolve a [release source](repoformat.md#resolving-a-release), asking its forge only for metadata, then inspect node and stamp to decide whether to fetch, refetch, keep, or refuse |
+| File/archive remote | Resolve a [release source](remotes.md#resolving-a-release), asking its forge only for metadata, then inspect node and stamp to decide whether to fetch, refetch, keep, or refuse |
 | Source inside a remote | Read the existing materialization, however stale; fail if missing or excluded |
 | Included manifest | Read the existing materialization, first [verifying a permitted checkout's origin](safety.md#permissions-follow-the-origin) with a local Git query; if absent, warn and mark the [plan partial](#plan-completeness) |
 
@@ -351,7 +351,7 @@ changes remain; nothing is rolled back, and
 [`runs.toml`](state.md#runstoml-run-action-history) still records them for
 [`after` triggers](actions/run.md#what-changed-means). A `run` action with
 [`allow-failure`](actions/run.md#failure) warns instead, and the run continues. A
-[failed template](repoformat.md#when-a-template-cannot-be-used) is an action
+[failed template](variables.md#when-a-template-cannot-be-used) is an action
 failure, in dry runs too. Directory-wide actions likewise stop at the first
 failed child, preserving work already completed for earlier children.
 
@@ -380,10 +380,10 @@ warnings and the [Git recovery policy](safety.md#git-updates) before retrying.
 Standalone `git-clone` failures propagate normally.
 
 Condition evaluation failures also warn and skip the affected action or entry
-without making the command fail. The [condition rules](repoformat.md#when-a-condition-cannot-be-evaluated)
+without making the command fail. The [condition rules](variables.md#when-a-condition-cannot-be-evaluated)
 define this fail-closed behavior; [exclusion reporting](#exclusion-reporting)
 defines the action warning format.
-[Variables that refer to each other in a cycle](repoformat.md#when-a-template-is-evaluated)
+[Variables that refer to each other in a cycle](variables.md#when-a-template-is-evaluated)
 are the exception: they stop the command with status 1 when their scope is
 built, before any action runs, whether or not anything reads them.
 

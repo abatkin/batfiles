@@ -1,6 +1,6 @@
 //! A release remote's resolution through the [release cache](crate::source::release::cache),
 //! and the part of its stamp that records the source as resolved and what verification
-//! installed. See [materialization](../../../docs/repoformat.md#materialization).
+//! installed. See [materialization](../../../docs/remotes.md#materialization).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

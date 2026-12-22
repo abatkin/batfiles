@@ -1,6 +1,6 @@
 //! Resolving a release source through its forge's API: the repository, the release, every
 //! page of its assets, and the asset chosen from them, with the checksum file beside it. See
-//! [the operations a forge must implement](../../../docs/repoformat.md#forges).
+//! [the operations a forge must implement](../../../docs/remotes.md#forges).
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;

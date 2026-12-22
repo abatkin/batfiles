@@ -109,11 +109,11 @@ last value. Execution commands merge these layers in real and dry runs.
 
 Precedence picks one declaration for each name before any value is computed. A
 manifest's `[vars]` values and an inclusion's `vars` overrides are
-[templates](repoformat.md#variables); `vars.toml`, `BATFILES_VAR_*`, and `--var`
+[templates](variables.md#variables); `vars.toml`, `BATFILES_VAR_*`, and `--var`
 values are literal text. A template reads the final values of the variables it
 names, and one a higher layer overrides is never evaluated. A variable is
 resolved once, in the scope where it is declared, when that scope is built; see
-[when a template is evaluated](repoformat.md#when-a-template-is-evaluated).
+[when a template is evaluated](variables.md#when-a-template-is-evaluated).
 
 | Scope | Decides | Layers used |
 | --- | --- | --- |
@@ -124,7 +124,7 @@ Each opened inclusion has a separate scope, even when two include the same
 remote. Its values never affect the leaf, another inclusion, or its own gate.
 The inclusion's scope resolves only its remote's `[vars]` and its own `vars`
 overrides. Every other variable keeps the value the leaf scope gave it, or the
-leaf's reason for having [no value](repoformat.md#variables-with-no-value). For
+leaf's reason for having [no value](variables.md#variables-with-no-value). For
 example, the leaf declares `profile = "personal"` and
 `email = "me@${profile}"`, and an inclusion sets `vars = { profile = "work" }`:
 
@@ -138,7 +138,7 @@ the inclusion keeps that result even where `team` itself has a value. A bare
 `${team}` leaves the leaf's `greeting = "hi-${team}"` with no value, and the
 inclusion keeps that reason (`` `team` is not declared ``); `${vars.team}`
 reads as empty, so the leaf's `label = "team-${vars.team}"` is `team-` in both
-scopes. See [variables with no value](repoformat.md#variables-with-no-value).
+scopes. See [variables with no value](variables.md#variables-with-no-value).
 A remote's variable can read a leaf variable that reads a name of its own; it
 then reads the leaf's value or reason, so this is not a cycle.
 
@@ -147,7 +147,7 @@ inclusion opens, and the result is bound in the inclusion. So
 `profile = "${profile}-corp"` extends the leaf's `profile`; see
 [variables for one inclusion](actions/include-remote.md#variables-for-one-inclusion).
 
-A dynamic declaration belongs to its declaring manifest's layer, and its [fields](repoformat.md#templated-fields)
+A dynamic declaration belongs to its declaring manifest's layer, and its [fields](variables.md#templated-fields)
 follow the same scope rule as a template. A leaf declaration resolves once, in
 the leaf scope, and every inclusion keeps its result, even one that overrides a
 variable a field reads: a leaf `repo_mail` reading `${dotdir}` runs once, with
@@ -157,10 +157,10 @@ A leaf field reading a name only the remote declares sees it as undeclared, as
 a leaf template does: a bare `${dotdir}` leaves the declaration with no value,
 and it never runs, while `${vars.dotdir}` reads as empty and the command runs
 with an empty argument. A remote command that is not
-[allowed](repoformat.md#git) declares nothing. A variable [chosen by case](repoformat.md#variables-chosen-by-case)
+[allowed](remotes.md#git) declares nothing. A variable [chosen by case](variables.md#variables-chosen-by-case)
 follows the same scope rule: its guards and its chosen case are evaluated
 where it is declared. A declaration producing no value still overrides lower layers and
-has [no value](repoformat.md#variables-with-no-value). A higher layer is how one
+has [no value](variables.md#variables-with-no-value). A higher layer is how one
 machine pins a value, such as `--var work_email=me@example.com`; the
 overridden declaration then never runs.
 
@@ -179,7 +179,7 @@ though a field can write one into the command. Their working directory is the
 declaring repository's root: the leaf or remote materialization.
 
 The command and each list element are
-[templates](repoformat.md#templated-fields), resolved before it runs; the
+[templates](variables.md#templated-fields), resolved before it runs; the
 resolved text is what launches.
 
 | Declaration | Launch |
@@ -217,8 +217,8 @@ how failure to start differs from a captured nonzero status.
 
 ## Host facts
 
-`facts` is a read-only string namespace for [conditions](repoformat.md#conditions)
-and [templates](repoformat.md#templates), separate from user-variable precedence.
+`facts` is a read-only string namespace for [conditions](variables.md#conditions)
+and [templates](variables.md#templates), separate from user-variable precedence.
 Member and index access both work: `facts.os` or `facts["os"]`.
 
 | Key | Value |
@@ -271,15 +271,15 @@ missing, unreadable, or states no version, the machine is still `gnu` and
 
 Expressions compare these values as strings: `facts.glibc == '2.28'` works,
 but no operator orders versions, so `'2.9' < '2.31'` is false.
-[Selecting a release asset](repoformat.md#selecting-an-asset-for-the-host)
+[Selecting a release asset](remotes.md#selecting-an-asset-for-the-host)
 reads both facts and compares glibc versions numerically itself.
 
 ## Host environment
 
 `env` exposes the captured process environment as read-only strings, separate
-from user variables, to [conditions](repoformat.md#conditions) and
-[templates](repoformat.md#templates), including a dynamic declaration's
-[fields](repoformat.md#templated-fields) (in an included manifest, only with
+from user variables, to [conditions](variables.md#conditions) and
+[templates](variables.md#templates), including a dynamic declaration's
+[fields](variables.md#templated-fields) (in an included manifest, only with
 [permission](actions/include-remote.md#templates-and-the-host-environment)).
 An unset key is the empty string. Use member syntax for
 identifier-compatible names or index syntax with any expression that evaluates
@@ -397,7 +397,7 @@ repository directory, also sets `GIT_CONFIG_NOSYSTEM=1`, points
 removes `LANGUAGE`, so its answer depends only on the directory. Later commands
 see your configuration as usual.
 
-`git credential fill`, which asks for a [forge's](repoformat.md#forges) token,
+`git credential fill`, which asks for a [forge's](remotes.md#forges) token,
 runs with `GIT_TERMINAL_PROMPT=0`, an empty `GIT_ASKPASS`, and
 `-c credential.interactive=false`, so Git and the helpers that honor that
 setting answer from what they hold and never ask: no terminal prompt, and

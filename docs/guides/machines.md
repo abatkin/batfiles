@@ -99,7 +99,7 @@ Other OS values include `macos` and `windows`. Use `unless` for the inverse
 condition; an action cannot declare both. For named profiles, compare strings:
 `when = "profile == 'work'"`, with a declared `profile` variable.
 `batfiles facts list` prints this machine's facts. See
-[conditions](../repoformat.md#conditions) and [host facts](../environment.md#host-facts).
+[conditions](../variables.md#conditions) and [host facts](../environment.md#host-facts).
 
 ## Write a value into a path
 
@@ -115,11 +115,11 @@ dest = "~/.cache/my-tools-${facts.os}"
 
 On Linux this creates `~/.cache/my-tools-linux`. A template that cannot be
 resolved fails its action. Write `$${` for a literal `${`. See
-[templates](../repoformat.md#templates).
+[templates](../variables.md#templates).
 
 A `[vars]` value is a template too, so a variable can be built from others,
 such as `email = "me@${profile}.example.com"`, and a machine that sets
-`profile` changes `email` with it. See [variables](../repoformat.md#variables).
+`profile` changes `email` with it. See [variables](../variables.md#variables).
 
 ## Set bootstrap defaults
 
@@ -131,7 +131,7 @@ groups = ["work"]
 ```
 
 List actions under `actions` the same way. An entry can also be a record with
-a [condition](../repoformat.md#conditions), such as
+a [condition](../variables.md#conditions), such as
 `{ id = "p10k", unless = "facts.os == 'windows'" }`.
 
 `clone` and `sync --bootstrap` offer these defaults when no `disabled.toml`
@@ -147,7 +147,7 @@ See [bootstrap defaults](../repoformat.md#default-disabled-bootstrap-entries).
 
 ## Discover values with commands
 
-[Dynamic variables](../repoformat.md#dynamic-variables) capture a command's
+[Dynamic variables](../variables.md#dynamic-variables) capture a command's
 output or success and cache it. Use them when a static machine choice is not
 enough. Their commands run with your permissions, including during dry-run.
 Included repositories need explicit permission to run them. To track a
@@ -193,4 +193,4 @@ If no layer declared `work`, the first guard could not be evaluated. Rather than
 fall through to the personal address, `email` would then have no value, and
 `vars list` would say why: ``case 1 when cannot be evaluated: `work` is not
 declared``. Write `vars.work` in a guard to read an undeclared `work` as false
-instead. See [variables chosen by case](../repoformat.md#variables-chosen-by-case).
+instead. See [variables chosen by case](../variables.md#variables-chosen-by-case).

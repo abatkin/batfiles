@@ -1,6 +1,6 @@
 //! Choosing a release's asset for this host by its name: the OS, architecture, C library, and
 //! format it names. See [selecting an asset for the
-//! host](../../../docs/repoformat.md#selecting-an-asset-for-the-host).
+//! host](../../../docs/remotes.md#selecting-an-asset-for-the-host).
 
 use std::collections::BTreeMap;
 use std::fmt;

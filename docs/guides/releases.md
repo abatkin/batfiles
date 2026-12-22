@@ -8,7 +8,7 @@ uses so the command finds the symlink.
 
 ## Declare the release
 
-Add this [archive remote](../repoformat.md#release-sources) and its actions
+Add this [archive remote](../remotes.md#release-sources) and its actions
 to `batfiles.toml`:
 
 ```toml
@@ -32,7 +32,7 @@ With just `repo = "OWNER/REPO"`, batfiles follows the latest release
 (excluding drafts and prereleases) and chooses an archive for the host.
 On Linux x86-64, it selected fzf's `linux_amd64.tar.gz` build. Batfiles
 infers compatibility from filenames, so check the selection in the preview.
-See [how batfiles ranks assets](../repoformat.md#selecting-an-asset-for-the-host).
+See [how batfiles ranks assets](../remotes.md#selecting-an-asset-for-the-host).
 
 ## Install and upgrade
 
@@ -85,7 +85,7 @@ template expansion. The pattern always requests Linux, even on another OS.
 
 ## How the asset is checked
 
-The asset's bytes are [verified](../repoformat.md#verifying-a-release-asset)
+The asset's bytes are [verified](../remotes.md#verifying-a-release-asset)
 before anything is unpacked. GitHub lists a SHA-256 digest for the assets of
 recent releases, and the bytes must match it. Releases from before GitHub
 listed digests have none, so their assets need one of the two checks below.
@@ -101,7 +101,7 @@ An asset nothing vouches for is never downloaded: `sync` fails and says so.
 
 ## Why a remote upgrades and a download action does not
 
-A [file or archive remote](../repoformat.md#materialization) installs again
+A [file or archive remote](../remotes.md#materialization) installs again
 whenever its release resolves to a different asset, so it follows the releases.
 [`fetch-archive`](../actions/fetch-archive.md) and
 [`fetch-file`](../actions/fetch-file.md) actions take a URL rather than a
@@ -157,7 +157,7 @@ place of the fork's, and `fzf-shell` runs. See
 
 The built-in `github` forge asks Git for a token for github.com. To follow
 releases on a GitHub Enterprise Server, declare it as a
-[forge](../repoformat.md#forges) and name it in `release`:
+[forge](../remotes.md#forges) and name it in `release`:
 
 ```toml
 [forges.corp]
@@ -178,7 +178,7 @@ password a helper answers with is sent as a token, and only to the `api` URL's
 own scheme, host, and port: never past a redirect to another host, so the
 signed download URL a forge redirects an asset to receives none. To give
 batfiles a token, store it in a helper for the origin's host, as
-[the forge reference](../repoformat.md#forges) shows. Without one, requests are
+[the forge reference](../remotes.md#forges) shows. Without one, requests are
 anonymous, which serves public repositories; a private one fails, saying that
 Git had no credential.
 
@@ -215,15 +215,15 @@ Delete the variable along with the URL. The rest maps across as follows:
 - **The tag itself.** No variable holds the tag any longer, so a template that
   read it elsewhere, such as in a `run` command, a condition, or a
   `fetch-file` URL, has no replacement. A [`command`
-  variable](../repoformat.md#command-declarations) can ask for it, such as with
+  variable](../variables.md#command-declarations) can ask for it, such as with
   the GitHub CLI.
 - **`cache`.** A release is resolved again after a day; see
-  [resolving a release](../repoformat.md#resolving-a-release). To check sooner,
+  [resolving a release](../remotes.md#resolving-a-release). To check sooner,
   use `sync --refresh-remotes`, not `--refresh-vars`.
 - **A pin on one machine.** `vars set fzf_tag v0.65.2` used to pin one machine
   while the others followed the latest. A `tag` pins every machine that reads
   it, so pin in the manifest, or keep the pinned remote behind a
-  [condition](../repoformat.md#a-remotes-condition).
+  [condition](../remotes.md#a-remotes-condition).
 - **`github-url`.** Declare the GitHub Enterprise Server host as a
   [forge](#private-repositories-and-other-forges). Private repositories now
   work, through Git's credential helpers.
@@ -239,5 +239,5 @@ them; delete them or leave them.
 - An asset deleted after it was resolved fails to download until the release
   is resolved again; `sync --refresh-remotes` does that at once.
 
-The [field reference](../repoformat.md#release-sources) lists every option of a
+The [field reference](../remotes.md#release-sources) lists every option of a
 release source.

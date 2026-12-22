@@ -186,12 +186,12 @@ A run proceeds in this order:
    under `--dry-run` hands the run the lists it would have written.
 3. Capture the selection, decide remote conditions, build the `RunContext`, and
    read `runs.toml`.
-4. For `sync` and `clone`, [materialize](../repoformat.md#materialization) remotes,
+4. For `sync` and `clone`, [materialize](../remotes.md#materialization) remotes,
    recording each that changes. Apply commands use the trees already present.
    A release lookup returns the candidate and, for a new forge answer, a
    pending cache update. `source/remotes.rs` accepts it after confirming an
    unchanged installation, writing the new stamp, or checking the
-   [preview rules](../repoformat.md#resolving-a-release). Dropping an update
+   [preview rules](../remotes.md#resolving-a-release). Dropping an update
    leaves the cache untouched. `Releases` saves accepted updates once at the
    end of materialization, even if a later remote failed.
 5. Assemble and select, opening only reached, admitted
@@ -355,7 +355,7 @@ them and resolves their templates. A derived scope keeps an `Rc` of the run's
 scope and evaluates only the names its two added layers win. Every other name
 is inherited: lookup, listings, and dynamic state read the run's memo entry, so
 a leaf value keeps its value or failure and is never evaluated again. Conditions, templates, and precedence are
-specified in [repoformat.md](../repoformat.md#conditions) and
+specified in [variables.md](../variables.md#conditions) and
 [environment.md](../environment.md#variable-precedence).
 
 A manifest's layer holds its templates and its dynamic declarations, both

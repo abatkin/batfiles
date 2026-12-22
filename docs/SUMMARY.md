@@ -41,6 +41,8 @@
   - [git-clone-list](actions/git-clone-list.md)
   - [include-remote](actions/include-remote.md)
   - [run](actions/run.md)
+- [Remotes and forges](remotes.md)
+- [Variables, conditions and templates](variables.md)
 - [Environment and locations](environment.md)
 - [Safety and backups](safety.md)
 - [State and cache](state.md)

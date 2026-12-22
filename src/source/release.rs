@@ -1,7 +1,7 @@
 //! The contract between resolving a forge release, transferring its asset, verifying the
 //! bytes, and installing them through a file or archive remote. Every digest names its
 //! [algorithm](Algorithm); see
-//! [verifying a release asset](../../docs/repoformat.md#verifying-a-release-asset).
+//! [verifying a release asset](../../docs/remotes.md#verifying-a-release-asset).
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;

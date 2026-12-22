@@ -1,6 +1,6 @@
 //! A publisher's checksum file in GNU `sha256sum` format, fetched within its limit, and the
 //! entry it holds for an asset. See
-//! [verifying a release asset](../../../docs/repoformat.md#verifying-a-release-asset).
+//! [verifying a release asset](../../../docs/remotes.md#verifying-a-release-asset).
 
 use std::io::{self, Write};
 use std::path::Path;
