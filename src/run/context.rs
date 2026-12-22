@@ -16,7 +16,7 @@ use crate::manifest::item::ItemId;
 use crate::manifest::remote::{Remote, Tree};
 use crate::manifest::repo_path::RepoPath;
 use crate::output::{Reporter, Verb};
-use crate::source::remotes;
+use crate::source::remotes::{self, Releases};
 
 /// How a run treats what is already at its destinations.
 #[derive(Debug, Clone, Copy)]
@@ -149,6 +149,7 @@ impl<'a> RunContext<'a> {
         &self,
         declared: &BTreeMap<ItemId, Remote>,
         bindings: &Bindings<'_>,
+        releases: &mut Releases<'_>,
         refetch: bool,
         changed: impl FnMut(&ItemId),
     ) -> Result<(), Error> {
@@ -158,6 +159,7 @@ impl<'a> RunContext<'a> {
             &self.excluded_remotes,
             &self.repository,
             &self.tool_owned(),
+            releases,
             refetch,
             changed,
         )

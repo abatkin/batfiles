@@ -13,12 +13,8 @@ fn vars(bindings: &[(&str, &str)]) -> Rc<VarScope> {
             )
         })
         .collect();
-    Rc::new(VarScope::stack(
-        manifest,
-        BTreeMap::new(),
-        BTreeMap::new(),
-        &[],
-    ))
+    VarScope::layered(manifest, BTreeMap::new(), BTreeMap::new(), &[], &host(&[]))
+        .expect("literal values prime")
 }
 
 fn host(environment: &[(&str, &str)]) -> HostNamespaces {
@@ -188,12 +184,14 @@ fn the_vars_namespace_reads_the_layers_rather_than_a_copy_of_them() {
         VarName::try_from("editor".to_owned()).expect("valid name"),
         "emacs".to_owned(),
     )];
-    let vars = Rc::new(VarScope::stack(
+    let vars = VarScope::layered(
         manifest,
         BTreeMap::new(),
         BTreeMap::new(),
         &command_line,
-    ));
+        &host(&[]),
+    )
+    .expect("literal values prime");
     let host = host(&[]);
     let bindings = Bindings::new(&vars, &host);
 
@@ -543,4 +541,17 @@ fn integer_overflow_is_an_evaluation_error_rather_than_an_abort() {
         failure("1 / 0 == 0", &bindings),
         EvalError::Failed { .. }
     ));
+}
+
+#[test]
+fn a_condition_reading_vars_by_an_expression_does_not_parse() {
+    let error = Condition::new("work && vars[name]")
+        .expect_err("refused")
+        .to_string();
+    assert!(
+        error.starts_with("\"work && vars[name]\" is not a valid condition: `vars` must name"),
+        "{error}"
+    );
+    assert!(error.ends_with(" at character 9"), "{error}");
+    condition("vars.work && vars['work'] && env[vars.name] != ''");
 }

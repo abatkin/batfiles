@@ -1,5 +1,7 @@
 //! Git, file, and archive sources declared in `[remotes]`.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
 use super::DeclarationName;
@@ -10,6 +12,7 @@ use super::check::{
 use crate::manifest::condition::{Condition, Gate};
 use crate::manifest::entry_filter::GlobFilter;
 use crate::manifest::item::ItemId;
+use crate::manifest::release::{self, Forge, Release};
 use crate::manifest::template::TemplateString;
 
 /// The tree a declaration or record is read from: the leaf repository, or the materialization
@@ -19,34 +22,6 @@ use crate::manifest::template::TemplateString;
 pub(crate) enum Tree<Id> {
     Leaf,
     Remote(Id),
-}
-
-impl<Id> Tree<Id> {
-    /// The remote's ID, or `None` for the leaf.
-    pub fn remote(&self) -> Option<&Id> {
-        match self {
-            Self::Leaf => None,
-            Self::Remote(id) => Some(id),
-        }
-    }
-
-    /// The same tree, borrowing its ID.
-    pub fn as_ref(&self) -> Tree<&Id> {
-        match self {
-            Self::Leaf => Tree::Leaf,
-            Self::Remote(id) => Tree::Remote(id),
-        }
-    }
-}
-
-impl Tree<&ItemId> {
-    /// The same tree, owning its ID.
-    pub fn cloned(self) -> Tree<ItemId> {
-        match self {
-            Self::Leaf => Tree::Leaf,
-            Self::Remote(id) => Tree::Remote(id.clone()),
-        }
-    }
 }
 
 impl<Id> From<Option<Id>> for Tree<Id> {
@@ -66,8 +41,13 @@ pub(crate) enum Remote {
 }
 
 impl Remote {
-    /// Validate the remote's fields and condition combination, naming it by `id` in errors.
-    pub fn validate(&self, id: &ItemId) -> Result<(), ManifestError> {
+    /// Validate the remote's fields and condition combination, naming it by `id` in errors. A
+    /// release may name the built-in forge or one of `forges`.
+    pub fn validate(
+        &self,
+        id: &ItemId,
+        forges: &BTreeMap<ItemId, Forge>,
+    ) -> Result<(), ManifestError> {
         let record = DeclarationName::Remote(id.clone());
         let (when, unless) = self.gate_fields();
         check_conditions(when, unless, &record)?;
@@ -77,7 +57,12 @@ impl Remote {
                 check_optional_template(remote.git_ref.as_ref(), "ref", ValueRule::GitRef, &record)
             }
             Self::File(remote) => {
-                check_template(&remote.url, "url", ValueRule::Url, &record)?;
+                check_source(
+                    remote.url.as_ref(),
+                    remote.release.as_ref(),
+                    forges,
+                    &record,
+                )?;
                 check_optional_template(
                     remote.sha256.as_ref(),
                     "sha256",
@@ -86,7 +71,12 @@ impl Remote {
                 )
             }
             Self::Archive(remote) => {
-                check_template(&remote.url, "url", ValueRule::Url, &record)?;
+                check_source(
+                    remote.url.as_ref(),
+                    remote.release.as_ref(),
+                    forges,
+                    &record,
+                )?;
                 check_optional_template(
                     remote.sha256.as_ref(),
                     "sha256",
@@ -150,6 +140,24 @@ impl Remote {
     }
 }
 
+/// Check that a file or archive remote names exactly one of `url` and `release`, and check the
+/// one it names.
+fn check_source(
+    url: Option<&TemplateString>,
+    release: Option<&Release>,
+    forges: &BTreeMap<ItemId, Forge>,
+    record: &DeclarationName,
+) -> Result<(), ManifestError> {
+    match (url, release) {
+        (Some(url), None) => check_template(url, "url", ValueRule::Url, record),
+        (None, Some(release)) => release.validate(forges, record),
+        (url, _) => Err(ManifestError::RemoteSource {
+            record: record.clone(),
+            both: url.is_some(),
+        }),
+    }
+}
+
 /// `git`: a repository cloned and updated under `remotes/<id>`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -158,7 +166,7 @@ pub(crate) struct GitRemote {
     pub url: TemplateString,
 
     /// The branch, tag, or commit the materialization should be on, following
-    /// [`git-clone`](../../docs/repoformat.md#ref-following-one-branch-tag-or-commit)'s
+    /// [`git-clone`](../../docs/actions/git-clone.md#ref-following-one-branch-tag-or-commit)'s
     /// rules. Absent, the materialization follows whatever branch it is on.
     #[serde(rename = "ref")]
     pub git_ref: Option<TemplateString>,
@@ -184,18 +192,22 @@ pub(crate) struct GitRemote {
     pub unless: Option<Condition>,
 }
 
-/// `file`: one file fetched from a URL, materialized as `remotes/<id>` itself.
+/// `file`: one file fetched from a URL or a forge release, materialized as `remotes/<id>`
+/// itself.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) struct FileRemote {
-    /// An `http://`, `https://`, or `file://` URL.
-    pub url: TemplateString,
+    /// An `http://`, `https://`, or `file://` URL; exactly one of this and `release`.
+    pub url: Option<TemplateString>,
+    /// The forge release the file is an asset of.
+    #[serde(default, deserialize_with = "release::string_or_table")]
+    pub release: Option<Release>,
     /// The digest the fetched bytes must have, if the manifest pins one.
     pub sha256: Option<TemplateString>,
     /// Whether the file lands executable.
     #[serde(default)]
     pub executable: bool,
-    /// Whether the download is a gzip or bzip2 stream whose contents are the file.
+    /// Whether the download is a gzip, bzip2, xz, or zstd stream whose contents are the file.
     #[serde(default)]
     pub decompress: bool,
 
@@ -205,13 +217,17 @@ pub(crate) struct FileRemote {
     pub unless: Option<Condition>,
 }
 
-/// `archive`: a tarball fetched from a URL and unpacked into `remotes/<id>`,
-/// by the rules a [`fetch-archive`](super::actions::FetchArchiveAction) follows.
+/// `archive`: a tarball fetched from a URL or a forge release and unpacked into
+/// `remotes/<id>`, by the rules a [`fetch-archive`](super::actions::FetchArchiveAction)
+/// follows.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) struct ArchiveRemote {
-    /// An `http://`, `https://`, or `file://` URL.
-    pub url: TemplateString,
+    /// An `http://`, `https://`, or `file://` URL; exactly one of this and `release`.
+    pub url: Option<TemplateString>,
+    /// The forge release the archive is an asset of.
+    #[serde(default, deserialize_with = "release::string_or_table")]
+    pub release: Option<Release>,
     /// The digest the fetched archive must have, if the manifest pins one.
     pub sha256: Option<TemplateString>,
     /// Prefix to strip from entry paths, or `*` for the archive's single top-level directory.
@@ -239,7 +255,10 @@ mod tests {
 
     fn checked(document: &str) -> Result<(), ManifestError> {
         let remote = parse(document).unwrap_or_else(|error| panic!("{error}"));
-        remote.validate(&ItemId::try_from("core".to_owned()).expect("valid ID"))
+        remote.validate(
+            &ItemId::try_from("core".to_owned()).expect("valid ID"),
+            &BTreeMap::new(),
+        )
     }
 
     fn refused(document: &str) -> String {
@@ -353,6 +372,37 @@ mod tests {
         assert!(
             message.contains("remote `core`: archive-root `../x`"),
             "{message}"
+        );
+    }
+
+    #[test]
+    fn a_file_or_archive_remote_takes_its_bytes_from_a_url_or_a_release() {
+        for kind in ["file", "archive"] {
+            assert!(checked(&format!("type = \"{kind}\"\nrelease = \"junegunn/fzf\"\n")).is_ok());
+            assert!(
+                checked(&format!(
+                    "type = \"{kind}\"\nsha256 = \"{SHA}\"\n\
+                     release = {{ repo = \"junegunn/fzf\", tag = \"v1\", asset = \"fzf-*\" }}\n"
+                ))
+                .is_ok()
+            );
+            let message = refused(&format!(
+                "type = \"{kind}\"\nurl = \"https://e.example/a\"\nrelease = \"a/b\"\n"
+            ));
+            assert!(
+                message.contains("remote `core`: writes both `url` and `release`"),
+                "{message}"
+            );
+            let message = refused(&format!("type = \"{kind}\"\n"));
+            assert!(
+                message.contains("writes neither `url` nor `release`"),
+                "{message}"
+            );
+        }
+        assert!(
+            parse("type = \"git\"\nurl = \"https://e.example/a.git\"\nrelease = \"a/b\"\n")
+                .is_err(),
+            "a git remote follows a ref, not a release"
         );
     }
 

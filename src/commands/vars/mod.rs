@@ -1,11 +1,14 @@
 //! The `vars` commands. `set`, `get`, and `unset` edit machine-local `vars.toml`,
 //! ignoring repository values and environment/CLI overrides; mutation reports
 //! include keys only, and `vars get` prints the requested stored value. `list`
-//! shows effective values; [`refresh`] reruns dynamic variables' commands.
+//! shows effective values, [`eval`] evaluates a template among them, and
+//! [`refresh`] marks dynamic-variable cache entries stale.
 
+pub(crate) mod eval;
 pub(crate) mod refresh;
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use crate::commands::Session;
 use crate::env::Environment;
@@ -13,6 +16,7 @@ use crate::error::Error;
 use crate::location::{MachineRoots, Roots};
 use crate::manifest::Manifest;
 use crate::manifest::condition::HostNamespaces;
+use crate::manifest::remote::Tree;
 use crate::output::Reporter;
 use crate::run::lock::RunLock;
 use crate::vars::dynamic::{CachePolicy, DynamicVarResolver};
@@ -149,7 +153,7 @@ pub(crate) fn list(
     session: &Session<'_>,
 ) -> Result<(), Error> {
     if machine_only {
-        return list_machine(&session.machine_roots()?, session.reporter);
+        return list_machine(&session.machine_roots()?, session.env, session.reporter);
     }
     let roots = session.repository_roots()?;
     // Only a listing that may refresh the dynamic cache writes state.
@@ -162,36 +166,44 @@ pub(crate) fn list(
     list_leaf(&roots, session.env, policy, session.reporter)
 }
 
-/// List leaf-repository variables without CLI overrides. Resolve dynamic declarations using
-/// `policy`, skip those shadowed by machine-local values, and save captured values to the
-/// cache.
+/// List leaf-repository variables without CLI overrides. Resolve winning dynamic declarations
+/// using `policy` and save captured values to the cache.
 fn list_leaf(
     roots: &Roots,
     env: &Environment,
     policy: CachePolicy,
     reporter: &Reporter,
 ) -> Result<(), Error> {
-    let manifest = Manifest::load(&roots.manifest_path())?;
     let host = HostNamespaces::capture(env);
-    let mut dynamic = DynamicVarResolver::for_listing(&roots.machine, policy, &host, reporter);
-    let scope = VarScope::resolve(
-        &manifest.vars,
-        &roots.batfiles_repo,
-        &roots.machine,
-        env,
-        &[],
-        &mut dynamic,
-        reporter,
-    )?;
-    dynamic.save();
-    scope.list(reporter);
+    leaf_scope(roots, env, &[], policy, &host, reporter)?.list(reporter);
     Ok(())
 }
 
-/// List only persisted machine variables; do not read the repository or environment.
-fn list_machine(state: &MachineRoots, reporter: &Reporter) -> Result<(), Error> {
+/// The leaf's scope, with `cli` as its `--var` layer. Resolve the manifest's winning dynamic
+/// declarations using `policy` and save captured values to the cache; the caller holds the run
+/// lock unless `policy` captures nothing. A cycle fails before anything is captured.
+fn leaf_scope(
+    roots: &Roots,
+    env: &Environment,
+    cli: &[(VarName, String)],
+    policy: CachePolicy,
+    host: &HostNamespaces,
+    reporter: &Reporter,
+) -> Result<Rc<VarScope>, Error> {
+    let manifest = Manifest::load(&roots.manifest_path())?;
+    let dynamic = DynamicVarResolver::new(&roots.machine, policy, &manifest.remotes, reporter);
+    let leaf = dynamic.layer(&manifest.vars, Tree::Leaf, roots.batfiles_repo.clone());
+    let scope = VarScope::resolve(leaf, &roots.machine, env, cli, host, reporter)?;
+    dynamic.save();
+    Ok(scope)
+}
+
+/// List only persisted machine variables, which are literal; do not read the repository or the
+/// variable environment layer.
+fn list_machine(state: &MachineRoots, env: &Environment, reporter: &Reporter) -> Result<(), Error> {
     let machine = MachineVars::load(&state.machine_vars_path())?;
-    VarScope::stack(BTreeMap::new(), machine.values, BTreeMap::new(), &[]).list(reporter);
+    let host = HostNamespaces::capture(env);
+    VarScope::layered(BTreeMap::new(), machine.values, BTreeMap::new(), &[], &host)?.list(reporter);
     Ok(())
 }
 

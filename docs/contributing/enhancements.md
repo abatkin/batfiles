@@ -25,12 +25,6 @@ not disable its remote's materialization; the remote's own condition controls it
 Destination conflicts already continue under `--no-overwrite`; see the current
 [execution failure policy](../cmdline.md#execution-failures).
 
-## xz and zstd tar archives
-
-Extend [archive format support](../actions/fetch-archive.md#fetch-archive) to tar.xz and
-tar.zst, which are currently refused by name. Evaluate pure-Rust decoders such
-as `lzma-rust2` and `ruzstd`, and add format detection and extraction coverage.
-
 ## Fully qualified Windows host name
 
 Consider exposing the DNS-qualified Windows host name. The current
@@ -42,6 +36,15 @@ unsafe FFI boundary, plus validation on a suitably configured Windows machine.
 Weigh a second fact against changing the existing one: manifests comparing the
 short name would otherwise break.
 
+## Owner-only dynamic cache on Windows
+
+The [dynamic-variable cache](../state.md#dynamic-varstoml-dynamic-variable-cache)
+is owner-only on Unix but gets its directory's default access on Windows, so a
+captured credential in a cache directory that other accounts can read is
+readable by them. Giving the replacement a protected DACL that grants only the
+current user, set before anything is written, needs a Windows API dependency
+and an unsafe FFI boundary. CI's Windows test job can check the resulting ACL.
+
 ## Git command-local overrides
 
 Review support for `GIT_CONFIG_COUNT` values such as one-off proxy or header
@@ -51,17 +54,23 @@ that policy.
 
 ## Templates in more fields
 
-[Templates](../repoformat.md#templates) cover destinations, fetch and clone
-sources, refs, and digests. Candidates for more:
+[Templates](../variables.md#templates) cover destinations, fetch and clone
+sources, refs, digests, release sources, `[vars]` values, and inclusion overrides. Candidates
+for more:
 
-- `[vars]` values, so a variable can be built from others. Needs an evaluation
-  order across layers and inclusion scopes, and cycle detection.
 - Clone-list fields: an entry's repository, `ref`, and `dest-name`. Entries are
   read during preparation, so failures and scope need defining there.
-- `include-remote` variable overrides, resolved in the leaf scope before the
-  inclusion's scope is built.
 - Repository-path `source` and `source-dir`. These are checked against declared
   remotes at load, which a templated remote reference would defer.
+
+## Resolve action fields during preparation
+
+An action's [template fields](../variables.md#template-fields) are evaluated
+when it is dispatched, so a broken field template fails its record after
+earlier actions have written. Every variable is settled when its scope is
+built, so the fields could be resolved during preparation instead, failing
+before any action writes. A `run` action's fields, evaluated only when its
+trigger fires, need deciding.
 
 ## Per-inclusion variable listings
 
@@ -99,32 +108,85 @@ what it started in the background.
 
 ## Prereleases and matching releases
 
-A [`github-release`](../repoformat.md#github-release-declarations) declaration
-follows GitHub's "latest", which skips drafts and prereleases. Following
-prereleases, or the latest release whose tag matches a pattern, needs GitHub's
-REST API rather than the release page's redirect, and probably a token.
+A [release source](../remotes.md#release-sources) follows either the forge's
+latest release, which is never a draft or a prerelease, or one exact `tag`.
+Following the newest prerelease, or the newest release whose tag matches a
+pattern such as `v1.*`, would list the repository's releases
+(`GET /repos/OWNER/REPO/releases`, paged) and choose among them, rather than
+asking for `releases/latest`. The selector would join the release cache's
+inputs, and the stamp would record it as it records `tag`.
 
-## Verifying a release asset's digest
+## More checksum formats and digest algorithms
 
-GitHub publishes a digest for each release asset. A download built from a
-`github-release` tag that follows every new release unattended has no fixed
-`sha256` to pin, but it could be checked against that published digest.
+A release source's [`checksums`](../remotes.md#verifying-a-release-asset)
+file is read only in GNU `sha256sum` format, and only SHA-256 is checked. BSD
+tagged records (`SHA256 (name) = <hex>`), `./name` entries, GNU's escaped
+names, and files of SHA-512 or other digests are refused or not read. Each
+would add a format or an algorithm to the allowlist, with the algorithm taken
+from the format or a configured field, and tests of its records.
 
-## Private repositories
+## Resolving a release again when its asset is gone
 
-A lookup sends no credentials, and a `github-url` holding any is refused, so a
-private repository, on github.com or an Enterprise Server, cannot be followed.
-A token read from the environment, sent as an `Authorization` header and never
-recorded in the cache, would reach them.
+A release remote reuses a cached resolution for a day. When the asset it names
+is deleted in that time, for example because the publisher replaced a broken
+upload again, the download fails until the entry expires or
+`sync --refresh-remotes` is run. A `404` for the payload or checksum file of a
+cached resolution could resolve the release once more and retry.
+
+## Reporting a forge token's outcome to Git
+
+A forge's requests ask `git credential fill` for a token and never tell Git how
+it fared. Git itself follows a request with `git credential approve`, or with
+`reject` when the server refuses it, so a helper that caches can keep a token
+that worked and forget one that was refused. Doing the same would let a stale
+token in a helper stop failing every release request until the user removes it.
 
 ## Refetching a seed when its URL changes
 
-A `fetch-file` or `fetch-archive` seed built from a `github-release` tag keeps
-what it first installed until `--refresh-content`. An opt-in field could
-reinstall it when its resolved URL changes, as a file or archive remote does.
+A `fetch-file` or `fetch-archive` seed whose `source` is a template keeps what
+it first installed until `--refresh-content`, even after the URL resolves
+differently. An opt-in field could reinstall it when its resolved URL changes,
+as a file or archive remote does.
 
-## Concurrent release lookups
+## Checking macOS's trust store in CI
 
-`github-release` lookups run one at a time, like commands, so a network that
-drops packets costs up to `timeout` for each declaration. Lookups need no
-ordering and could run concurrently.
+CI checks that a privately trusted CA is accepted with no batfiles setting on
+Linux, in the pristine-machine container, and on Windows, with
+`task test:trust-store`. Nothing checks it on macOS, nor any HTTPS fetch there:
+a hosted macOS runner cannot trust the test CA, because macOS asks someone to
+approve the change in a dialog even under `sudo`, and the macOS 15 runner refuses
+the authorization-database change that once skipped it. A self-hosted Mac whose
+management profile allows trust changes could run that task on every change.
+Until then, it runs by hand on a disposable Mac, with someone to approve the
+dialog.
+
+## Choosing a release asset for another platform
+
+[Host selection](../remotes.md#selecting-an-asset-for-the-host) reads
+`facts.os` and `facts.arch` and offers no override, so a Mac on Apple silicon
+cannot choose an `x86_64` build to run under Rosetta, and a project's own word
+for a platform that the alias tables lack needs an `asset` pattern. Optional
+`os` and `arch` fields beside `libc`, or extra aliases, would cover both; any
+override must join the release cache's fingerprint.
+
+## Ordering versions in expressions
+
+Let conditions order versions, so that a condition can test whether
+[`facts.glibc`](../environment.md#the-c-library) is older than a release needs.
+Expressions compare strings lexically today, which puts `2.9` after `2.31`.
+Decide between a function in
+[Simple Expressions](https://github.com/abatkin/expressions-rs), which has
+upstream lead time and serves every version a template reads, and one Batfiles
+binds itself. Define how it treats suffixes such as `2.39.9000` and values that
+are not versions, including the empty string.
+
+## Checking a GNU binary's glibc requirement
+
+Before installing a GNU libc build that Batfiles downloaded or unpacked, read
+the highest `GLIBC_2.x` symbol version its ELF dynamic section needs and compare
+it with [`facts.glibc`](../environment.md#the-c-library), refusing the build or
+falling back to a musl one instead of installing a program that fails to start.
+Publishers rarely state the floor, so this is often the only way to learn it.
+It needs an ELF reader, applies only to binaries Batfiles installs, and has to
+decide what to do when the host's version is unknown. macOS minimum versions
+(`LC_BUILD_VERSION`) are the same problem, and rarer.

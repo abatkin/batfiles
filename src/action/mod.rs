@@ -70,9 +70,6 @@ pub(crate) fn dispatch(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::rc::Rc;
-
     use super::*;
     use crate::env::Environment;
     use crate::filesystem::mode::RunMode;
@@ -106,12 +103,7 @@ mod tests {
         .expect("the roots resolve");
         let action = toml::from_str(declaration).expect("the declaration parses");
 
-        let scope = Rc::new(VarScope::stack(
-            BTreeMap::new(),
-            BTreeMap::new(),
-            BTreeMap::new(),
-            &[],
-        ));
+        let scope = VarScope::empty();
         let host =
             HostNamespaces::capture(&Environment::from_pairs(std::iter::empty::<(&str, &str)>()));
         let bindings = Bindings::new(&scope, &host);

@@ -167,7 +167,17 @@ impl Tree {
 
     /// A command with all five roots selected inside this tree.
     pub(crate) fn batfiles(&self) -> Command {
-        let mut command = batfiles();
+        self.selecting_roots(batfiles())
+    }
+
+    /// `program`, which runs batfiles in turn, with the environment [`Self::batfiles`] gives it.
+    #[cfg(unix)]
+    pub(crate) fn batfiles_through(&self, program: &str) -> Command {
+        self.selecting_roots(super::batfiles_at(std::path::Path::new(program)))
+    }
+
+    /// `command` with all five roots selected inside this tree.
+    fn selecting_roots(&self, mut command: Command) -> Command {
         command
             .env("BATFILES_HOME", self.path("home"))
             .env("BATFILES_DIR", self.path("repo"))

@@ -6,6 +6,7 @@
 pub(crate) mod apply;
 pub(crate) mod clone;
 pub(crate) mod disabled;
+pub(crate) mod facts;
 pub(crate) mod init;
 pub(crate) mod sync;
 pub(crate) mod update;
@@ -54,13 +55,6 @@ impl Session<'_> {
     /// Resolve every root, for a command that reads the leaf repository.
     pub fn repository_roots(&self) -> Result<Roots, Error> {
         self.roots(discover_working_repository)
-    }
-
-    /// [`Self::repository_roots`], holding the run lock under their cache directory.
-    pub fn locked_repository_roots(&self) -> Result<(Roots, RunLock), Error> {
-        let roots = self.repository_roots()?;
-        let lock = RunLock::acquire(&roots.machine.cache_dir)?;
-        Ok((roots, lock))
     }
 
     /// [`Self::repository_roots`] and the state root, for `sync` and the apply commands, holding

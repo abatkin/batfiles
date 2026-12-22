@@ -34,7 +34,9 @@ Installation uses `<base>/download/v<version>/`:
 3. Make it executable and run its `version`, which must report the release.
 4. Rename it over the running executable, and report both versions and the path.
 
-Any failure removes the file and leaves the running binary unchanged.
+Downloads follow the shared
+[transfer's](../repoformat.md#the-transfer-both-fetching-actions-share) proxy and
+TLS rules. Any failure removes the file and leaves the running binary unchanged.
 
 On Windows, the staged file ends in `.exe`, and the running `batfiles.exe` is
 first renamed aside to `batfiles.exe.batfiles-old` (and restored if the second

@@ -37,15 +37,16 @@ fn refused(tree: &Tree) -> String {
 }
 
 #[test]
-fn a_gzip_or_bzip2_download_is_installed_as_the_file_it_holds() {
-    for body in [gzipped(TOOL.as_bytes()), bzipped(TOOL.as_bytes())] {
-        let server = serving(body);
+fn a_gzip_bzip2_xz_or_zstd_download_is_installed_as_the_file_it_holds() {
+    for stream in Stream::ALL {
+        let server = serving(stream.compress(TOOL.as_bytes()));
         let tree = decompressing(&server, "");
 
         tree.batfiles().arg("sync").assert().success();
 
         assert_eq!(
-            fs::read_to_string(tree.home("bin/tool")).expect("the decompressed file"),
+            fs::read_to_string(tree.home("bin/tool"))
+                .unwrap_or_else(|error| panic!("the {stream:?} file: {error}")),
             TOOL
         );
     }
@@ -103,7 +104,7 @@ fn a_download_that_is_not_compressed_is_refused() {
     assert!(
         said.contains(&format!(
             "the file from {}/tool.gz is not compressed, and `decompress` reads a file \
-             compressed with gzip or bzip2",
+             compressed with gzip, bzip2, xz, or zstd",
             server.address()
         )),
         "{said}"
@@ -112,27 +113,79 @@ fn a_download_that_is_not_compressed_is_refused() {
 
 #[test]
 fn a_compressed_tar_is_refused_for_fetch_archive_to_unpack() {
-    let server = serving(tarball(&[Member::File("bin/tool", 0o755, TOOL)]));
+    for (stream, saw) in [
+        (Stream::Gzip, "a gzip-compressed tar archive"),
+        (Stream::Xz, "an xz-compressed tar archive"),
+        (Stream::Zstd, "a zstd-compressed tar archive"),
+    ] {
+        let members = &[Member::File("bin/tool", 0o755, TOOL)];
+        let server = serving(compressed_tarball(members, stream));
+        let tree = decompressing(&server, "");
+
+        let said = refused(&tree);
+
+        assert!(
+            said.contains(&format!("is {saw}, which `fetch-archive` unpacks")),
+            "{said}"
+        );
+    }
+}
+
+/// One complete zstd frame holding `content` in a single raw block, with no checksum, its
+/// header declaring `declared` as the content size.
+fn zstd_frame_declaring(content: &[u8], declared: usize) -> Vec<u8> {
+    // Magic; a descriptor with a four-byte content size and a window descriptor; the smallest
+    // window.
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x80, 0x00];
+    frame.extend(u32::try_from(declared).expect("a small size").to_le_bytes());
+    // A raw block, flagged last.
+    let block = u32::try_from(content.len()).expect("a small block") << 3 | 1;
+    frame.extend(&block.to_le_bytes()[..3]);
+    frame.extend(content);
+    frame
+}
+
+#[test]
+fn a_zstd_frame_holding_other_than_its_declared_size_is_refused() {
+    let server = serving(zstd_frame_declaring(TOOL.as_bytes(), TOOL.len()));
     let tree = decompressing(&server, "");
-
-    let said = refused(&tree);
-
-    assert!(
-        said.contains("is a gzip-compressed tar archive, which `fetch-archive` unpacks"),
-        "{said}"
+    tree.batfiles().arg("sync").assert().success();
+    assert_eq!(
+        fs::read_to_string(tree.home("bin/tool")).expect("the decompressed file"),
+        TOOL
     );
+
+    for declared in [TOOL.len() + 1, TOOL.len() - 1] {
+        let server = serving(zstd_frame_declaring(TOOL.as_bytes(), declared));
+        let tree = decompressing(&server, "");
+
+        let said = refused(&tree);
+
+        assert!(
+            said.contains(
+                "could not be decompressed: a zstd frame does not hold the content size its \
+                 header declares"
+            ),
+            "{said}"
+        );
+    }
 }
 
 #[test]
 fn a_compressed_stream_cut_short_cannot_be_decompressed() {
-    let mut body = gzipped(TOOL.repeat(64).as_bytes());
-    body.truncate(body.len() / 2);
-    let server = serving(body);
-    let tree = decompressing(&server, "");
+    for stream in Stream::ALL {
+        let mut body = stream.compress(TOOL.repeat(64).as_bytes());
+        body.truncate(body.len() / 2);
+        let server = serving(body);
+        let tree = decompressing(&server, "");
 
-    let said = refused(&tree);
+        let said = refused(&tree);
 
-    assert!(said.contains("could not be decompressed"), "{said}");
+        assert!(
+            said.contains("could not be decompressed"),
+            "{stream:?}: {said}"
+        );
+    }
 }
 
 #[test]

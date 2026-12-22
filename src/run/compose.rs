@@ -103,7 +103,7 @@ fn report_ignored_remotes(included: &Manifest, label: &str, remote: &ItemId, rep
 /// allow-list selects nothing.
 ///
 /// Match declared IDs and groups. An unnamed record fails an allow-list and passes a deny-list
-/// for that field. See [filter rules](../../docs/repoformat.md#selecting-part-of-a-remote).
+/// for that field. See [filter rules](../../docs/actions/include-remote.md#selecting-part-of-a-remote).
 struct Filter {
     install_actions: Option<ItemIdList>,
     install_groups: Option<ItemIdList>,

@@ -18,12 +18,8 @@ fn vars(bindings: &[(&str, &str)]) -> Rc<VarScope> {
             )
         })
         .collect();
-    Rc::new(VarScope::stack(
-        manifest,
-        BTreeMap::new(),
-        BTreeMap::new(),
-        &[],
-    ))
+    VarScope::layered(manifest, BTreeMap::new(), BTreeMap::new(), &[], &host(&[]))
+        .expect("literal values prime")
 }
 
 fn host(environment: &[(&str, &str)]) -> HostNamespaces {
@@ -132,7 +128,7 @@ fn expressions_render_strings_numbers_and_booleans() {
 fn a_bare_identifier_nothing_declares_is_an_error_where_it_is_written() {
     let message = failure("~/${profile}/${missing}");
     assert!(
-        message.contains("cannot be evaluated at character 14"),
+        message.contains("cannot be evaluated at character 16"),
         "{message}"
     );
     assert!(message.contains("`missing` is not declared"), "{message}");
@@ -161,6 +157,7 @@ fn a_value_that_is_not_a_scalar_is_refused_without_being_shown() {
 
 #[test]
 fn a_failed_lookup_keeps_its_kind_and_position_but_not_its_operands() {
+    // Each is located at the failing index, which starts with what is indexed.
     for (source, kind) in [
         (
             "~/${{'a': 'b'}[env.HOME_SECRET]}",
@@ -173,10 +170,12 @@ fn a_failed_lookup_keeps_its_kind_and_position_but_not_its_operands() {
         ),
     ] {
         let message = failure(source);
-        assert!(message.contains("at character 3"), "{source}: {message}");
-        assert!(message.contains(kind), "{source}: {message}");
+        let reason = message
+            .strip_prefix("cannot be evaluated at character 5: ")
+            .unwrap_or_else(|| panic!("{source}: {message}"));
+        assert!(reason.contains(kind), "{source}: {message}");
         for operand in ["hunter2", "true", "5", "len"] {
-            assert!(!message.contains(operand), "{source}: {message}");
+            assert!(!reason.contains(operand), "{source}: {message}");
         }
     }
 }
@@ -206,17 +205,21 @@ fn a_resolved_value_follows_the_rule_a_literal_one_does_without_being_shown() {
 #[test]
 fn a_contributed_template_reads_env_only_with_permission() {
     let remote = ItemId::try_from("corporate".to_owned()).expect("valid ID");
-    for source in [
-        "~/${env.HOME_SECRET}",
-        "~/${env['HOME_SECRET']}",
-        "~/${env[0]}",
-        "~/${profile + env.HOME_SECRET}",
-        "~/${[env][0].HOME_SECRET}",
+    // Each is located at the lookup in `env`.
+    for (source, at) in [
+        ("~/${env.HOME_SECRET}", 5),
+        ("~/${env['HOME_SECRET']}", 5),
+        ("~/${env[0]}", 5),
+        ("~/${profile + env.HOME_SECRET}", 15),
+        ("~/${[env][0].HOME_SECRET}", 5),
     ] {
         let message = resolved(source, EnvAccess::DeniedBy(&remote))
             .expect_err("env should be refused")
             .to_string();
-        assert!(message.contains("at character 3"), "{source}: {message}");
+        assert!(
+            message.contains(&format!("at character {at}:")),
+            "{source}: {message}"
+        );
         assert!(
             message.contains("`[remotes.corporate]` sets `allow-env-templates = true`"),
             "{source}: {message}"
@@ -252,4 +255,41 @@ fn a_literal_is_returned_without_evaluation_or_checks() {
         resolved("~/$${env.HOME}", EnvAccess::DeniedBy(&remote)).expect("it resolves"),
         "~/${env.HOME}"
     );
+}
+
+#[test]
+fn the_variables_a_template_reads_are_named_by_its_text() {
+    let value = template("${a}${vars.b}${vars['c'].length}${(vars).d[k]}${env.HOME}${facts.os}");
+    assert_eq!(
+        value.variables().into_iter().collect::<Vec<_>>(),
+        ["a", "b", "c", "d", "k"]
+    );
+}
+
+#[test]
+fn vars_not_followed_by_a_name_does_not_parse() {
+    for (source, quoted, position) in [
+        ("${vars[which]}", "vars", "character 3"),
+        ("${vars[-1]}", "vars[-1]", "character 3"),
+        ("${(vars)[0]}", "(vars)[0]", "character 4"),
+        (
+            "${(\n vars\n)[0]}",
+            "(\\n vars\\n)[0]",
+            "line 2, character 2",
+        ),
+        ("${f(vars)}", "vars", "character 5"),
+        (
+            "a\nb ${ (vars)['x'] + vars }",
+            "vars",
+            "line 2, character 20",
+        ),
+    ] {
+        let value = TemplateString::from(source.to_owned());
+        let error = value.syntax().expect_err("refused").to_string();
+        assert!(
+            error.contains(&format!("`{quoted}` must name a variable"))
+                && error.ends_with(&format!(" at {position}")),
+            "{source:?}: {error}"
+        );
+    }
 }

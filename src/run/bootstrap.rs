@@ -157,7 +157,7 @@ fn entries(
     let groups = candidates
         .groups
         .iter()
-        .map(|entry| (ItemKind::Group, &entry.group, entry.gate()));
+        .map(|entry| (ItemKind::Group, &entry.id, entry.gate()));
     actions.chain(groups)
 }
 

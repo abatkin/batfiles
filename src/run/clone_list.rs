@@ -28,8 +28,8 @@ pub(crate) struct PreparedEntry {
 
 impl<'a> PreparedList<'a> {
     /// Read and validate the clone list at `path` for `action`, whose record is at `list`,
-    /// and decide each entry in list order with `decide`. Missing or malformed lists return
-    /// an error.
+    /// and decide each entry in list order with `decide`. Missing or malformed lists return an
+    /// error.
     pub fn prepare(
         action: &'a GitCloneListAction,
         path: &Path,

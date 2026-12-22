@@ -1,6 +1,7 @@
 # Local state files
 
-Machine choices, dynamic captures, and run-action history live in these files. Directory selection
+Machine choices, dynamic captures, run-action history, and what each fetched
+remote holds live in these files. Directory selection
 and defaults are defined by [location precedence](environment.md#location-selection).
 
 | File | Directory | Contents | Safe to discard? |
@@ -8,8 +9,10 @@ and defaults are defined by [location precedence](environment.md#location-select
 | [`disabled.toml`](#disabledtoml-disabled-actions-and-groups) | Config | Persistent action/group choices | Clears choices |
 | [`vars.toml`](#varstoml-machine-local-variables) | Config | Machine variable values | Clears values |
 | [`dynamic-vars.toml`](#dynamic-varstoml-dynamic-variable-cache) | Cache | Captured command results and release tags | Yes; regenerated |
+| [`releases.toml`](#releasestoml-release-cache) | Cache | Saved release resolutions | Yes; resolved again |
 | [`run.lock`](#run-lock) | Cache | Empty advisory-lock file | Only while no run is active |
 | [`runs.toml`](#runstoml-run-action-history) | State | When actions and remotes last changed, and when each stateful `run` action last succeeded | Yes; stateful `run` commands run again and `every` intervals restart |
+| [`remotes/<id>.batfiles-source`](#materialization-stamps) | Leaf repository | What a file or archive remote's materialization was fetched from | No; `sync` refuses the materialization until it is moved aside |
 
 Documents follow [manifest reading rules](repoformat.md#reading-the-manifest),
 except that missing state files are empty documents. Mutations use the shared
@@ -84,76 +87,114 @@ Argument validation and output belong to the [command reference](commands/vars.m
 
 ## `dynamic-vars.toml`: dynamic-variable cache
 
-Stores [dynamic-variable](repoformat.md#dynamic-variables) captures, of commands
-and of `github-release` lookups alike, for reuse.
+Stores [dynamic-variable](variables.md#dynamic-variables) captures for reuse.
 
 ### Schema
 
 Leaf keys are variable names; remote keys are `remote:<remote-id>.<name>`, using
-the leaf's `[remotes]` ID. All inclusions of a remote share one entry per variable,
-regardless of their IDs or overrides.
+the leaf's `[remotes]` ID. Any other key makes the document malformed; a valid
+key whose declaration no longer exists does not, and nor does an entry whose
+`from` no declaration resolves to. Such entries serve nothing. Each key holds an array of
+entries, one for each [resolution](variables.md#templated-fields) of its
+declaration: a declaration whose fields read variables can resolve differently
+in different inclusions or on different runs.
 
 ```toml
-[fzf_tag]
-value = "v0.75.0"
+[[email]]
+value = "me@example.org"
 captured-at = "2026-11-20T12:00:00Z"
-from = { github-release = "junegunn/fzf", github-url = "https://github.com" }
+from = "47e5688ba9efa1df733f8bd3e498204a6a9e4d2d9670c063bfa306340a8e5030"
 
-[work_email]
+[["remote:work.repo_mail"]]
 value = "me@work.com"
-captured-at = "2026-06-19T12:00:00Z"
-from = { command = ["git", "config", "user.email"], capture = "stdout" }
+captured-at = "2026-11-27T12:00:00Z"
+from = "92555eefc8364efa63808168ba96750b5177792bff58e5944a0e6a399c9a9dcc"
 
-["remote:core.has_op"]
+[["remote:work.repo_mail"]]
+value = "me@home.org"
+captured-at = "2026-11-27T12:00:00Z"
+from = "70174e79429a8183b6ef2d157a4c97698bf209254e3c02e7d28206a07580939e"
+
+[["remote:core.has_op"]]
 value = "true"
 captured-at = "2026-06-19T12:00:00Z"
-from = { command = "command -v op >/dev/null", capture = "status" }
+stale = true
+from = "08668dd4ffb24bf0effb2104ca4327e55e14f0341067e566cfe61c78678873e6"
 ```
 
 | Field | Required | Holds |
 | --- | :---: | --- |
 | `value` | yes | The captured string |
 | `captured-at` | yes | When it was captured, as an RFC 3339 timestamp string |
-| `from` | no | The declaration that captured it, as an inline table of its value-determining fields |
+| `stale` | no | `true` once [`vars refresh`](commands/vars.md#vars-refresh) has marked the entry stale; absent means `false`, and `false` is not written |
+| `from` | yes | A fingerprint of the resolved declaration that captured it: 64 lowercase hexadecimal digits |
 
-`from` holds a command declaration's `command`, spelled as declared (a string or
-a list), and its `capture`, written even when it is the default; or a
-`github-release` declaration's repository and its resolved `github-url`, with
-no trailing `/`, written even when it is the default, never the template as
-written. `cache`, `timeout`, and `command-timeout` are left out, since they do
-not change the value. A `from` must hold exactly one of those pairs, both
-fields of it, and nothing else. Every capture writes `from`; an entry without
-one was written before entries recorded their declarations, when only commands
-captured, so it serves any command declaration and no `github-release` one.
-Unknown fields, in an entry or in `from`, an incomplete or mixed `from`, and
-TOML datetime values are invalid.
+`from` is the SHA-256 of the declaration's value-determining fields as they
+resolved: its `command`, as a string or a list, and its `capture`, the default
+included. `cache` and `command-timeout` do not change the value and are not
+part of it.
+The file never records a resolved field, so what a field read from a variable
+or the environment, such as a token passed to a status command, is not written
+to it. A cache that lists the same fingerprint twice under one key is invalid:
+each entry belongs to a different resolution. So is any unknown field, a
+`from` that is not a fingerprint, a `stale` that is not a boolean, a TOML
+datetime value, or a key written as a single table, `[name]`, rather than an
+array. A key holding an empty array, `name = []`, holds no entries.
+
+A captured value can still be a credential, such as one read by `op read`, so
+batfiles makes the file readable only by its owner: on Unix, mode `0600`, from
+the moment the replacement is created and whatever the file's mode was before.
+On Windows the file gets its directory's default access. The default cache
+location is under the user's profile, which other users cannot read.
+
+A key keeps at most eight entries in the file: when the cache is written, the
+eight with the newest `captured-at` stay and older ones are dropped. Serving an
+entry does not renew its timestamp. A command still serves every resolution it
+captured, however many, and a resolution dropped from the file captures again on
+a later run; `--no-refresh` finds no value for it.
 
 ### Freshness and refresh behavior
 
-An entry belongs to the declaration its `from` records. One whose `from`
-differs from its declaration's counts as **absent** for freshness, refresh, and
-failure fallback; the next successful capture overwrites it. Editing a
-declaration's command, capture mode, repository, or resolved host therefore
-captures again at once, and never serves the old declaration's value.
+An entry serves the resolution its `from` fingerprints. A declaration resolves
+its [fields](variables.md#templated-fields), then looks under its key for the
+entry whose `from` is the resolution's fingerprint; the other entries under the key belong to
+other resolutions and count as **absent** for freshness, refresh, and failure
+fallback. Editing a declaration's command or capture mode, or changing a variable one of its fields reads, therefore captures again at
+once, and never serves another resolution's value. The earlier resolution's
+entry stays, and serves it again if the inputs change back.
 
-An entry is fresh while its age is less than the declaration's `cache` duration;
-otherwise it is stale. Future timestamps count as age zero.
+An entry is fresh while its age is less than the declaration's `cache` duration
+and it is not marked `stale`; otherwise it is stale. A marked entry is stale at
+any age. Future timestamps count as age zero.
 
 | Invocation | Cache use |
 | --- | --- |
-| Action execution or normal `vars list` | Reuse fresh entries; capture stale or missing declarations |
+| Action execution, normal `vars list`, or normal `vars eval` | Reuse fresh entries; capture stale or missing declarations |
 | `--refresh-vars` | Capture every evaluated declaration regardless of freshness |
-| `vars list --no-refresh` | Capture and write nothing; report fresh, stale, or missing values, and entries cached for a different declaration |
-| `vars refresh` | Force selected declarations; resolve other required leaf values normally |
+| `vars list --no-refresh`, `vars eval --no-refresh` | Capture and write nothing; report fresh, stale, marked, or missing values, and keys holding entries only for other resolutions ("cached for a different declaration") |
+| `vars refresh` | Capture nothing; mark every entry under the selected keys stale |
 
-A successful capture writes its value, completion timestamp, and `from`. A
-failed capture, a [command's](environment.md#how-dynamic-commands-are-run) or a
-[lookup's](environment.md#how-github-release-lookups-are-made), retains and
-uses any previous value of the same declaration, fresh or stale, warning with
-its age. Without one, the variable has
-[no value](repoformat.md#dynamic-variables) and warns. A `github-url` that
-fails to resolve leaves nothing to match an entry against, so it always reads
-as empty.
+`vars refresh` selects entries by cache key, not by resolution, so the mark
+waits in the cache until a command resolves the declaration that owns the
+entry. It then counts as stale like any other.
+
+A successful capture writes its value, completion timestamp, and `from`,
+replacing the entry of the same resolution or adding one, and leaves it
+unmarked. A
+failed [command](environment.md#how-dynamic-commands-are-run) retains and
+uses any previous value of the same resolution, fresh or stale, warning with
+its real age, and keeps any mark for a later retry. The warning names the
+variable, not the resolution, so two resolutions of one declaration that both
+fall back warn alike. Without one, the variable has
+[no value](variables.md#variables-with-no-value), and batfiles prints no
+warning of its own: every variable is evaluated, including ones nothing reads,
+such as a macOS-only command on Linux. The reason, such as `command exited with
+status 127`, appears where the variable is read by its bare name, and in
+[`vars list`](commands/vars.md#vars-list) and `-vv`. A command's standard error
+is still [inherited](environment.md#how-dynamic-commands-are-run), so its own
+diagnostic, such as `sh: op: not found`, can still appear unless `--quiet` is
+given. A [field](variables.md#templated-fields) that fails to resolve leaves
+nothing to match an entry against, so the variable always has no value.
 
 A status command that cannot start is an exception: use `"false"` for this run
 regardless of cached contents, warn, and write nothing. Failure to start a
@@ -161,39 +202,132 @@ stdout command uses the ordinary fallback.
 
 ### When declarations are evaluated
 
-Execution commands resolve all leaf declarations, then those in each opened
-remote: its `github-release` declarations always, and its commands if the leaf
-[allows](repoformat.md#git) them. Higher-layer overrides do not suppress
-evaluation. Unopened inclusions capture nothing; shared remote declarations
-resolve once per command. `vars list` resolves only the leaf and skips
-declarations whose values `vars.toml` overrides.
-
-For `vars refresh`, every leaf declaration is **in play**. A remote is in play
-if at least one inclusion naming it would open on this machine:
-
-- Neither the inclusion's address nor its group is persistently disabled.
-- Both its own condition and the remote's condition pass.
-
-Run-only skips do not apply. Resolve leaf values first, evaluate those gates
-in the [leaf scope](environment.md#variable-precedence), then read admitted
-remote manifests and resolve their declarations, commands only where allowed.
-A remote out of play is never read. A malformed admitted manifest fails before
-its commands run.
+A declaration is resolved when its
+[scope](environment.md#variable-precedence) is built, with every other variable
+in it, capturing or serving the cache as the
+[freshness rules](#freshness-and-refresh-behavior) decide: the leaf's when a command starts, before remotes are materialized, and an
+inclusion's when it opens. Declarations are resolved along with the scope's
+templates, in its
+[evaluation order](variables.md#when-a-template-is-evaluated). Templates
+read what a declaration resolved to: a value, or no value. Each opened remote
+declares its commands only if the leaf [allows](remotes.md#git) them. Only the declaration in force is resolved: one that a `vars.toml`,
+`BATFILES_VAR_*`, or `--var` value overrides, or a remote's that a leaf value
+overrides, never runs. Of a variable
+[chosen by case](variables.md#variables-chosen-by-case), only the chosen
+case's `command` is resolved, under the variable's key;
+an unchosen case captures nothing. Unopened inclusions capture nothing. A leaf declaration
+resolves once, in the leaf; a remote's resolves in each inclusion of it, and
+captures once per command for each distinct resolution. `vars list` and `vars eval` resolve only
+the leaf. `vars refresh` evaluates no declaration.
 
 Once an inclusion opens, disables and skips do not change declaration behavior.
-Dry runs run commands, make lookups' network requests, and save captures on the
-same terms.
+Dry runs run commands and save captures on the same terms.
 
 ### Lifecycle
 
-- A missing file is an empty cache. A command with no dynamic declaration to
-  resolve neither reads nor creates it; the run lock may still create its directory.
-- A malformed file fails the command before any declaration runs, and is left
-  untouched. Deleting it is the remedy, and is always safe: the next run
-  captures again.
-- The document is written only when a command captured something, by the rules
-  below. One that cannot be written warns rather than fails; the values captured
-  still decide that run.
+- A missing file is an empty cache. A command with no dynamic declaration in
+  force neither reads nor creates it, and `vars refresh` does not create it;
+  the run lock may still create its directory. A case variable in force with a
+  `command` case its manifest may run counts as a dynamic declaration whichever
+  case is chosen.
+- A malformed file fails the command before any declaration runs, when the
+  first scope with a dynamic declaration in force is built, and is left
+  untouched. A command whose only dynamic declarations are overridden, such as
+  `sync --var tag=pinned`, never reads it. Deleting it is the remedy, and is
+  always safe: the next run captures again.
+- The document is [rewritten](#writing) only when something changed. A
+  [cycle](variables.md#when-a-template-is-evaluated) among a scope's variables
+  fails the command before anything in that scope is captured. Values the leaf
+  or an earlier inclusion captured before a later inclusion's cycle fails the
+  command are still saved, so a retry finds them cached. Whether it reuses them
+  or runs those commands again follows the
+  [freshness rules](#freshness-and-refresh-behavior), as for any cached value.
+  Saving values a command captured is best effort: a document that cannot be written
+  warns rather than fails, and the values captured still decide that run.
+  Saving the marks `vars refresh` adds is the command's whole purpose, so a
+  failure to write exits 1 and reports nothing as marked.
+
+## `releases.toml`: release cache
+
+Stores [release source](remotes.md#release-sources) resolutions for reuse
+by `sync`. The [resolving rules](remotes.md#resolving-a-release) decide
+when an entry is used.
+
+### Schema
+
+Keys are the leaf's `[remotes]` IDs. Each holds an array of entries, one for
+each set of inputs the remote's source has resolved with:
+
+```toml
+[[tool]]
+from = "4b1c8e0f2a9d7b6c5e3f1a0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b"
+resolved-at = "2026-12-07T12:00:00Z"
+api = "https://api.github.com"
+repository-id = 922514152
+repository = "owner/tool"
+release-id = 7
+tag = "v1.0"
+immutable = true
+
+[tool.payload]
+id = 101
+name = "tool-x86_64-unknown-linux-gnu.tar.gz"
+size = 4813
+digest = "sha256:22081ff92af408f11079f76879decb09a8120755b6564e09d52bf31c4bb05231"
+
+[tool.checksums]
+id = 102
+name = "SHA256SUMS"
+size = 88
+```
+
+| Field | Required | Holds |
+| --- | :---: | --- |
+| `from` | yes | A fingerprint of the inputs: 64 lowercase hexadecimal digits |
+| `resolved-at` | yes | When the forge answered, as an RFC 3339 timestamp string |
+| `api` | yes | The forge's API base |
+| `repository-id`, `repository` | yes | The repository's ID and its `OWNER/REPO`, as the forge gave them |
+| `release-id`, `tag` | yes | The release's ID and tag |
+| `immutable` | no | `true` when the forge said the release is immutable; absent means `false` |
+| `payload` | yes | The asset chosen |
+| `checksums` | no | The `checksums` file, when the source names one |
+
+An asset holds its `id`, `name`, `size`, and the
+`digest` the forge published for it, if any, under whatever algorithm it named,
+with a supported algorithm's name and digest lowercased. The two are written
+together, from one answer, and replaced together.
+
+`from` is the SHA-256 of the inputs the result depends on as they resolved:
+the forge's `api` and `origin`, the repository, the release (latest, or the
+tag), the `checksums` pattern, and the asset's name or glob; or, for an asset
+chosen for the host, `libc`, `glibc-min`, what the remote's type installs, and
+the host's `facts.os`, `facts.arch` (`powerpc64le` for a little-endian
+`powerpc64`), `facts.libc`, and `facts.glibc`. An entry
+serves only the inputs its `from` fingerprints; the remote's other entries
+belong to other inputs and count as absent.
+
+A key that is not a remote ID, two entries of one key with the same `from`, an
+unknown field, or a malformed value makes the document malformed, and a command
+that needs it fails. Parse errors include the line and column when available
+and omit the source excerpt. An entry without the `checksums` file its remote's source
+names fails that remote, naming it and the file. A remote keeps at most eight entries in the file: when the
+cache is written, the eight with the newest `resolved-at` stay. Using an entry
+does not renew its timestamp, including when it is used because the forge could
+not be asked.
+
+### Lifecycle
+
+A missing file is an empty cache. A run that resolves no release remotes
+leaves the file untouched. Batfiles writes the file when a forge answers
+or when it reads a legacy `download` string on a payload or checksum
+asset. It ignores the string and drops all such fields on save, even when
+reusing a fresh entry. The [release resolution rules](remotes.md#resolving-a-release)
+determine when a dry run updates an entry or keeps its original `resolved-at`.
+
+A remote whose materialization fails keeps the entries it had before the run,
+so a later run does not fall back on the failed replacement. Only writing the
+cache can evict entries. You can safely delete the file. The next `sync` asks
+each forge again, which counts against its rate limit.
 
 ## `runs.toml`: run-action history
 
@@ -289,6 +423,113 @@ generation 0 for `after`, which has no change older than them. An entry with
 `pending = true` keeps its time but no generation, so an `after` command runs
 once more. The next save writes the current layout.
 
+## Materialization stamps
+
+Beside each file or archive remote's materialization, the stamp
+`remotes/<id>.batfiles-source` in the leaf repository records what it was
+fetched from. [Materialization](remotes.md#materialization) compares it with
+the declaration to keep the materialization, fetch it again, or refuse it.
+
+### Schema
+
+A stamp is the remote's `type` and the resolved fields its type declares: `url`
+or a `release` table, `sha256`, and `executable` and `decompress` for a file or
+`archive-root`, `include`, `exclude`, and `executable` for an archive. A filter
+is recorded as a list, and an unset flag or field is left out. A release
+source's stamp, for a file remote checked against a checksum file:
+
+```toml
+type = "file"
+executable = true
+
+[release]
+forge = "corp"
+api = "https://ghe.example.com/api/v3"
+origin = "https://ghe.example.com"
+repository = "owner/tool"
+tag = "v1.0"
+asset = "tool-linux"
+checksums = "SHA256SUMS"
+verify = "digest"
+
+[release.payload]
+repository-id = 42
+repository = "owner/tool"
+release-id = 7
+tag = "v1.0"
+id = 101
+name = "tool-linux"
+
+[release.verified]
+size = 21
+digests = ["sha256:33ba170df335478d950ecb569a9a008c6de9cb6145a95b282e4839fea4aeaf06"]
+
+[[release.verified.evidence]]
+kind = "forge-digest"
+
+[[release.verified.evidence]]
+kind = "checksum-file"
+line = 2
+entry = "33ba170df335478d950ecb569a9a008c6de9cb6145a95b282e4839fea4aeaf06  tool-linux"
+
+[release.verified.evidence.asset]
+repository-id = 42
+repository = "owner/tool"
+release-id = 7
+tag = "v1.0"
+id = 201
+name = "SHA256SUMS"
+```
+
+| `release` field | Required | Holds |
+| --- | :---: | --- |
+| `forge`, `api`, `origin` | yes | The forge's name, API base, and origin |
+| `repository` | yes | `OWNER/REPO`, as the manifest's `repo` resolved |
+| `tag` | no | The tag; absent for the latest release |
+| `asset` | no | The asset's name or glob; absent when it is chosen for the host |
+| `libc`, `glibc-min` | no | For an asset chosen for the host: `libc`, `auto` by default, and `glibc-min` if set |
+| `checksums` | no | The checksum file's name or glob |
+| `verify` | yes | `digest` |
+| `payload` | yes | The asset installed |
+| `verified` | yes | What verified its bytes |
+
+An asset, the `payload` or a piece of evidence's, holds its repository's
+`repository-id` and `repository`, its release's `release-id` and `tag`, and its
+own `id` and `name`, as the forge gave them; only the IDs identify it.
+`verified` holds the bytes' `size`, their `digests` as `<algorithm>:<hex>`,
+`immutable = true` if the forge said the release is immutable, and an
+`evidence` entry for each claim they matched, in the order checked. Its
+`kind` is `forge-digest`, `manifest-pin` for the remote's `sha256`, or
+`checksum-file` with the file's `asset`, the `line` of the asset's record,
+counted from 1, and the record itself as `entry`. No URL the bytes were
+requested from, redirect, or credential is recorded.
+
+A materialization is current when its stamp records the declaration as it
+resolves now, and for a release the same payload IDs: what verified the bytes
+is not compared. A stamp that is not one this build writes, that names neither
+or both of a URL and a release, or whose release has no `verified`, claims
+nothing.
+
+### Lifecycle
+
+A stamp is written once its materialization is in place, through the atomic
+[writing](#writing) policy. Once new content is complete and verified, and
+before it is published, the earlier stamp is removed, so a stamp never
+describes bytes it was not written for, even when the process stops in
+between; if publication then fails and the earlier materialization is back in
+place, its stamp is written again. A Git materialization at the path removes
+any stamp beside it. A dry run writes no stamp.
+
+### Recovering an unstamped materialization
+
+A materialization with no stamp is not batfiles' to replace: `sync` refuses it
+under every conflict policy, naming it. That is the state a failed stamp write
+leaves, after new content was published, and a run stopped between publication
+and stamping. The failure names the materialization, the stamp that could not
+be written, and the cause. To recover, fix the cause, move the materialization
+aside, and run `sync` again, which fetches and stamps it afresh. Nothing else
+is needed: the materialization and its stamp are the whole record.
+
 ## Run lock
 
 An exclusive advisory lock on `<cache-dir>/run.lock`, held for the command's
@@ -296,7 +537,7 @@ whole run, prevents overlapping state operations by commands sharing that cache.
 
 | Takes the lock | Does not take it |
 | --- | --- |
-| `sync`, apply commands, `clone`, enable/disable commands, `vars set`, `unset`, `refresh`, normal `list` | `vars get`, `list --machine-only`, `list --no-refresh`, `init`, `version`, `update` |
+| `sync`, apply commands, `clone`, enable/disable commands, `vars set`, `unset`, `refresh`, normal `list`, normal `eval` | `vars get`, `list --machine-only`, `list --no-refresh`, `eval --no-refresh`, `eval --no-manifest-vars`, `facts list`, `init`, `version`, `update` |
 
 Dry runs take it too. The lock is acquired after resolving roots and before
 reading state, creating the directory and file if needed. `clone` does so after
@@ -317,7 +558,8 @@ Every mutation of a document batfiles owns is a whole-document rewrite:
 
 1. Build and serialize the complete replacement in memory.
 2. Exclusively create a temporary file in the destination directory, apply
-   existing destination permissions, and write the replacement.
+   existing destination permissions (owner-only for the dynamic-variable
+   cache), and write the replacement.
 3. Atomically rename the temporary file over the destination.
 
 The rename is the commit point. Concurrent readers see either the complete old
@@ -341,6 +583,9 @@ Consequences of this policy:
   keeps the permissions of the document it replaces, and acquires them while the
   temporary file is still empty, so a deliberately restricted document is never
   briefly readable through a world-readable sibling.
+  [`dynamic-vars.toml`](#dynamic-varstoml-dynamic-variable-cache) is the
+  exception: its temporary file is created owner-only on Unix, so a new or
+  replaced cache is never readable by anyone else.
 
 Bookkeeping writes follow this policy in [dry runs](cmdline.md#dry-run-behavior)
 too; the dry-run exceptions for bootstrap and `runs.toml` are described above.

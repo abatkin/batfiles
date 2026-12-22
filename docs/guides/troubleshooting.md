@@ -21,7 +21,8 @@ want to replace an editable seed from its source.
 
 Check the reason printed at `-v`: a condition, persistent disable, run-only skip,
 or inclusion filter may exclude it. Use `vars list --no-refresh` to inspect leaf
-values and `sync --dry-run -vv` to inspect values used by opened inclusions.
+values, `vars eval` to evaluate a template or variable among them, and
+`sync --dry-run -vv` to inspect values used by opened inclusions.
 A condition that cannot be evaluated prints a warning and skips its action,
 whether it is written as `when` or `unless`.
 
@@ -78,13 +79,33 @@ See [Git update policy](../safety.md#git-updates).
 
 ```sh
 batfiles vars list --no-refresh
-batfiles vars refresh
+batfiles vars refresh email
+batfiles vars list
 ```
 
-The first shows cached values and freshness; the second runs the declarations
-in play again. Failed refreshes can retain an older value, and explicit refresh
-reports failure. For a remote variable, the refresh name is `remote-id.name`,
-not an inclusion's address. See [refreshing variables](../commands/vars.md#vars-refresh).
+The first shows cached values and how old they are. The second marks the cached
+`email` stale, running nothing; with no names it marks every cached value. The
+third captures marked leaf values at once. Use `batfiles sync` instead for
+values a run evaluates, including remote ones. A capture that fails keeps the
+older value and the mark, warns, and tries again next time. For a remote
+variable, the name is `remote-id.name`, not an inclusion's address. See
+[refreshing variables](../commands/vars.md#vars-refresh).
+
+## A dynamic value is missing
+
+```sh
+batfiles vars list
+batfiles sync --dry-run -vv
+```
+
+A capture that fails with nothing cached leaves the variable with no value and
+prints no warning, since every declaration is resolved, even one nothing reads.
+The first command lists the leaf's variables, showing `no value` and why, such
+as `command exited with status 127`. A remote's variables appear only in the
+second, in the [block](../commands/vars.md#vars-list) of each inclusion that
+opens, once the remote has been synced. A condition that reads the variable by
+its bare name says the same when it skips its action. See
+[cache rules](../state.md#freshness-and-refresh-behavior).
 
 ## Another run holds the lock
 

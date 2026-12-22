@@ -30,6 +30,8 @@ specification before changing behavior and update it in the same change.
 | Shared options, output, selection, dry-run, exit statuses | `docs/cmdline.md` |
 | Environment parsing, location/color precedence, dynamic-command execution | `docs/environment.md` |
 | Manifest schema, shared action fields, clone-list syntax | `docs/repoformat.md` |
+| Remote types, release sources, materialization, forges | `docs/remotes.md` |
+| Variable declarations, conditions, expressions, templates | `docs/variables.md` |
 | Action-specific fields and behavior | `docs/actions/` |
 | Hosted installer and checkout stubs | `docs/installer.md` |
 | Destination safety, seed installation, archive safety, Git update policy | `docs/safety.md` |
@@ -86,6 +88,11 @@ Correctness and CI checks hold at every commit.
 - `task test:docker`: the pristine-machine acceptance, in a container. Part of
   `task ci` and not of `task test`; a machine with no working container runtime
   says so and passes.
+- `task test:trust-store`: on macOS or Windows, the test that installs a fresh
+  private CA in this machine's trust store. Only on a disposable machine; it
+  needs administrator rights, through `sudo -n` on macOS, where someone must
+  also approve a dialog. CI runs it on Windows. Linux's trust store is checked
+  in `task test:docker`.
 - `task fmt`: formatting check.
 - `task lint`: clippy with warnings denied, including the Windows target,
   `shellcheck` over the shell scripts, and PSScriptAnalyzer over the PowerShell

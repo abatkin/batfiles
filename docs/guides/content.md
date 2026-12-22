@@ -56,7 +56,7 @@ source = "https://downloads.example.com/editor/theme.toml"
 dest = "~/.config/my-editor/theme.toml"
 ```
 
-A [template](../repoformat.md#templates) can fetch each machine's build:
+A [template](../variables.md#templates) can fetch each machine's build:
 
 ```toml
 [[actions]]
@@ -74,7 +74,7 @@ To follow a project's GitHub releases instead of a fixed URL, see
 Add `sha256` with the expected 64-digit digest to verify the downloaded bytes.
 Without a digest, identity depends on the chosen source and transport. Use
 `fetch-archive` to unpack an archive, and `decompress = true` on `fetch-file`
-to expand a gzip or bzip2 stream into a single file. The action references list
+to expand a compressed stream into a single file. The action references list
 supported formats and options; [archive safety](../safety.md#archive-extraction)
 defines permitted entries.
 
@@ -97,7 +97,7 @@ The three refresh options affect different things:
 | `sync --refresh-remotes` | File and archive sources under `remotes/` |
 | `--refresh-vars` | Dynamic variables evaluated for that run |
 
-See [seed refresh](../safety.md#refreshing-seeds), [remotes](../repoformat.md#materialization),
+See [seed refresh](../safety.md#refreshing-seeds), [remotes](../remotes.md#materialization),
 and [dynamic captures](../state.md#when-declarations-are-evaluated).
 
 ## Maintain a Git checkout

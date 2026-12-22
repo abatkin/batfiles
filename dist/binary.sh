@@ -70,7 +70,7 @@ case $target in
     export "CARGO_TARGET_${target_var}_RUSTFLAGS=-C target-feature=+crt-static"
     ;;
 *-linux-musl)
-    # The ring crate compiles C; a native musl build needs musl's compiler
+    # The AWS-LC crypto provider compiles C; a native musl build needs musl's compiler
     # wrapper rather than the host's glibc one.
     cc_var=CC_$(printf '%s' "$target" | tr '-' '_')
     eval "cc=\${$cc_var:-}"

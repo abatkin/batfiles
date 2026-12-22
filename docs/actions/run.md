@@ -12,11 +12,11 @@ trigger = { after = "mise" }
 
 | Field | Type | Required | Description |
 | --- | --- | :---: | --- |
-| `command` | [template string](../repoformat.md#templates), or non-empty list of template strings | yes | A shell command line, or a program and its arguments run without a shell. |
+| `command` | [template string](../variables.md#templates), or non-empty list of template strings | yes | A shell command line, or a program and its arguments run without a shell. |
 | `trigger` | [trigger](#triggers) | no | When the command runs. Defaults to `"always"`. |
-| `cwd` | [template string](../repoformat.md#templates) | no | Where the command runs. Never empty; `~` is the home, and a relative path starts from the declaring repository's root, which is the default. |
+| `cwd` | [template string](../variables.md#templates) | no | Where the command runs. Never empty; `~` is the home, and a relative path starts from the declaring repository's root, which is the default. |
 | `env` | map of name to template string | no | Variables set for the command, on top of the environment it inherits. |
-| `command-timeout` | [duration](../repoformat.md#duration-values) | no | How long the command may run before it is killed. Greater than zero. Defaults to `"1m"`. |
+| `command-timeout` | [duration](../variables.md#duration-values) | no | How long the command may run before it is killed. Greater than zero. Defaults to `"1m"`. |
 | `allow-failure` | boolean | no | Whether a failed command warns instead of failing the run. Defaults to `false`. |
 
 A `run` action installs nothing. It is [selected](../cmdline.md#selecting-what-a-run-does)
@@ -63,7 +63,7 @@ honor the trigger. Changing the command resets nothing: to run it again, use
 
 - A bare ID names an action declared earlier in the same manifest: any type,
   including another `run` action or an `include-remote`.
-- `@id` names a [remote](../repoformat.md#remotes) the manifest declares, as a
+- `@id` names a [remote](../remotes.md#remotes) the manifest declares, as a
   repository path's `@remote` does. An included manifest cannot name one.
 
 An unknown target, a target declared later, or the action itself is a load
@@ -85,7 +85,7 @@ something:
 | Git remote | It was cloned, or an update moved it to a different commit |
 
 Unchanged, excluded, disabled, skipped, and failed targets are not changes.
-Remotes change only in commands that [materialize](../repoformat.md#materialization)
+Remotes change only in commands that [materialize](../remotes.md#materialization)
 them: `sync` and `clone`. A target containing an `always` command changes on
 every run, so an `after` naming it runs on every run.
 
@@ -181,7 +181,7 @@ run mise-install: ~/.local/bin/mise install
 ```
 
 The command and each list element, `cwd`, and each `env` value are
-[templates](../repoformat.md#templates), evaluated only when the command is about
+[templates](../variables.md#templates), evaluated only when the command is about
 to run; a trigger that does not fire evaluates nothing. The string form hands resolved text to a shell, so prefer the
 list form for interpolated values.
 
@@ -256,7 +256,7 @@ Other triggers that do not fire report their usual reason.
 ## In an included manifest
 
 A `run` action an [inclusion](include-remote.md#include-remote) contributes runs
-only if the leaf sets [`allow-commands`](../repoformat.md#git) on the remote:
+only if the leaf sets [`allow-commands`](../remotes.md#git) on the remote:
 
 ```toml
 [remotes.corporate]

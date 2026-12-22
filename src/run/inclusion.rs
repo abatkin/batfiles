@@ -1,6 +1,5 @@
 //! Identify inclusions, evaluate admission, and read manifests from existing remote
-//! materializations. [`crate::run::compose`] composes records;
-//! [`crate::commands::vars::refresh`] selects remotes for variable refresh.
+//! materializations, for run assembly; [`crate::run::compose`] composes the records.
 
 use std::collections::BTreeMap;
 use std::path::Path;

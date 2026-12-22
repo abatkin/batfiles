@@ -98,10 +98,10 @@ Running it again prints nothing, because correct destinations are left alone.
 `--no-overwrite` skips conflicts instead and `--interactive` asks. See
 [destination safety](docs/safety.md#replacing-what-is-already-there).
 A dry run leaves installation content alone but can run dynamic-variable
-commands, make release lookups, and write bookkeeping; see [dry-run behavior](docs/cmdline.md#dry-run-behavior).
+commands, ask a forge about a release, and write bookkeeping; see [dry-run behavior](docs/cmdline.md#dry-run-behavior).
 
 For machine-specific actions, declare `[vars]` defaults and add `when` or
-`unless` [conditions](docs/repoformat.md#conditions). For example, `work = "false"`
+`unless` [conditions](docs/variables.md#conditions). For example, `work = "false"`
 with `when = "work"` is enabled by `batfiles vars set work true` or by
 `batfiles sync --var work=true` for one run.
 
@@ -123,9 +123,12 @@ Supported actions: `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `
 | Compose repositories | `[remotes]` supplies content; `include-remote` includes actions |
 | Run a command once, on a schedule, or after something changes | `run`, with its success recorded in [`runs.toml`](docs/state.md#runstoml-run-action-history) |
 | Choose content per machine | Groups, persistent disables, run-only skips, variables and conditions |
-| Vary paths and URLs per machine | [Templates](docs/repoformat.md#templates) such as `dest = "~/.cache/${facts.os}"` |
-| Discover machine values | Cached [dynamic variables](docs/repoformat.md#dynamic-variables) |
-| Follow a project's GitHub releases | A [`github-release`](docs/repoformat.md#github-release-declarations) variable holding the latest tag, in a download URL |
+| Vary paths and URLs per machine | [Templates](docs/variables.md#templates) such as `dest = "~/.cache/${facts.os}"` |
+| Build one value from others | [`[vars]` values](docs/variables.md#variables) are templates too, such as `email = "me@${profile}.example.com"` |
+| Choose a value by condition | A variable's [`cases`](docs/variables.md#variables-chosen-by-case) take the first whose `when` holds: a string or a command |
+| Check a value before relying on it | [`vars eval`](docs/commands/vars.md#vars-eval) evaluates a template against this machine; [`facts list`](docs/commands/facts.md#facts-list) prints its host facts |
+| Discover machine values | Cached [dynamic variables](docs/variables.md#dynamic-variables) |
+| Follow a project's GitHub releases | A file or archive remote's [`release`](docs/remotes.md#release-sources) installs the latest or a tagged release's asset, verified against its digest, from a public repository or, with a token from Git, a private one; see [the guide](docs/guides/releases.md) |
 
 See the [action reference](docs/repoformat.md#actions) for fields, filters, and
 examples. **Symlink actions require Unix**; executing them on Windows fails.

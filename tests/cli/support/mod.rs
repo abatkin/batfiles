@@ -2,15 +2,20 @@
 
 mod archive;
 mod filesystem;
+#[cfg(unix)]
+mod forge;
 mod git;
 mod http;
 mod manifests;
 #[path = "../../common/stand_in.rs"]
 mod stand_in;
+mod tls;
 mod tree;
+#[cfg(any(target_os = "macos", windows))]
+mod trust_store;
 
 pub(crate) use archive::{
-    Member, Stream, as_if_made_on_windows, bzipped, bzipped_tarball, gzipped, multi_member_tarball,
+    Member, Stream, as_if_made_on_windows, compressed_tarball, gzipped, multi_member_tarball,
     plain_tarball, tarball, v7_tarball, with_entry_encrypted, with_entry_method, zip_archive,
 };
 #[cfg(unix)]
@@ -18,10 +23,10 @@ pub(crate) use filesystem::link_target;
 pub(crate) use filesystem::{
     backup_of, backups_of, canonical, copy_tree, display, entries, fixture_tree, snapshot, written,
 };
+#[cfg(unix)]
+pub(crate) use forge::{ForgeAsset, ForgeRelease, ForgeServer};
 pub(crate) use git::{BareRepo, branch_of, git};
-pub(crate) use http::{
-    Reply, Server, refusing_address, server_that_hangs_up, server_that_never_answers,
-};
+pub(crate) use http::{Reply, Server, server_that_hangs_up};
 #[cfg(unix)]
 pub(crate) use manifests::LEAF_ORDERED_PAIR;
 pub(crate) use manifests::{
@@ -30,7 +35,10 @@ pub(crate) use manifests::{
     seeded_repository_in_the_home,
 };
 pub(crate) use stand_in::stand_in as compiled_stand_in;
+pub(crate) use tls::{Authority, Groups, HttpsServer};
 pub(crate) use tree::Tree;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use trust_store::TrustedRoot;
 
 use assert_cmd::Command;
 
@@ -100,6 +108,40 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// The cache's `from` for a resolution, as a quoted TOML string: the fingerprint of `fields`, an
+/// inline table holding the resolved `command` and `capture`. See `docs/state.md`.
+#[cfg(unix)]
+pub(crate) fn fingerprint(fields: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+
+    let table: toml::Table = toml::from_str(&format!("from = {fields}")).expect("an inline table");
+    let fields = table["from"].as_table().expect("an inline table");
+    let text = |name: &str| fields[name].as_str().expect("a string").to_owned();
+    let mut sequence = vec!["command".to_owned(), text("capture")];
+    match &fields["command"] {
+        toml::Value::String(line) => sequence.extend(["shell".to_owned(), line.clone()]),
+        toml::Value::Array(args) => {
+            sequence.push("args".to_owned());
+            sequence.extend(
+                args.iter()
+                    .map(|arg| arg.as_str().expect("a string").to_owned()),
+            );
+        }
+        other => panic!("not a command: {other}"),
+    }
+    let mut hasher = Sha256::new();
+    for field in &sequence {
+        hasher.update((field.len() as u64).to_le_bytes());
+        hasher.update(field.as_bytes());
+    }
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("\"{digest}\"")
 }
 
 pub(crate) fn stderr_of(assertion: &assert_cmd::assert::Assert) -> String {
