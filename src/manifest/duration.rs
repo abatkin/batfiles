@@ -1,5 +1,5 @@
 //! Parse friendly duration strings for dynamic-variable cache and command timeouts. See
-//! [duration values](../../docs/repoformat.md#duration-values).
+//! [duration values](../../docs/variables.md#duration-values).
 
 use std::fmt;
 use std::time::Duration;

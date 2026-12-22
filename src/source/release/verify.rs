@@ -1,6 +1,6 @@
 //! Verifying a resolved release's asset: gathering what each check claims, transferring the
 //! payload hashed under the algorithms those claims use, and comparing. See
-//! [verifying a release asset](../../../docs/repoformat.md#verifying-a-release-asset).
+//! [verifying a release asset](../../../docs/remotes.md#verifying-a-release-asset).
 
 use std::io::Write;
 use std::path::Path;

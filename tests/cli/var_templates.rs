@@ -1,4 +1,4 @@
-//! CLI tests for [`[vars]` values built from other values](../../docs/repoformat.md#variables):
+//! CLI tests for [`[vars]` values built from other values](../../docs/variables.md#variables):
 //! templates in `[vars]` and in `include-remote` overrides, per-scope evaluation in dependency
 //! order, cycles, the `vars` naming rule, and variables with no value.
 

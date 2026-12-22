@@ -87,7 +87,7 @@ Argument validation and output belong to the [command reference](commands/vars.m
 
 ## `dynamic-vars.toml`: dynamic-variable cache
 
-Stores [dynamic-variable](repoformat.md#dynamic-variables) captures for reuse.
+Stores [dynamic-variable](variables.md#dynamic-variables) captures for reuse.
 
 ### Schema
 
@@ -95,7 +95,7 @@ Leaf keys are variable names; remote keys are `remote:<remote-id>.<name>`, using
 the leaf's `[remotes]` ID. Any other key makes the document malformed; a valid
 key whose declaration no longer exists does not, and nor does an entry whose
 `from` no declaration resolves to. Such entries serve nothing. Each key holds an array of
-entries, one for each [resolution](repoformat.md#templated-fields) of its
+entries, one for each [resolution](variables.md#templated-fields) of its
 declaration: a declaration whose fields read variables can resolve differently
 in different inclusions or on different runs.
 
@@ -156,7 +156,7 @@ a later run; `--no-refresh` finds no value for it.
 ### Freshness and refresh behavior
 
 An entry serves the resolution its `from` fingerprints. A declaration resolves
-its [fields](repoformat.md#templated-fields), then looks under its key for the
+its [fields](variables.md#templated-fields), then looks under its key for the
 entry whose `from` is the resolution's fingerprint; the other entries under the key belong to
 other resolutions and count as **absent** for freshness, refresh, and failure
 fallback. Editing a declaration's command or capture mode, or changing a variable one of its fields reads, therefore captures again at
@@ -186,14 +186,14 @@ uses any previous value of the same resolution, fresh or stale, warning with
 its real age, and keeps any mark for a later retry. The warning names the
 variable, not the resolution, so two resolutions of one declaration that both
 fall back warn alike. Without one, the variable has
-[no value](repoformat.md#variables-with-no-value), and batfiles prints no
+[no value](variables.md#variables-with-no-value), and batfiles prints no
 warning of its own: every variable is evaluated, including ones nothing reads,
 such as a macOS-only command on Linux. The reason, such as `command exited with
 status 127`, appears where the variable is read by its bare name, and in
 [`vars list`](commands/vars.md#vars-list) and `-vv`. A command's standard error
 is still [inherited](environment.md#how-dynamic-commands-are-run), so its own
 diagnostic, such as `sh: op: not found`, can still appear unless `--quiet` is
-given. A [field](repoformat.md#templated-fields) that fails to resolve leaves
+given. A [field](variables.md#templated-fields) that fails to resolve leaves
 nothing to match an entry against, so the variable always has no value.
 
 A status command that cannot start is an exception: use `"false"` for this run
@@ -208,12 +208,12 @@ in it, capturing or serving the cache as the
 [freshness rules](#freshness-and-refresh-behavior) decide: the leaf's when a command starts, before remotes are materialized, and an
 inclusion's when it opens. Declarations are resolved along with the scope's
 templates, in its
-[evaluation order](repoformat.md#when-a-template-is-evaluated). Templates
+[evaluation order](variables.md#when-a-template-is-evaluated). Templates
 read what a declaration resolved to: a value, or no value. Each opened remote
-declares its commands only if the leaf [allows](repoformat.md#git) them. Only the declaration in force is resolved: one that a `vars.toml`,
+declares its commands only if the leaf [allows](remotes.md#git) them. Only the declaration in force is resolved: one that a `vars.toml`,
 `BATFILES_VAR_*`, or `--var` value overrides, or a remote's that a leaf value
 overrides, never runs. Of a variable
-[chosen by case](repoformat.md#variables-chosen-by-case), only the chosen
+[chosen by case](variables.md#variables-chosen-by-case), only the chosen
 case's `command` is resolved, under the variable's key;
 an unchosen case captures nothing. Unopened inclusions capture nothing. A leaf declaration
 resolves once, in the leaf; a remote's resolves in each inclusion of it, and
@@ -236,7 +236,7 @@ Dry runs run commands and save captures on the same terms.
   `sync --var tag=pinned`, never reads it. Deleting it is the remedy, and is
   always safe: the next run captures again.
 - The document is [rewritten](#writing) only when something changed. A
-  [cycle](repoformat.md#when-a-template-is-evaluated) among a scope's variables
+  [cycle](variables.md#when-a-template-is-evaluated) among a scope's variables
   fails the command before anything in that scope is captured. Values the leaf
   or an earlier inclusion captured before a later inclusion's cycle fails the
   command are still saved, so a retry finds them cached. Whether it reuses them
@@ -249,8 +249,8 @@ Dry runs run commands and save captures on the same terms.
 
 ## `releases.toml`: release cache
 
-Stores [release source](repoformat.md#release-sources) resolutions for reuse
-by `sync`. The [resolving rules](repoformat.md#resolving-a-release) decide
+Stores [release source](remotes.md#release-sources) resolutions for reuse
+by `sync`. The [resolving rules](remotes.md#resolving-a-release) decide
 when an entry is used.
 
 ### Schema
@@ -321,7 +321,7 @@ A missing file is an empty cache. A run that resolves no release remotes
 leaves the file untouched. Batfiles writes the file when a forge answers
 or when it reads a legacy `download` string on a payload or checksum
 asset. It ignores the string and drops all such fields on save, even when
-reusing a fresh entry. The [release resolution rules](repoformat.md#resolving-a-release)
+reusing a fresh entry. The [release resolution rules](remotes.md#resolving-a-release)
 determine when a dry run updates an entry or keeps its original `resolved-at`.
 
 A remote whose materialization fails keeps the entries it had before the run,
@@ -427,7 +427,7 @@ once more. The next save writes the current layout.
 
 Beside each file or archive remote's materialization, the stamp
 `remotes/<id>.batfiles-source` in the leaf repository records what it was
-fetched from. [Materialization](repoformat.md#materialization) compares it with
+fetched from. [Materialization](remotes.md#materialization) compares it with
 the declaration to keep the materialization, fetch it again, or refuse it.
 
 ### Schema

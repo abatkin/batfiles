@@ -1,5 +1,5 @@
-//! A file or archive remote's [`release`](../../docs/repoformat.md#release-sources) source,
-//! and the [`[forges]`](../../docs/repoformat.md#forges) it names.
+//! A file or archive remote's [`release`](../../docs/remotes.md#release-sources) source,
+//! and the [`[forges]`](../../docs/remotes.md#forges) it names.
 
 use std::collections::BTreeMap;
 use std::fmt;

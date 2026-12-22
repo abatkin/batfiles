@@ -1,4 +1,4 @@
-//! Parse and evaluate [template strings](../../docs/repoformat.md#templates): manifest values
+//! Parse and evaluate [template strings](../../docs/variables.md#templates): manifest values
 //! with `${...}` expressions in them. A template is parsed when its manifest loads and evaluated
 //! against the same [`Bindings`] a condition on its record uses, only when its value is needed.
 

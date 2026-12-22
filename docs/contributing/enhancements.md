@@ -54,7 +54,7 @@ that policy.
 
 ## Templates in more fields
 
-[Templates](../repoformat.md#templates) cover destinations, fetch and clone
+[Templates](../variables.md#templates) cover destinations, fetch and clone
 sources, refs, digests, release sources, `[vars]` values, and inclusion overrides. Candidates
 for more:
 
@@ -65,7 +65,7 @@ for more:
 
 ## Resolve action fields during preparation
 
-An action's [template fields](../repoformat.md#template-fields) are evaluated
+An action's [template fields](../variables.md#template-fields) are evaluated
 when it is dispatched, so a broken field template fails its record after
 earlier actions have written. Every variable is settled when its scope is
 built, so the fields could be resolved during preparation instead, failing
@@ -108,7 +108,7 @@ what it started in the background.
 
 ## Prereleases and matching releases
 
-A [release source](../repoformat.md#release-sources) follows either the forge's
+A [release source](../remotes.md#release-sources) follows either the forge's
 latest release, which is never a draft or a prerelease, or one exact `tag`.
 Following the newest prerelease, or the newest release whose tag matches a
 pattern such as `v1.*`, would list the repository's releases
@@ -118,7 +118,7 @@ inputs, and the stamp would record it as it records `tag`.
 
 ## More checksum formats and digest algorithms
 
-A release source's [`checksums`](../repoformat.md#verifying-a-release-asset)
+A release source's [`checksums`](../remotes.md#verifying-a-release-asset)
 file is read only in GNU `sha256sum` format, and only SHA-256 is checked. BSD
 tagged records (`SHA256 (name) = <hex>`), `./name` entries, GNU's escaped
 names, and files of SHA-512 or other digests are refused or not read. Each
@@ -162,7 +162,7 @@ dialog.
 
 ## Choosing a release asset for another platform
 
-[Host selection](../repoformat.md#selecting-an-asset-for-the-host) reads
+[Host selection](../remotes.md#selecting-an-asset-for-the-host) reads
 `facts.os` and `facts.arch` and offers no override, so a Mac on Apple silicon
 cannot choose an `x86_64` build to run under Rosetta, and a project's own word
 for a platform that the alias tables lack needs an `asset` pattern. Optional

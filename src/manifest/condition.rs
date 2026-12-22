@@ -1,5 +1,5 @@
 //! Parse and evaluate `when`/`unless` conditions using [Batfiles truthiness
-//! rules](../../docs/repoformat.md#conditions). Bare identifiers require declared variables
+//! rules](../../docs/variables.md#conditions). Bare identifiers require declared variables
 //! with values; missing namespace keys return empty strings. Evaluation uses inputs captured by
 //! [`HostNamespaces::capture`] and performs no I/O.
 

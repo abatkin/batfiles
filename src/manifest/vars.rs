@@ -1,5 +1,5 @@
 //! Static strings and dynamic-variable declarations in `[vars]`. See [variable
-//! syntax](../../docs/repoformat.md#variables).
+//! syntax](../../docs/variables.md#variables).
 
 use std::fmt;
 
