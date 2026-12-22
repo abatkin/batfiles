@@ -30,6 +30,7 @@ use crate::manifest::actions::Action;
 use crate::manifest::condition::{Bindings, Exclusion, HostNamespaces};
 use crate::manifest::disabled::DisabledItems;
 use crate::manifest::item::{ItemAddress, ItemId};
+use crate::manifest::release::Forge;
 use crate::manifest::remote::{Remote, Tree};
 use crate::manifest::template::{EnvAccess, Resolver};
 use crate::output::Reporter;
@@ -38,7 +39,8 @@ use crate::run::clone_list::PreparedList;
 use crate::run::context::{DestinationOptions, RunContext};
 use crate::run::selection::{Disposition, Selection, Target};
 use crate::run::triggers::{Triggers, Verdict};
-use crate::source::remotes;
+use crate::source::release::cache::ReleaseCache;
+use crate::source::remotes::{self, Releases};
 use crate::vars::dynamic::{CachePolicy, DynamicVarResolver};
 use crate::vars::name::VarName;
 use crate::vars::scope::VarScope;
@@ -493,6 +495,7 @@ fn run_pipeline(
         kind: &kind,
         invocation,
         remotes: &manifest.remotes,
+        forges: &manifest.forges,
         selection: &selection,
         context: &context,
         scope: &scope,
@@ -509,6 +512,8 @@ struct Loaded<'a> {
     invocation: &'a Invocation<'a>,
     /// The leaf's remote declarations.
     remotes: &'a BTreeMap<ItemId, Remote>,
+    /// The leaf's `[forges]`, which its release remotes may name.
+    forges: &'a BTreeMap<ItemId, Forge>,
     selection: &'a Selection<'a>,
     context: &'a RunContext<'a>,
     /// The leaf's variables.
@@ -530,6 +535,7 @@ impl Loaded<'_> {
             kind,
             invocation,
             remotes,
+            forges,
             selection,
             context,
             scope,
@@ -540,9 +546,22 @@ impl Loaded<'_> {
 
         // Materializations must exist before opening inclusions and preparing clone lists.
         if kind.materializes() {
-            context.materialize(remotes, &bindings, kind.refreshes_remotes(), |remote| {
-                triggers.remote_changed(remote);
-            })?;
+            let mut releases = Releases::new(
+                forges,
+                host.facts(),
+                invocation
+                    .roots
+                    .machine
+                    .cache_dir
+                    .join(ReleaseCache::FILE_NAME),
+            );
+            context.materialize(
+                remotes,
+                &bindings,
+                &mut releases,
+                kind.refreshes_remotes(),
+                |remote| triggers.remote_changed(remote),
+            )?;
         }
 
         let run_list = assemble(actions, remotes, selection, context, scope, host, dynamic);

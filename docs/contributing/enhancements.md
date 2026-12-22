@@ -55,7 +55,7 @@ that policy.
 ## Templates in more fields
 
 [Templates](../repoformat.md#templates) cover destinations, fetch and clone
-sources, refs, digests, `[vars]` values, and inclusion overrides. Candidates
+sources, refs, digests, release sources, `[vars]` values, and inclusion overrides. Candidates
 for more:
 
 - Clone-list fields: an entry's repository, `ref`, and `dest-name`. Entries are
@@ -108,55 +108,45 @@ what it started in the background.
 
 ## Prereleases and matching releases
 
-A [`github-release`](../repoformat.md#github-release-declarations) declaration
-follows GitHub's "latest", which skips drafts and prereleases. Following
-prereleases, or the latest release whose tag matches a pattern, needs GitHub's
-REST API rather than the release page's redirect, and probably a token.
+A [release source](../repoformat.md#release-sources) follows either the forge's
+latest release, which is never a draft or a prerelease, or one exact `tag`.
+Following the newest prerelease, or the newest release whose tag matches a
+pattern such as `v1.*`, would list the repository's releases
+(`GET /repos/OWNER/REPO/releases`, paged) and choose among them, rather than
+asking for `releases/latest`. The selector would join the release cache's
+inputs, and the stamp would record it as it records `tag`.
 
-## Verifying a release asset's digest
+## More checksum formats and digest algorithms
 
-GitHub publishes a digest for each release asset. A download built from a
-`github-release` tag that follows every new release unattended has no fixed
-`sha256` to pin, but it could be checked against that published digest.
+A release source's [`checksums`](../repoformat.md#verifying-a-release-asset)
+file is read only in GNU `sha256sum` format, and only SHA-256 is checked. BSD
+tagged records (`SHA256 (name) = <hex>`), `./name` entries, GNU's escaped
+names, and files of SHA-512 or other digests are refused or not read. Each
+would add a format or an algorithm to the allowlist, with the algorithm taken
+from the format or a configured field, and tests of its records.
 
-## Signed release bundles
+## Resolving a release again when its asset is gone
 
-A release can publish a [Packslip](https://packslip.dev/) bundle: a statement,
-signed by the project's own release workflow, of each asset's platform, URL,
-and SHA-256. A file or archive remote could verify the bundle with the
-`packslip` crate, select this host's asset from it, and fetch that asset through
-the shared transfer with the signed digest as its `sha256`. Unlike GitHub's
-published digest, a signature also catches a release asset replaced after
-publication. Few projects publish a bundle.
+A release remote reuses a cached resolution for a day. When the asset it names
+is deleted in that time, for example because the publisher replaced a broken
+upload again, the download fails until the entry expires or
+`sync --refresh-remotes` is run. A `404` for the payload or checksum file of a
+cached resolution could resolve the release once more and retry.
 
-The crate's verify-only build shares batfiles' AWS-LC crypto provider, but
-still more than doubles the dependency tree and grows the release binary by
-about a fifth, much of it an asynchronous HTTP client that offline
-verification never calls. A slimmer verify-only build, or wider adoption,
-would change that balance. Packslip's
-consumer rules also need state for each remote, holding the repository and
-signing workflow first accepted, and an explicit approval when the signer
-changes. The Sigstore trust root built into the crate ages with the batfiles
-binary.
+## Reporting a forge token's outcome to Git
 
-## Private repositories
-
-A lookup sends no credentials, and a `github-url` holding any is refused, so a
-private repository, on github.com or an Enterprise Server, cannot be followed.
-A token read from the environment, sent as an `Authorization` header and never
-recorded in the cache, would reach them.
+A forge's requests ask `git credential fill` for a token and never tell Git how
+it fared. Git itself follows a request with `git credential approve`, or with
+`reject` when the server refuses it, so a helper that caches can keep a token
+that worked and forget one that was refused. Doing the same would let a stale
+token in a helper stop failing every release request until the user removes it.
 
 ## Refetching a seed when its URL changes
 
-A `fetch-file` or `fetch-archive` seed built from a `github-release` tag keeps
-what it first installed until `--refresh-content`. An opt-in field could
-reinstall it when its resolved URL changes, as a file or archive remote does.
-
-## Concurrent release lookups
-
-`github-release` lookups run one at a time, like commands, so a network that
-drops packets costs up to `timeout` for each declaration. Lookups need no
-ordering and could run concurrently.
+A `fetch-file` or `fetch-archive` seed whose `source` is a template keeps what
+it first installed until `--refresh-content`, even after the URL resolves
+differently. An opt-in field could reinstall it when its resolved URL changes,
+as a file or archive remote does.
 
 ## Checking macOS's trust store in CI
 
@@ -169,3 +159,34 @@ the authorization-database change that once skipped it. A self-hosted Mac whose
 management profile allows trust changes could run that task on every change.
 Until then, it runs by hand on a disposable Mac, with someone to approve the
 dialog.
+
+## Choosing a release asset for another platform
+
+[Host selection](../repoformat.md#selecting-an-asset-for-the-host) reads
+`facts.os` and `facts.arch` and offers no override, so a Mac on Apple silicon
+cannot choose an `x86_64` build to run under Rosetta, and a project's own word
+for a platform that the alias tables lack needs an `asset` pattern. Optional
+`os` and `arch` fields beside `libc`, or extra aliases, would cover both; any
+override must join the release cache's fingerprint.
+
+## Ordering versions in expressions
+
+Let conditions order versions, so that a condition can test whether
+[`facts.glibc`](../environment.md#the-c-library) is older than a release needs.
+Expressions compare strings lexically today, which puts `2.9` after `2.31`.
+Decide between a function in
+[Simple Expressions](https://github.com/abatkin/expressions-rs), which has
+upstream lead time and serves every version a template reads, and one Batfiles
+binds itself. Define how it treats suffixes such as `2.39.9000` and values that
+are not versions, including the empty string.
+
+## Checking a GNU binary's glibc requirement
+
+Before installing a GNU libc build that Batfiles downloaded or unpacked, read
+the highest `GLIBC_2.x` symbol version its ELF dynamic section needs and compare
+it with [`facts.glibc`](../environment.md#the-c-library), refusing the build or
+falling back to a musl one instead of installing a program that fails to start.
+Publishers rarely state the floor, so this is often the only way to learn it.
+It needs an ELF reader, applies only to binaries Batfiles installs, and has to
+decide what to do when the host's version is unknown. macOS minimum versions
+(`LC_BUILD_VERSION`) are the same problem, and rarer.

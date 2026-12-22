@@ -124,10 +124,7 @@ without it they declare nothing. A remote's
 [cases](../repoformat.md#variables-chosen-by-case) are declared either way:
 a chosen command case runs only with the permission; see
 [cases in an included manifest](../repoformat.md#cases-in-an-included-manifest).
-Remote
-[`github-release`](../repoformat.md#github-release-declarations) declarations
-need no permission: a lookup runs no code, so the remote supplies its value as
-it could a static one. A remote's dynamic declaration resolves in each
+A remote's dynamic declaration resolves in each
 inclusion, its [fields](../repoformat.md#templated-fields) reading that
 inclusion's overrides, so two inclusions overriding `dotdir` differently run
 `git -C ${dotdir} config user.email` once each and cache two entries under the
@@ -155,15 +152,14 @@ are templates under the same permission: without it, one reading `env` has
 [no value](../repoformat.md#variables-with-no-value), so that `${x}` in a URL
 cannot carry what `x = "${env.TOKEN}"` read. A dynamic declaration's
 [fields](../repoformat.md#templated-fields) are templates too: without the
-permission, a `command`, `github-release`, or `github-url` reading `env` leaves
-the variable with no value, and nothing runs or is asked, with no warning until
-something reads it by its bare name; a field that reads no `env` works either
-way.
+permission, a `command` reading `env` leaves the variable with no value, and
+nothing runs, with no warning until something reads it by its bare name; a
+field that reads no `env` works either way.
 
-A remote's `[vars]` can read every leaf value its inclusion keeps, and a
-lookup needs no permission, so a remote can write a visible leaf variable into
-`github-release` or `github-url` and send its value to a host the remote
-chooses, as in `github-url = "https://example.com/${email}"`. That includes a
+A remote's templates can read every leaf value its inclusion keeps, and a
+download needs no permission, so a remote can write a visible leaf variable
+into a URL one of its records fetches and send its value to a host the remote
+chooses, as in `source = "https://example.com/${email}"`. That includes a
 leaf variable built from `env`: the permission guards what the remote's own
 templates read from `env`, not what the leaf already read. Keep secrets out of
 leaf variables an untrusted remote can see, or out of the leaf altogether.

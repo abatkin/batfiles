@@ -3,8 +3,8 @@
 use std::fs;
 
 #[cfg(unix)]
-use super::support::{Member, tarball};
-use super::support::{Reply, Server, Tree, backup_of, stderr_of, stdout_of};
+use super::support::{ForgeAsset, ForgeRelease, ForgeServer, Member, tarball};
+use super::support::{Tree, backup_of, stderr_of, stdout_of};
 
 /// The document's TOML examples, in order. Tests select them by position, so a guide gaining or
 /// losing an example fails here until its test is reviewed.
@@ -218,48 +218,77 @@ fn the_composition_guide_uses_remote_sources_and_reports_missing_inclusions() {
     assert!(!stderr_of(&gated).contains("not materialized"));
 }
 
-/// The releases guide's example, run against a loopback server standing in for github.com, through
-/// a first install, a sync with nothing new, and an upgrade. Its symlink needs Unix.
+/// Installation, override, pin, fork, private forge, and the migration's before and after.
+fn releases_guide() -> [&'static str; 7] {
+    toml_blocks(include_str!("../../docs/guides/releases.md"), 7)
+        .try_into()
+        .expect("the releases guide's examples")
+}
+
+/// A release of fzf by `owner` at `version`: one archive for each Linux architecture the guide
+/// installs on, plus a competing macOS build. Each prints its own build for --zsh.
 #[cfg(unix)]
+fn fzf_release(owner: &str, version: &str, first_id: u64) -> ForgeRelease {
+    let builds = [
+        ("linux_amd64", "x86_64"),
+        ("linux_arm64", "aarch64"),
+        ("darwin_amd64", "macOS"),
+    ];
+    let assets = builds
+        .into_iter()
+        .zip(first_id..)
+        .map(|((spelled, arch), id)| {
+            let script = format!(
+                "#!/bin/sh\n[ \"$1\" = --zsh ] || exit 1\necho '# {owner} fzf {version} for {arch}'\n"
+            );
+            ForgeAsset::new(
+                id,
+                &format!("fzf-{version}-{spelled}.tar.gz"),
+                &tarball(&[Member::File("fzf", 0o755, Box::leak(script.into_boxed_str()))]),
+            )
+        })
+        .collect();
+    ForgeRelease::new(&format!("{owner}/fzf"), &format!("v{version}"), assets)
+}
+
+/// `example` from the releases guide, its release sources asking the loopback `forge`, declared
+/// as `corp`, in place of github.com.
+#[cfg(unix)]
+fn on_loopback_forge(forge: &ForgeServer, example: &str) -> String {
+    assert!(example.contains("release = { repo = "), "{example}");
+    format!(
+        "{}\n{}",
+        forge.declaration("none"),
+        example.replace(
+            "release = { repo = ",
+            "release = { forge = \"corp\", repo = "
+        )
+    )
+}
+
+/// What the installed `fzf` prints: the integration of `owner`'s `version`, built for this
+/// machine's architecture.
+#[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn integration_of(owner: &str, version: &str) -> String {
+    format!("# {owner} fzf {version} for {}\n", std::env::consts::ARCH)
+}
+
+/// The releases guide's example, against a loopback forge standing in for github.com, through a
+/// first install, a sync with nothing new, a sync before the cached release is stale, a forced
+/// refresh that installs the new release, a forced refresh of the same release.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[test]
 fn the_releases_guide_installs_a_tool_and_follows_its_releases() {
-    let guide = toml_blocks(include_str!("../../docs/guides/releases.md"), 3);
-    let latest = "/junegunn/fzf/releases/latest";
-    let release = |tag: &str| Reply::Redirect {
-        status: 302,
-        location: format!("/junegunn/fzf/releases/tag/{tag}"),
-    };
-    let build = |version: &str| {
-        let script = match version {
-            "0.65.2" => "#!/bin/sh\necho '# fzf 0.65.2 integration'\n",
-            _ => "#!/bin/sh\necho '# fzf 0.66.0 integration'\n",
-        };
-        Reply::Bytes(tarball(&[Member::File("fzf", 0o755, script)]))
-    };
-    let mut routes = vec![(latest.to_owned(), release("v0.65.2"))];
-    for (version, arch) in [
-        ("0.65.2", "amd64"),
-        ("0.65.2", "arm64"),
-        ("0.66.0", "amd64"),
-        ("0.66.0", "arm64"),
-    ] {
-        routes.push((
-            format!("/junegunn/fzf/releases/download/v{version}/fzf-{version}-linux_{arch}.tar.gz"),
-            build(version),
-        ));
-    }
-    let server = Server::serving(routes);
-    let declaration = "github-release = \"junegunn/fzf\"";
-    assert!(guide[0].contains(declaration));
-    let manifest = guide[0]
-        .replace("https://github.com", server.address())
-        .replace(
-            declaration,
-            &format!("{declaration}\ngithub-url = \"{}\"", server.address()),
-        );
+    use std::os::unix::fs::PermissionsExt as _;
 
+    let [intro, ..] = releases_guide();
+    let forge = ForgeServer::http_releases(vec![fzf_release("junegunn", "0.65.2", 101)]);
     let tree = Tree::new();
-    tree.write_manifest(&manifest);
+    assert!(intro.contains(r#"release = { repo = "junegunn/fzf" }"#));
+    tree.write_manifest(&on_loopback_forge(&forge, intro));
     let sync = |args: &[&str]| {
         let assertion = tree
             .batfiles()
@@ -271,69 +300,204 @@ fn the_releases_guide_installs_a_tool_and_follows_its_releases() {
         stderr_of(&assertion)
     };
     let integration = tree.home(".config/fzf/init.zsh");
-    let stderr = sync(&[]);
-    assert!(tree.home(".local/bin/fzf").is_symlink(), "{stderr}");
-    assert_eq!(
-        fs::read_to_string(&integration).expect("the shell integration"),
-        "# fzf 0.65.2 integration\n"
-    );
+    let installed = || fs::read_to_string(&integration).expect("the shell integration");
 
-    fs::remove_file(&integration).expect("the shell integration");
-    sync(&["--refresh-vars"]);
-    assert!(!integration.exists(), "fzf-shell ran with nothing new");
-
-    server.answer(latest, release("v0.66.0"));
-    sync(&["--refresh-vars"]);
-    assert_eq!(
-        fs::read_to_string(&integration).expect("the shell integration"),
-        "# fzf 0.66.0 integration\n"
-    );
-
-    let tree = Tree::new();
-    tree.write_manifest(guide[2]);
-    tree.batfiles()
+    let binary = tree.path("repo/remotes/fzf/fzf");
+    let link = tree.home(".local/bin/fzf");
+    let preview = tree
+        .batfiles()
+        .env("HOME", tree.path("home"))
         .args(["sync", "--dry-run"])
         .assert()
-        .success();
+        .failure();
+    let stderr = stderr_of(&preview);
+    let (arch, offset) = if cfg!(target_arch = "aarch64") {
+        ("arm64", 1)
+    } else {
+        ("amd64", 0)
+    };
+    assert!(
+        stderr.contains(&format!("fzf-0.65.2-linux_{arch}.tar.gz")),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("remote `fzf` is not materialized"),
+        "{stderr}"
+    );
+    assert!(!binary.exists() && !link.is_symlink() && !integration.exists());
+    assert!(!(101..=103).any(|id| forge.downloaded(id)));
+
+    let stderr = sync(&[]);
+    assert!(forge.downloaded(101 + offset));
+    let metadata = binary.metadata().expect("the installed fzf");
+    assert!(metadata.is_file());
+    assert_ne!(metadata.permissions().mode() & 0o111, 0);
+    assert!(link.is_symlink(), "{stderr}");
+    assert_eq!(fs::read_link(&link).expect("the fzf link"), binary);
+    assert_eq!(installed(), integration_of("junegunn", "0.65.2"));
+    let stamp = fs::read_to_string(tree.path("repo/remotes/fzf.batfiles-source"))
+        .expect("the remote's stamp");
+    assert!(stamp.contains("tag = \"v0.65.2\""), "{stamp}");
+    assert!(stamp.contains("kind = \"forge-digest\""), "{stamp}");
+
+    fs::write(&integration, "local edit").expect("mark the integration file");
+    forge.forget();
+    sync(&[]);
+    assert_eq!(installed(), "local edit", "fzf-shell ran with nothing new");
+    assert!(forge.asked().is_empty(), "{:?}", forge.asked());
+
+    forge.publish(fzf_release("junegunn", "0.66.0", 121));
+    sync(&[]);
+    assert_eq!(installed(), "local edit", "the cached release was not used");
+    sync(&["--refresh-remotes"]);
+    assert_eq!(installed(), integration_of("junegunn", "0.66.0"));
+
+    forge.forget();
+    fs::remove_file(&integration).expect("the shell integration");
+    sync(&["--refresh-remotes"]);
+    assert!(forge.downloaded(121 + offset));
+    assert_eq!(
+        installed(),
+        integration_of("junegunn", "0.66.0"),
+        "refetching the same release did not run fzf-shell"
+    );
+}
+
+/// Replace only the introductory remote, first with the migration's Linux pattern, then a pin.
+#[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[test]
+fn the_releases_guide_selects_a_linux_archive_and_pins_a_tag() {
+    let [intro, pattern, pinned, ..] = releases_guide();
+    assert!(pattern.contains("asset = \"fzf-*-linux_"), "{pattern}");
+    assert!(pinned.contains("tag = \"v0.65.2\""), "{pinned}");
+    let actions = &intro[intro.find("[[actions]]").expect("the guide's actions")..];
+    let forge = ForgeServer::http_releases(vec![fzf_release("junegunn", "0.65.2", 101)]);
+    forge.publish(fzf_release("junegunn", "0.66.0", 121));
+    let tree = Tree::new();
+    for (remote, version) in [(pattern, "0.66.0"), (pinned, "0.65.2")] {
+        tree.write_manifest(&format!("{}\n{actions}", on_loopback_forge(&forge, remote)));
+        tree.batfiles()
+            .env("HOME", tree.path("home"))
+            .arg("sync")
+            .assert()
+            .success();
+        assert_eq!(
+            fs::read_to_string(tree.home(".config/fzf/init.zsh")).expect("shell integration"),
+            integration_of("junegunn", version)
+        );
+    }
 }
 
 /// The releases guide's fork: a variable names the repository's owner, and a machine value
-/// switches it.
+/// switches it, and back again with the original's release from the cache and its archive
+/// downloaded again.
+#[cfg(unix)]
 #[test]
 fn the_releases_guide_follows_a_fork_named_by_a_variable() {
-    let guide = toml_blocks(include_str!("../../docs/guides/releases.md"), 3);
-    let release = |owner: &str, tag: &str| {
-        (
-            format!("/{owner}/fzf/releases/latest"),
-            Reply::Redirect {
-                status: 302,
-                location: format!("/{owner}/fzf/releases/tag/{tag}"),
-            },
-        )
-    };
-    let server = Server::serving(vec![
-        release("junegunn", "v0.65.2"),
-        release("my-fork", "v0.65.2-fork"),
+    let [_, _, _, fork, ..] = releases_guide();
+    let forge = ForgeServer::http_releases(vec![
+        fzf_release("junegunn", "0.65.2", 101),
+        fzf_release("my-fork", "0.65.3", 111),
     ]);
-    let declaration = "fzf_tag = { github-release = \"${fzf_owner}/fzf\" }";
-    assert!(guide[1].contains(declaration), "{}", guide[1]);
     let tree = Tree::new();
-    tree.write_manifest(&guide[1].replace(
-        declaration,
-        &format!(
-            "fzf_tag = {{ github-release = \"${{fzf_owner}}/fzf\", github-url = \"{}\" }}",
-            server.address()
-        ),
-    ));
-    let tag = |args: &[&str]| {
-        let assertion = tree
-            .batfiles()
-            .args(["vars", "eval", "${fzf_tag}"])
-            .args(args)
-            .assert()
-            .success();
-        stdout_of(&assertion)
+    tree.write_manifest(&on_loopback_forge(&forge, fork));
+    let fzf = || {
+        tree.batfiles().arg("sync").assert().success();
+        fs::read_to_string(tree.path("repo/remotes/fzf/fzf")).expect("the installed fzf")
     };
-    assert_eq!(tag(&[]), "v0.65.2\n");
-    assert_eq!(tag(&["--var", "fzf_owner=my-fork"]), "v0.65.2-fork\n");
+    let vars = |args: &[&str]| {
+        tree.batfiles().arg("vars").args(args).assert().success();
+    };
+
+    assert!(fzf().contains("junegunn fzf 0.65.2"));
+    vars(&["set", "fzf_owner", "my-fork"]);
+    assert!(fzf().contains("my-fork fzf 0.65.3"));
+    forge.forget();
+    vars(&["unset", "fzf_owner"]);
+    assert!(fzf().contains("junegunn fzf 0.65.2"));
+    let asked = forge.asked();
+    assert!(
+        asked
+            .iter()
+            .all(|asked| asked.target.contains("/releases/assets/")),
+        "the original's release was asked about again: {asked:?}"
+    );
+    // The original's amd64 and arm64 archives are assets 101 and 102.
+    assert!(
+        forge.downloaded(101) || forge.downloaded(102),
+        "the original's archive was not downloaded again"
+    );
+}
+
+/// The releases guide's private release: a forge with `credentials = "git"` sends the token a
+/// Git credential helper answers with. The forge's HTTPS fixture is Linux's.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_releases_guide_installs_a_private_release_with_a_token_from_git() {
+    use super::support::Authority;
+
+    const TOKEN: &str = "ghs_guide0token0value";
+    let [_, _, _, _, example, ..] = releases_guide();
+    assert!(example.starts_with("[forges.corp]\n"), "{example}");
+    assert!(example.contains("credentials = \"git\""), "{example}");
+    let remote = &example[example.find("[remotes.deploy]").expect("the remote")..];
+
+    let authority = Authority::fresh();
+    let deploy = b"#!/bin/sh\necho deploy\n";
+    let forge = ForgeServer::https_releases(
+        &authority,
+        vec![ForgeRelease::new(
+            "platform/deploy",
+            "v3.1",
+            vec![ForgeAsset::new(301, "deploy-linux-amd64", deploy)],
+        )],
+        TOKEN,
+    );
+    let tree = Tree::new();
+    tree.write_manifest(&format!("{}\n{remote}", forge.declaration("git")));
+    let bundle = tree.path("authority.pem");
+    fs::write(&bundle, authority.pem()).expect("the authority's certificate");
+    let config = tree.path("gitconfig");
+    fs::write(
+        &config,
+        format!(
+            "[credential]\n\thelper = \"!f() {{ cat >/dev/null; printf 'username=token\\\\npassword={TOKEN}\\\\n'; }}; f\"\n"
+        ),
+    )
+    .expect("a Git configuration");
+
+    tree.batfiles()
+        .arg("sync")
+        .env("SSL_CERT_FILE", &bundle)
+        .env_remove("SSL_CERT_DIR")
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read(tree.path("repo/remotes/deploy")).expect("the installed file"),
+        deploy
+    );
+    let bearer = format!("Bearer {TOKEN}");
+    for asked in forge.asked() {
+        assert_eq!(asked.authorization.as_deref(), Some(&*bearer), "{asked:?}");
+    }
+}
+
+/// The releases guide's migration: the `github-release` variable it replaces is refused by name,
+/// and the remote that replaces it is the guide's own example.
+#[test]
+fn the_releases_guide_migrates_a_release_variable_to_a_release_source() {
+    let [_, pattern, _, _, _, before, after] = releases_guide();
+    assert_eq!(after, pattern);
+
+    let tree = Tree::new();
+    tree.write_manifest(before);
+    let refused = tree.batfiles().args(["vars", "list"]).assert().failure();
+    assert!(
+        stderr_of(&refused).contains("unknown field `github-release`"),
+        "{}",
+        stderr_of(&refused)
+    );
+    tree.write_manifest(after);
+    tree.batfiles().args(["vars", "list"]).assert().success();
 }

@@ -407,18 +407,10 @@ fn remote(vars: &str) -> BareRepo {
 
 #[test]
 fn a_remote_command_case_needs_allow_dynamic_vars_only_when_chosen() {
-    let server = Server::serving(vec![(
-        "/o/r/releases/latest".to_owned(),
-        Reply::Redirect {
-            status: 302,
-            location: "/o/r/releases/tag/v7".to_owned(),
-        },
-    )]);
     let origin = remote(&format!(
         r#"pick = "value"
 chosen = {{ cases = [
   {{ when = "pick == 'command'", command = {} }},
-  {{ when = "pick == 'release'", github-release = "o/r", github-url = "{}" }},
   {{ value = "plain" }},
 ] }}
 
@@ -427,11 +419,9 @@ type = "create-dir"
 dest = "~/chosen-${{vars.chosen}}"
 "#,
         logged("../../runs", "remote", "ran"),
-        server.address()
     ));
     for (fields, pick, made, ran) in [
         ("", "value", "chosen-plain", false),
-        ("", "release", "chosen-v7", false),
         ("", "command", "chosen-", false),
         ("allow-dynamic-vars = true\n", "command", "chosen-ran", true),
     ] {

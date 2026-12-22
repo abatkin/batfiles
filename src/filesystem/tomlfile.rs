@@ -30,6 +30,32 @@ pub(crate) fn read_or_default<T: DeserializeOwned + Default>(path: &Path) -> Res
     }
 }
 
+/// Like [`read_or_default`], but report a parse error's position without quoting the document.
+pub(crate) fn read_or_default_without_excerpt<T: DeserializeOwned + Default>(
+    path: &Path,
+) -> Result<T, Error> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(error) => return Err(Error::reading(path)(error)),
+    };
+    toml::from_str(&text).map_err(|mut source| {
+        source.set_input(None);
+        let path = path.to_path_buf();
+        let Some(prefix) = source.span().and_then(|span| text.get(..span.start)) else {
+            return Error::Parse { path, source };
+        };
+        let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+        let column = prefix.chars().rev().take_while(|&c| c != '\n').count() + 1;
+        Error::ParseAt {
+            path,
+            line,
+            column,
+            source: Box::new(source),
+        }
+    })
+}
+
 /// Serialize and atomically replace a document, creating missing parents.
 /// Existing permissions are applied before writing content. Cleanup is
 /// best-effort; no fsync or lock is used.

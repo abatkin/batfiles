@@ -1,6 +1,6 @@
 //! Loopback HTTPS servers with certificates from a fresh private certificate authority.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::Write as _;
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,6 +13,8 @@ use rustls::crypto::aws_lc_rs::{self, kx_group};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{NamedGroup, ServerConfig, ServerConnection, StreamOwned};
 use time::OffsetDateTime;
+
+use super::http::{Answer, Request, respond};
 
 /// The host every certificate is issued for, and the one a fixture URL names.
 const HOST: &str = "localhost";
@@ -106,8 +108,8 @@ pub(crate) enum Groups {
     Classical,
 }
 
-/// A loopback HTTPS server answering one path with one body, which records the key exchange group
-/// of every handshake it completes.
+/// A loopback HTTPS server, which records the key exchange group of every handshake it
+/// completes.
 pub(crate) struct HttpsServer {
     address: String,
     negotiated: Arc<Mutex<Vec<NamedGroup>>>,
@@ -120,6 +122,23 @@ impl HttpsServer {
         groups: Groups,
         path: &'static str,
         body: &[u8],
+    ) -> Self {
+        let body = body.to_vec();
+        Self::answering(authority, groups, move |request| {
+            if request.target == path {
+                (200, body.clone())
+            } else {
+                (404, b"no such file\n".to_vec())
+            }
+        })
+    }
+
+    /// Answer each request with what `answer` gives for it, with a certificate `authority`
+    /// issues for `localhost`.
+    pub(crate) fn answering(
+        authority: &Authority,
+        groups: Groups,
+        answer: impl Fn(&Request) -> Answer + Send + 'static,
     ) -> Self {
         let mut provider = aws_lc_rs::default_provider();
         if let Groups::Classical = groups {
@@ -140,11 +159,10 @@ impl HttpsServer {
         let negotiated = Arc::new(Mutex::new(Vec::new()));
         {
             let negotiated = Arc::clone(&negotiated);
-            let body = body.to_vec();
             // Serve until the test process exits.
             std::thread::spawn(move || {
                 for socket in listener.incoming().flatten() {
-                    serve(&config, socket, path, &body, &negotiated);
+                    serve(&config, socket, &answer, &negotiated);
                 }
             });
         }
@@ -169,8 +187,7 @@ impl HttpsServer {
 fn serve(
     config: &Arc<ServerConfig>,
     mut socket: TcpStream,
-    path: &str,
-    body: &[u8],
+    answer: &impl Fn(&Request) -> Answer,
     negotiated: &Mutex<Vec<NamedGroup>>,
 ) {
     let _ = socket.set_read_timeout(Some(IDLE));
@@ -189,33 +206,8 @@ fn serve(
             .push(group.name());
     }
 
-    let mut stream = BufReader::new(StreamOwned::new(connection, socket));
-    let mut request = String::new();
-    if stream.read_line(&mut request).is_err() {
-        return;
-    }
-    // The headers, which nothing here needs.
-    loop {
-        let mut header = String::new();
-        match stream.read_line(&mut header) {
-            Ok(0) | Err(_) => return,
-            Ok(_) if header == "\r\n" => break,
-            Ok(_) => {}
-        }
-    }
-    let wanted = request.split(' ').nth(1) == Some(path);
-    let (status, body) = if wanted {
-        ("200 OK", body)
-    } else {
-        ("404 Not Found", &b"no such file\n"[..])
-    };
-    let stream = stream.get_mut();
-    let _ = write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = stream.write_all(body);
+    let mut stream = StreamOwned::new(connection, socket);
+    respond(&mut stream, answer);
     stream.conn.send_close_notify();
     let _ = stream.flush();
 }
