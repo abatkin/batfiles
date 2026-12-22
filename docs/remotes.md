@@ -215,7 +215,7 @@ them because it cannot verify byte order and ABI compatibility.
 
 Anything still tied fails, listing the tied assets, and so does a release where
 nothing fits, listing every asset. If the name gives too little information
-or uses an unfamiliar platform label, check the publisher’s build list and
+or uses an unfamiliar platform label, check the publisher's build list and
 set `asset` in the release table to bypass host inference. Use an exact name
 such as `asset = "jq-linux-amd64"` or a glob matching exactly one asset.
 

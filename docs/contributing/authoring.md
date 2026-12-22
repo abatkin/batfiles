@@ -46,7 +46,7 @@ moved document, including examples and edge cases, and update its owner in
 | Material | Reader's question | Reference |
 | --- | --- | --- |
 | Commands, selection, output, dry-run, failure handling | What does this invocation do? | [Shared command rules](../cmdline.md), [command pages](../commands/sync.md) |
-| Manifest schema, actions, clone lists | How do I declare it? | [Repository format](../repoformat.md), [action pages](../actions/copy.md) |
+| Manifest schema, actions, clone lists | How do I declare it? | [Manifest and actions](../repoformat.md), [action pages](../actions/copy.md) |
 | Remotes, releases, forges | How do I bring external content into the repository? | [Remotes and forges](../remotes.md) |
 | Variables, conditions, expressions, templates | How do I vary a manifest by machine? | [Variables, conditions and templates](../variables.md) |
 | Locations, environment, precedence, dynamic execution | Where does this value come from? | [Environment](../environment.md) |

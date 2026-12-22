@@ -1,4 +1,4 @@
-# Batfiles repository format
+# Manifest and actions
 
 Manifest syntax and action fields. Start with the [README example](https://github.com/abatkin/batfiles/blob/main/README.md#example).
 
@@ -15,7 +15,7 @@ Other files matter only when an action references them. Batfiles owns generated
 
 The **leaf repository** is selected by [location precedence](environment.md#location-selection).
 A remote's manifest is optional until an [`include-remote`](actions/include-remote.md#include-remote)
-asks to read it. See [how batfiles handles an included manifest’s own remotes](actions/include-remote.md#an-included-manifests-own-remotes).
+asks to read it. See [how batfiles handles an included manifest's own remotes](actions/include-remote.md#an-included-manifests-own-remotes).
 
 ## Reading the manifest
 
