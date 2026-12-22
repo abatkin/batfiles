@@ -1,23 +1,20 @@
 # Install a tool from GitHub releases
 
-Many tools publish their builds as GitHub release assets. A file or archive
-remote with a [`release`](../repoformat.md#release-sources) follows a
-repository's releases: `sync` asks GitHub for the latest release, picks the
-asset you name, verifies its bytes, and installs it. A new release arrives on a
-later `sync` with no edit to your manifest.
-
-The example installs [fzf](https://github.com/junegunn/fzf) on Linux, on
-`x86_64` or `aarch64`, links it onto your `PATH`, and regenerates its shell
-integration whenever it changes. The link is a symlink action, which needs
-Unix. Asset names differ from project to project; look at a release's assets to
-see how yours spells its operating system and architecture.
+Install [fzf](https://github.com/junegunn/fzf) on Linux and keep it up to
+date with `batfiles sync`. This example uses a Unix symlink and assumes
+`~/.local/bin` is on your `PATH`. The command runs under `sh` and writes
+Zsh integration. Make sure `$HOME` points to the home directory batfiles
+uses so the command finds the symlink.
 
 ## Declare the release
+
+Add this [archive remote](../repoformat.md#release-sources) and its actions
+to `batfiles.toml`:
 
 ```toml
 [remotes.fzf]
 type = "archive"
-release = { repo = "junegunn/fzf", asset = "fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz" }
+release = { repo = "junegunn/fzf" }
 
 [[actions]]
 type = "symlink"
@@ -31,51 +28,60 @@ command = "mkdir -p ~/.config/fzf && ~/.local/bin/fzf --zsh > ~/.config/fzf/init
 trigger = { after = "@fzf" }
 ```
 
-`repo` names the repository as `OWNER/REPO`. With no `tag`, the remote follows
-the latest release, which is never a draft or a prerelease. `asset` matches
-exactly one of the release's assets by name. fzf names its Linux builds like
-`fzf-0.65.2-linux_amd64.tar.gz`: the `*` stands for the version, so the pattern
-fits every release, and the dictionary translates batfiles'
-[`facts.arch`](../environment.md#host-facts) into fzf's `amd64` or `arm64`. On
-any other architecture the template fails and `sync` stops before it installs
-anything. Leave `asset` out to let batfiles
-[choose a build for the host](../repoformat.md#selecting-an-asset-for-the-host)
-from its name; name it when the choice must not change.
-
-The `run` action follows the remote, so its command runs whenever the remote
-is fetched: on the first `sync`, whenever a new release is installed, and
-whenever `sync --refresh-remotes` fetches it again, even when the release has
-not changed.
+With just `repo = "OWNER/REPO"`, batfiles follows the latest release
+(excluding drafts and prereleases) and chooses an archive for the host.
+On Linux x86-64, it selected fzf's `linux_amd64.tar.gz` build. Batfiles
+infers compatibility from filenames, so check the selection in the preview.
+See [how batfiles ranks assets](../repoformat.md#selecting-an-asset-for-the-host).
 
 ## Install and upgrade
 
+Run these commands one at a time. On a fresh install, the dry run shows
+which archive it would extract, then exits with a `not materialized` error.
+It skips the download, so the symlink source `@fzf/fzf` does not exist yet.
+Check the filename, then continue with `batfiles sync`.
+
 ```sh
+batfiles sync --dry-run
 batfiles sync
-```
-
-The first `sync` [resolves the release](../repoformat.md#resolving-a-release)
-through GitHub's API, downloads the asset, checks it, unpacks it under
-`remotes/fzf`, links `~/.local/bin/fzf`, and runs `fzf-shell`. The remote's
-[stamp](../state.md#materialization-stamps), `remotes/fzf.batfiles-source`,
-records the release and asset it installed and what verified them.
-
-What GitHub answered is kept in the [release
-cache](../state.md#releasestoml-release-cache) for a day, so later runs ask
-nothing until it is stale; while the asset is the one installed, `sync`
-[keeps the materialization](../repoformat.md#materialization) and `fzf-shell`
-does not run. Once the cache is stale, `sync` asks again; when a new release
-has been published, it installs that release's asset and runs `fzf-shell`
-again. To check for a new release now, rather than waiting out the day:
-
-```sh
+batfiles sync
 batfiles sync --refresh-remotes
 ```
 
-[`--refresh-remotes`](../commands/sync.md#sync) asks GitHub again and fetches
-the asset again even if nothing changed, so `fzf-shell` runs again too, and it
-fails if GitHub cannot be asked.
-Without it, a `sync` that cannot reach GitHub keeps what is installed and warns
-with the age of the answer it used.
+1. The first `sync` downloads and verifies the archive, unpacks it under
+   `remotes/fzf`, and links `~/.local/bin/fzf` to the executable. The
+   `fzf-shell` command creates the configuration directory and writes the
+   output of `fzf --zsh` to `~/.config/fzf/init.zsh`, replacing any previous
+   contents. The [stamp](../state.md#materialization-stamps) at
+   `remotes/fzf.batfiles-source` records the release, asset and verification.
+2. The second `sync` uses the [cached answer](../state.md#releasestoml-release-cache),
+   keeps the installation and skips `fzf-shell`. After a day, `sync` checks
+   again. If a new release is available, it installs the new archive and
+   regenerates the integration file.
+3. [`--refresh-remotes`](../commands/sync.md#sync) checks immediately and
+   refetches the archive. The [trigger](../actions/run.md#triggers) fires
+   again even if the asset is unchanged. If GitHub is unreachable, a forced
+   refresh fails. An ordinary `sync` can keep the installed release and warns
+   you how old the cached answer is.
+
+## Choose a Linux archive explicitly
+
+To restrict the choice to fzf's Linux archive names, replace only the
+`[remotes.fzf]` block above and keep both actions:
+
+```toml
+[remotes.fzf]
+type = "archive"
+release = { repo = "junegunn/fzf", asset = "fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz" }
+```
+
+`tag` pins a release. `asset` selects a file within that release or the latest
+one if you omit `tag`. An explicit pattern takes over platform selection and
+must match exactly one asset. Check the project's filenames before writing it.
+Here `*` matches the version in names like `fzf-0.65.2-linux_amd64.tar.gz`.
+The dictionary translates [`facts.arch`](../environment.md#host-facts) from
+`x86_64` to `amd64` or `aarch64` to `arm64`. Other architectures fail during
+template expansion. The pattern always requests Linux, even on another OS.
 
 ## How the asset is checked
 
@@ -230,8 +236,6 @@ them; delete them or leave them.
 ## Caveats
 
 - "Latest" skips drafts and prereleases, and nothing yet follows a prerelease.
-- A dry run asks the forge for the release's metadata, though it downloads
-  nothing, to report what `sync` would do.
 - An asset deleted after it was resolved fails to download until the release
   is resolved again; `sync --refresh-remotes` does that at once.
 
