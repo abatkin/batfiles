@@ -21,7 +21,9 @@ want to select them individually.
 | Run a command | [run](../actions/run.md) | As its trigger says |
 
 Copies and downloads are *seeds*: after installation, the local content is
-allowed to diverge. A seed's ordinary run does not compare or overwrite it.
+allowed to diverge. A seed's ordinary run does not compare or overwrite it,
+unless you give the action another [trigger](../triggers.md#what-a-due-file-action-does):
+`trigger = "always"` keeps the destination current on every sync.
 
 ## Seed an editable configuration
 
@@ -143,7 +145,7 @@ trigger = { after = "mise" }
 The command runs on the first sync, and after that only when the download is
 installed or replaced, including by `--refresh-content`. A leading `~/` in the
 program reaches it even before `~/.local/bin` is on `PATH`. Other
-[triggers](../actions/run.md#triggers) run a command every time, only at
+[triggers](../triggers.md#triggers) run a command every time, only at
 bootstrap, once, or on an interval. Batfiles records each success in
-[`runs.toml`](../state.md#runstoml-run-action-history); use
+[`runs.toml`](../state.md#runstoml-action-history); use
 `batfiles apply-action --id mise-install` to run it again regardless.

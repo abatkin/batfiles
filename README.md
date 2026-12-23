@@ -117,11 +117,12 @@ Supported actions: `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `
 | --- | --- |
 | Link files or directories | `symlink`; `symlink-dir` links direct children |
 | Seed editable content | `copy`, `copy-dir`; `--refresh-content` rebuilds seeds |
+| Keep a copy or download current, or check it once, on a schedule, or after something changes | A [`trigger`](docs/triggers.md) on `copy`, `copy-dir`, `fetch-file`, or `fetch-archive` |
 | Create a directory | `create-dir` |
 | Download content | `fetch-file`, `fetch-archive`, with optional SHA-256 verification |
 | Manage repositories or plugin lists | `git-clone`, `git-clone-list` |
 | Compose repositories | `[remotes]` supplies content; `include-remote` includes actions |
-| Run a command once, on a schedule, or after something changes | `run`, with its success recorded in [`runs.toml`](docs/state.md#runstoml-run-action-history) |
+| Run a command once, on a schedule, or after something changes | `run`, with its success recorded in [`runs.toml`](docs/state.md#runstoml-action-history) |
 | Choose content per machine | Groups, persistent disables, run-only skips, variables and conditions |
 | Vary paths and URLs per machine | [Templates](docs/variables.md#templates) such as `dest = "~/.cache/${facts.os}"` |
 | Build one value from others | [`[vars]` values](docs/variables.md#variables) are templates too, such as `email = "me@${profile}.example.com"` |

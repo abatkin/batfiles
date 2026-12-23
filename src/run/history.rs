@@ -1,6 +1,6 @@
 //! `runs.toml`: the generation of each writing run, when each action and remote last changed,
-//! and when each stateful `run` action last succeeded.
-//! See [`docs/state.md`](../../docs/state.md#runstoml-run-action-history).
+//! and when each action whose trigger keeps state last succeeded.
+//! See [`docs/state.md`](../../docs/state.md#runstoml-action-history).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -37,10 +37,10 @@ pub(crate) struct RunHistory {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) struct ActionEntry {
-    /// When the command last exited 0. `None` means never.
+    /// When the action last succeeded. `None` means never.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_success: Option<Timestamp>,
-    /// The generation of the command's last success. `None` means `after` treats it as never
+    /// The generation of the action's last success. `None` means `after` treats it as never
     /// having succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub success_generation: Option<Generation>,
@@ -59,7 +59,7 @@ struct RemoteEntry {
 }
 
 impl ActionEntry {
-    /// How long ago the command last succeeded, as of `now`, or `None` if it never has. A success
+    /// How long ago the action last succeeded, as of `now`, or `None` if it never has. A success
     /// recorded in the future is age zero.
     pub fn age(&self, now: Timestamp) -> Option<Duration> {
         self.last_success
@@ -248,7 +248,7 @@ impl RecordedRuns {
         match self.history.save(&self.path) {
             Ok(()) => self.dirty = false,
             Err(error) => reporter.warn(&format!(
-                "{error}; this run's changes and successes are not recorded, so commands \
+                "{error}; this run's changes and successes are not recorded, so actions \
                  waiting on them may not run, and others may run again"
             )),
         }

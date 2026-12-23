@@ -714,44 +714,6 @@ fn something_at_the_staging_path_is_named_rather_than_removed() {
     );
 }
 
-/// Incomplete copies must not expose broader permissions than their source.
-#[cfg(unix)]
-#[test]
-fn a_copy_is_never_readable_by_more_people_than_its_source() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let tree = Tree::new();
-    let private = tree.path("repo/seed");
-    tree.repo_file("seed/held/token", "secret\n");
-    // The read-only child prevents cleanup, leaving staging permissions inspectable after
-    // failure.
-    let held = private.join("held");
-    fs::set_permissions(&held, fs::Permissions::from_mode(0o555)).expect("a read-only source");
-    // Sorted after `held`, so the copy stops with the secret already written.
-    std::os::unix::fs::symlink("/nowhere", private.join("z-link")).expect("a link");
-    fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).expect("a private source");
-    tree.write_manifest(&one_copy("seed", "~/.private"));
-
-    tree.batfiles().arg("sync").assert().failure().code(1);
-
-    let leftover = tree.home(".private.batfiles-incomplete");
-    let mode = fs::metadata(&leftover)
-        .expect("the leftover")
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(
-        format!("{mode:o}"),
-        "700",
-        "an incomplete copy of a private directory was left reachable by anyone"
-    );
-
-    // Restore permissions for temporary-directory cleanup.
-    for path in [&held, &leftover.join("held")] {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("writable again");
-    }
-}
-
 /// Keep an existing destination that resolves into the source.
 #[cfg(unix)]
 #[test]
@@ -781,47 +743,41 @@ fn a_destination_resolving_into_the_source_is_kept_rather_than_refused() {
     assert!(tree.home("later-action-ran").is_dir());
 }
 
-/// A failed copy must leave its destination absent even if staging cleanup fails.
+/// A read-only directory already staged must not keep a failed copy from being retried.
 #[cfg(unix)]
 #[test]
-fn a_copy_that_fails_leaves_no_destination_even_when_it_cannot_clean_up() {
+fn a_copy_that_fails_cleans_up_a_read_only_directory_and_can_be_retried() {
     use std::os::unix::fs::PermissionsExt;
 
     let tree = Tree::new();
     tree.repo_file("seed/a-dir/inner", "x\n");
     // Sorted after `a-dir`, so the read-only copy already exists when this
     // stops the run.
-    std::os::unix::fs::symlink("/nowhere", tree.path("repo/seed/b-link")).expect("a link");
+    let link = tree.path("repo/seed/b-link");
+    std::os::unix::fs::symlink("/nowhere", &link).expect("a link");
     let read_only = tree.path("repo/seed/a-dir");
     fs::set_permissions(&read_only, fs::Permissions::from_mode(0o555)).expect("a read-only source");
     tree.write_manifest(&one_copy("seed", "~/.seed"));
 
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
-    assert!(
-        fs::symlink_metadata(tree.home(".seed")).is_err(),
-        "a partial copy was left where the next run would keep it"
-    );
-    assert!(
-        stderr_of(&assertion).contains("could not remove the incomplete work"),
-        "the leftover was not reported:\n{}",
-        stderr_of(&assertion)
-    );
+    for left in [".seed", ".seed.batfiles-incomplete"] {
+        assert!(
+            fs::symlink_metadata(tree.home(left)).is_err(),
+            "`{left}` was left behind:\n{}",
+            stderr_of(&assertion)
+        );
+    }
 
-    let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
-    assert!(
-        stderr_of(&assertion).contains("something is already at"),
-        "the second run did not name what was in the way:\n{}",
-        stderr_of(&assertion)
-    );
-    assert!(
-        fs::symlink_metadata(tree.home(".seed")).is_err(),
-        "the destination appeared on the second run"
-    );
+    fs::remove_file(&link).expect("the cause fixed");
+    tree.batfiles().arg("sync").assert().success();
+    let installed = tree.home(".seed/a-dir");
+    let mode = fs::metadata(&installed).expect("the copy").permissions();
+    assert_eq!(mode.mode() & 0o777, 0o555);
 
     // Restore permissions for temporary-directory cleanup.
-    fs::set_permissions(&read_only, fs::Permissions::from_mode(0o755)).expect("the source back");
-    let leftover = tree.home(".seed.batfiles-incomplete/a-dir");
-    fs::set_permissions(&leftover, fs::Permissions::from_mode(0o755)).expect("the leftover back");
+    for path in [&read_only, &installed] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("writable again");
+    }
 }
 
 /// Keep a destination symlink and leave its target unchanged.

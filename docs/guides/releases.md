@@ -59,7 +59,7 @@ batfiles sync --refresh-remotes
    again. If a new release is available, it installs the new archive and
    regenerates the integration file.
 3. [`--refresh-remotes`](../commands/sync.md#sync) checks immediately and
-   refetches the archive. The [trigger](../actions/run.md#triggers) fires
+   refetches the archive. The [trigger](../triggers.md#triggers) fires
    again even if the asset is unchanged. If GitHub is unreachable, a forced
    refresh fails. An ordinary `sync` can keep the installed release and warns
    you how old the cached answer is.
@@ -106,8 +106,9 @@ whenever its release resolves to a different asset, so it follows the releases.
 [`fetch-archive`](../actions/fetch-archive.md) and
 [`fetch-file`](../actions/fetch-file.md) actions take a URL rather than a
 release, and are *seeds*: once installed, they are kept until
-[`--refresh-content`](../safety.md#refreshing-seeds) reinstalls every seed. Use
-a remote for a tool you want kept current.
+[`--refresh-content`](../safety.md#refreshing-seeds) or their own
+[trigger](../triggers.md#what-a-due-file-action-does) refreshes them, from the
+same URL. Use a remote for a tool you want kept current.
 
 ## Pin an exact tag
 

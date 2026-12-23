@@ -23,6 +23,7 @@ Unreleased, with the build it needs. Check your installed version with
 | Compose repositories | [Guide](guides/composition.md), [Remotes](remotes.md#remotes), [include-remote](actions/include-remote.md#include-remote) |
 | Vary values and paths by machine | [Variables](variables.md#variables), [cases](variables.md#variables-chosen-by-case), [templates](variables.md#templates) |
 | Configure locations and overrides | [Environment](environment.md), [variable precedence](environment.md#variable-precedence) |
+| Choose when an action does its work | [Triggers](triggers.md) |
 | Choose actions and refresh content | [Guide](guides/content.md), [Installation safety](safety.md) |
 | Install a tool from GitHub releases and keep it current | [Guide](guides/releases.md), [release sources](remotes.md#release-sources) |
 | Diagnose unexpected behavior | [Troubleshooting](guides/troubleshooting.md) |

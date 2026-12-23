@@ -226,9 +226,16 @@ pub(crate) enum ManifestError {
         value: String,
     },
 
-    /// A `run` action whose trigger keeps state, without the `id` that state is kept under.
+    /// A `run` action triggered by a missing destination, which it does not have.
     #[error(
-        "{record}: a `{trigger}` trigger records when the command last succeeded under the \
+        "{record}: a `run` action has no destination that could be missing, so its trigger cannot \
+         be `missing`"
+    )]
+    MissingTriggerOnRun { record: DeclarationName },
+
+    /// An action whose trigger keeps state, without the `id` that state is kept under.
+    #[error(
+        "{record}: a `{trigger}` trigger records when the action last succeeded under the \
          action's address, so the action needs an `id`"
     )]
     StatefulTriggerWithoutId {
@@ -274,7 +281,7 @@ pub(crate) enum ManifestError {
         remote: ItemId,
     },
 
-    /// An included `run` action following a remote.
+    /// An included action following a remote.
     #[error(
         "{record}: `after` names `@{remote}`, which an included action may not do; remote \
          references belong to the leaf repository"
@@ -543,16 +550,9 @@ pub(super) fn check_template(
     }
 }
 
-/// Check a `run` action: its command parses, a stateful trigger has an `id` to keep state under,
-/// and each `after` target is an action declared earlier, at `positions`, or a remote in
-/// `remotes` that a [`ReadAs::Leaf`] manifest declares.
-pub(super) fn check_run(
-    action: &RunAction,
-    record: &DeclarationName,
-    positions: &BTreeMap<&ItemId, usize>,
-    remotes: &BTreeMap<ItemId, Remote>,
-    read_as: ReadAs,
-) -> Result<(), ManifestError> {
+/// Check a `run` action: its command, directory, and environment parse, and its trigger is not
+/// `missing`.
+pub(super) fn check_run(action: &RunAction, record: &DeclarationName) -> Result<(), ManifestError> {
     for part in action.command.parts() {
         check_template(part, "command", ValueRule::Text, record)?;
     }
@@ -560,18 +560,37 @@ pub(super) fn check_run(
     for value in action.env.values() {
         check_template(value, "env", ValueRule::Text, record)?;
     }
-    if action.trigger.keeps_state() && action.id.is_none() {
-        return Err(ManifestError::StatefulTriggerWithoutId {
+    if let Trigger::Missing = action.trigger {
+        return Err(ManifestError::MissingTriggerOnRun {
             record: record.clone(),
-            trigger: action.trigger.kind(),
         });
     }
-    let Trigger::After(targets) = &action.trigger else {
+    Ok(())
+}
+
+/// Check the `trigger` of the action `id`: a stateful one has an `id` to keep state under, and
+/// each `after` target is an action declared earlier, at `positions`, or a remote in `remotes`
+/// that a [`ReadAs::Leaf`] manifest declares.
+pub(super) fn check_trigger(
+    trigger: &Trigger,
+    id: Option<&ItemId>,
+    record: &DeclarationName,
+    positions: &BTreeMap<&ItemId, usize>,
+    remotes: &BTreeMap<ItemId, Remote>,
+    read_as: ReadAs,
+) -> Result<(), ManifestError> {
+    if trigger.keeps_state() && id.is_none() {
+        return Err(ManifestError::StatefulTriggerWithoutId {
+            record: record.clone(),
+            trigger: trigger.kind(),
+        });
+    }
+    let Trigger::After(targets) = trigger else {
         return Ok(());
     };
     for target in targets {
         match target {
-            AfterTarget::Action(target) if action.id.as_ref() == Some(target) => {
+            AfterTarget::Action(target) if id == Some(target) => {
                 return Err(ManifestError::AfterTargetSelf {
                     record: record.clone(),
                     target: target.clone(),

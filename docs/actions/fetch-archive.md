@@ -1,6 +1,7 @@
 # `fetch-archive`
 
-Declares one archive downloaded and unpacked at a destination where nothing is.
+Declares one archive downloaded and unpacked at a destination where nothing is,
+or kept current there.
 
 ```toml
 [[actions]]
@@ -20,11 +21,14 @@ archive-root = "*"
 | `include`      | glob or list | no | Entries to unpack, by their path once the root is stripped; absent, every entry. See [entry filters](../repoformat.md#entry-filters). |
 | `exclude`      | glob or list | no | Entries not to unpack.                                                 |
 | `executable`   | glob or list | no | Files to make executable, by their path once the root is stripped.     |
+| `trigger` | [trigger](../triggers.md#triggers) | no | When the destination is checked. Defaults to `"missing"`, which seeds only a vacant one. |
 
 The shared [transfer](../repoformat.md#the-transfer-both-fetching-actions-share) supplies the
 archive. The [seed policy](../safety.md#seeds-do-not-replace-and-so-do-not-refuse)
 installs one whole directory: an occupied `dest`, including one an earlier
-`create-dir` made, causes no request. [Refresh](../safety.md#refreshing-seeds)
+`create-dir` made, causes no request unless it is
+[refreshed](../safety.md#refreshing-seeds), by option or by a
+[trigger](../triggers.md#what-a-due-file-action-does) that is due. Refresh
 replaces the whole tree. Extraction follows [archive safety](../safety.md#archive-extraction),
 [permissions](../safety.md#installed-permissions), and staged publication.
 

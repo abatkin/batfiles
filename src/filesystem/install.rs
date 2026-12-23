@@ -35,23 +35,34 @@ pub(crate) struct SeedDescription<'a> {
 }
 
 /// What seeding needs from the run: the conflict policy, mode, and reporter for a destination
-/// in the way, the repository whose links count as managed, and whether `--refresh-content`
-/// reinstalls a destination that is already occupied.
+/// in the way, the repository whose links count as managed, and whether an occupied destination
+/// is compared with the seed and reinstalled where it differs.
 pub(crate) struct Seeding<'a> {
     pub resolver: ConflictResolver<'a>,
     pub repository: &'a RepositoryRoot,
     pub refresh_content: bool,
 }
 
+/// What seeding one destination came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SeedOutcome {
+    /// The seed was installed or replaced, or in a dry run would be.
+    Installed,
+    /// The destination was compared with the seed and already held it.
+    Matched,
+    /// The destination, or a conflict in the way of its parents, was left as it was, without
+    /// being compared or despite differing.
+    Kept,
+}
+
 /// Seed a file using `fill`, which receives the open staging file and its path for diagnostics.
 /// Call `fill` only in perform mode. On error, do not publish and attempt staging cleanup.
-/// Return whether the seed was installed or replaced, or in a dry run would be.
 pub(crate) fn seed_file(
     seed: SeedDescription<'_>,
     dest: &Path,
     seeding: &Seeding<'_>,
     fill: impl FnOnce(fs::File, &Path) -> Result<(), Error>,
-) -> Result<bool, Error> {
+) -> Result<SeedOutcome, Error> {
     seed_content(
         seed,
         ContentKind::File,
@@ -63,14 +74,13 @@ pub(crate) fn seed_file(
 }
 
 /// Seed a directory using `fill`, which receives the staging directory path. Call `fill` only
-/// in perform mode. On error, do not publish and attempt staging cleanup. Return whether the
-/// seed was installed or replaced, or in a dry run would be.
+/// in perform mode. On error, do not publish and attempt staging cleanup.
 pub(crate) fn seed_directory(
     seed: SeedDescription<'_>,
     dest: &Path,
     seeding: &Seeding<'_>,
     fill: impl FnOnce(&Path) -> Result<(), Error>,
-) -> Result<bool, Error> {
+) -> Result<SeedOutcome, Error> {
     seed_content(
         seed,
         ContentKind::Directory,
@@ -84,7 +94,7 @@ pub(crate) fn seed_directory(
 /// Build and publish a seed, keeping occupied destinations unless content refresh is enabled.
 /// Check source containment and create missing parents before staging. `make` creates the
 /// staging node and `fill` populates it. Dry runs report intent without creating content or
-/// parents. Return whether the seed was installed or replaced.
+/// parents.
 fn seed_content<T>(
     seed: SeedDescription<'_>,
     kind: ContentKind,
@@ -92,7 +102,7 @@ fn seed_content<T>(
     seeding: &Seeding<'_>,
     make: impl FnOnce(&Path) -> io::Result<T>,
     fill: impl FnOnce(T, &Path) -> Result<(), Error>,
-) -> Result<bool, Error> {
+) -> Result<SeedOutcome, Error> {
     let resolver = &seeding.resolver;
     let (mode, reporter) = (resolver.mode(), resolver.reporter());
     // Skip rebuilding occupied seeds under `--no-overwrite`.
@@ -101,7 +111,7 @@ fn seed_content<T>(
         Occupancy::Vacant => None,
         _ if !refreshing => {
             report_kept(dest, mode, reporter);
-            return Ok(false);
+            return Ok(SeedOutcome::Kept);
         }
         Occupancy::Replaceable { .. } => Some(OccupiedDestination::Replaceable),
         Occupancy::Unmanaged(found) => Some(OccupiedDestination::Unmanaged(found)),
@@ -114,18 +124,19 @@ fn seed_content<T>(
             if let Some(source) = seed.source {
                 paths::refuse_setting_aside_a_source(source, dest)?;
             }
-            if !refresh_seed(kind, dest, existing, resolver, make, fill)? {
-                return Ok(false);
+            let outcome = refresh_seed(kind, dest, existing, resolver, make, fill)?;
+            if outcome != SeedOutcome::Installed {
+                return Ok(outcome);
             }
             Verb::Refresh
         }
         None => {
             if !directory::create_parents(dest, resolver)? {
-                return Ok(false);
+                return Ok(SeedOutcome::Kept);
             }
             if mode.writes() && !build_and_publish(kind, dest, reporter, make, fill)? {
                 report_kept(dest, mode, reporter);
-                return Ok(false);
+                return Ok(SeedOutcome::Kept);
             }
             seed.verb
         }
@@ -136,7 +147,7 @@ fn seed_content<T>(
         dest.display(),
         seed.origin
     ));
-    Ok(true)
+    Ok(SeedOutcome::Installed)
 }
 
 /// What a refresh finds at an occupied seed destination.
@@ -154,7 +165,7 @@ fn report_kept(dest: &Path, mode: RunMode, reporter: &Reporter) {
     );
 }
 
-/// Rebuild content and replace `dest` if it differs, returning whether replacement occurred.
+/// Rebuild content and replace `dest` if it differs, unless the conflict policy keeps it.
 /// Resolve conflicts only after the new content is complete. Dry runs build nothing and report
 /// a possible replacement without comparing content.
 fn refresh_seed<T>(
@@ -164,10 +175,14 @@ fn refresh_seed<T>(
     resolver: &ConflictResolver<'_>,
     make: impl FnOnce(&Path) -> io::Result<T>,
     fill: impl FnOnce(T, &Path) -> Result<(), Error>,
-) -> Result<bool, Error> {
+) -> Result<SeedOutcome, Error> {
     let (mode, reporter) = (resolver.mode(), resolver.reporter());
+    let settled = |replaced| match replaced {
+        true => SeedOutcome::Installed,
+        false => SeedOutcome::Kept,
+    };
     if !mode.writes() {
-        return settle(dest, existing, resolver, || Ok(()));
+        return settle(dest, existing, resolver, || Ok(())).map(settled);
     }
     with_staging(dest, kind, reporter, make, |node, staging| {
         fill(node, staging)?;
@@ -175,11 +190,12 @@ fn refresh_seed<T>(
             && same_content(staging, dest)?
         {
             reporter.detail(1, &format!("unchanged {}", dest.display()));
-            return Ok(false);
+            return Ok(SeedOutcome::Matched);
         }
         settle(dest, existing, resolver, || {
             publish_vacated(staging, kind, dest)
         })
+        .map(settled)
     })
 }
 
@@ -220,7 +236,8 @@ fn same_content(built: &Path, existing: &Path) -> Result<bool, Error> {
     }
     if ours.is_symlink() {
         let target = |path: &Path| fs::read_link(path).map_err(Error::reading(path));
-        return Ok(target(built)? == target(existing)?);
+        // Paths compare equal despite a trailing slash, which changes what a link resolves to.
+        return Ok(target(built)?.as_os_str() == target(existing)?.as_os_str());
     }
     if ours.permissions() != theirs.permissions() {
         return Ok(false);
@@ -489,7 +506,7 @@ fn publish(staging: &Path, kind: ContentKind, dest: &Path) -> Result<bool, Error
 fn discard(staging: &Path, kind: ContentKind, reporter: &Reporter) {
     let removed = match kind {
         ContentKind::File => fs::remove_file(staging),
-        ContentKind::Directory => fs::remove_dir_all(staging),
+        ContentKind::Directory => remove_tree(staging),
     };
     match removed {
         Ok(()) => {}
@@ -499,6 +516,36 @@ fn discard(staging: &Path, kind: ContentKind, reporter: &Reporter) {
             staging.display()
         )),
     }
+}
+
+/// Remove a staging tree, whose directories may already have the read-only modes they were to be
+/// installed with.
+fn remove_tree(staging: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(staging) {
+        #[cfg(unix)]
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            unlock_directories(staging)?;
+            fs::remove_dir_all(staging)
+        }
+        removed => removed,
+    }
+}
+
+/// Give the owner full access to the directory `dir` and every directory beneath it. Follows no
+/// symlink beneath `dir`.
+#[cfg(unix)]
+fn unlock_directories(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        // The entry's own type: a symlink to a directory is not a directory here.
+        if entry.file_type()?.is_dir() {
+            unlock_directories(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// Lend a callback an exclusively created scratch file beside `dest`.
@@ -567,6 +614,60 @@ mod tests {
         let staging = dir.join("staging");
         fs::write(&staging, "new").expect("the replacement");
         (dest, staging, Reporter::new(false))
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::metadata(path).expect("a node").permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_content_is_private_while_it_is_built() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (dest, reporter) = (dir.path().join("seed"), Reporter::new(false));
+
+        let tree = with_staging(
+            &dest,
+            ContentKind::Directory,
+            &reporter,
+            create_private_directory,
+            |(), staging| Ok(mode_of(staging)),
+        );
+        assert_eq!(tree.expect("a staged directory"), 0o700);
+        let file = with_staging(
+            &dest,
+            ContentKind::File,
+            &reporter,
+            create_private_file,
+            |_, staging| Ok(mode_of(staging)),
+        );
+        assert_eq!(file.expect("a staged file"), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unlocking_a_tree_leaves_what_its_symlinks_name_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (staging, outside) = (dir.path().join("staging"), dir.path().join("outside"));
+        let locked = staging.join("locked");
+        for path in [&locked, &outside] {
+            fs::create_dir_all(path).expect("a directory");
+        }
+        std::os::unix::fs::symlink(&outside, locked.join("link")).expect("a link");
+        for path in [&locked, &outside] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o555)).expect("read-only");
+        }
+
+        unlock_directories(&staging).expect("an unlocked tree");
+        assert_eq!(mode_of(&locked), 0o700);
+        assert_eq!(mode_of(&outside), 0o555);
+        remove_tree(&staging).expect("a removed tree");
+        assert!(outside.is_dir(), "the link's target was removed");
     }
 
     #[test]

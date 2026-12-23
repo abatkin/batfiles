@@ -19,7 +19,8 @@ Correct destinations are quiet. `-v` explains unchanged and skipped actions;
 `-vv` also shows effective variables.
 
 Symlinked files already reflect repository edits. Copied and downloaded files
-are seeds: an ordinary run keeps existing destinations. Use a deliberate
+are seeds: an ordinary run keeps existing destinations, unless the action's
+[trigger](../triggers.md#what-a-due-file-action-does) says otherwise. Use a deliberate
 [content refresh](../getting-started.md#change-the-starting-content) when needed.
 
 Changes and diagnostics go to standard error. Data requested by commands such

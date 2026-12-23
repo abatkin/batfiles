@@ -469,8 +469,8 @@ Each is evaluated once, including in dry runs:
   when the scope of the manifest declaring it is built, as a `[vars]` value is;
 - a remote's when `sync` or `clone` [materializes](remotes.md#materialization) it;
 - an action's when the action is dispatched, including by
-  [`apply-action`](commands/apply-action.md#apply-action); a `run` action's only
-  when its [trigger](actions/run.md#triggers) fires.
+  [`apply-action`](commands/apply-action.md#apply-action); one with a
+  [trigger](triggers.md#triggers) only when that fires.
 
 Output shows resolved values, except a `run` action's command, which is shown
 as written. A literal value is checked when the manifest

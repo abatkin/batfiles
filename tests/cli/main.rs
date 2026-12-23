@@ -3,6 +3,7 @@
 
 mod support;
 
+mod action_triggers;
 mod apply;
 mod bootstrap;
 mod clone;

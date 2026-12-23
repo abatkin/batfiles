@@ -12,6 +12,7 @@ use crate::manifest::condition::{Bindings, Exclusion, HostNamespaces};
 use crate::manifest::item::ItemId;
 use crate::manifest::remote::{Remote, Tree};
 use crate::manifest::template::TemplateString;
+use crate::manifest::trigger::Trigger;
 use crate::output::Reporter;
 use crate::run::context::RunContext;
 use crate::run::inclusion::{self, Inclusion};
@@ -128,20 +129,21 @@ pub(super) fn assemble(
             let mut contributed = RunRecord::contributed(action, number, inclusion.contributor());
             let target_names_contributed =
                 match_and_record_target(&mut run_list, &contributed, selection);
-            let commands_refused = match &contributed.action {
-                Action::Run(run) if included_by_filter => {
-                    if run.trigger.keeps_state() && !inclusion.is_named() {
-                        return Err(Error::StatefulRunInUnnamedInclusion {
-                            record: contributed.heading.clone(),
-                            inclusion: inclusion.label().to_owned(),
-                        });
-                    }
-                    !remotes
-                        .get(inclusion.remote())
-                        .is_some_and(Remote::allows_commands)
-                }
-                _ => false,
-            };
+            let keeps_state = contributed
+                .action
+                .trigger()
+                .is_some_and(Trigger::keeps_state);
+            if included_by_filter && keeps_state && !inclusion.is_named() {
+                return Err(Error::StatefulTriggerInUnnamedInclusion {
+                    record: contributed.heading.clone(),
+                    inclusion: inclusion.label().to_owned(),
+                });
+            }
+            let commands_refused = included_by_filter
+                && matches!(contributed.action, Action::Run(_))
+                && !remotes
+                    .get(inclusion.remote())
+                    .is_some_and(Remote::allows_commands);
             // `apply-action` naming the record does not waive the permission.
             if commands_refused
                 && contributed

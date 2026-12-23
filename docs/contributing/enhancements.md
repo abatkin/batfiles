@@ -69,8 +69,8 @@ An action's [template fields](../variables.md#template-fields) are evaluated
 when it is dispatched, so a broken field template fails its record after
 earlier actions have written. Every variable is settled when its scope is
 built, so the fields could be resolved during preparation instead, failing
-before any action writes. A `run` action's fields, evaluated only when its
-trigger fires, need deciding.
+before any action writes. The fields of an action with a
+[trigger](../triggers.md#triggers), evaluated only when that fires, need deciding.
 
 ## Per-inclusion variable listings
 
@@ -94,9 +94,9 @@ A `creates = "<path>"` field on a [`run` action](../actions/run.md#run) that
 skips the command while the path exists, as a "once" that needs no `id` or
 `runs.toml` entry and that deleting the path resets.
 
-## Forcing `run` actions to run again
+## Forcing triggered actions to run again
 
-A `sync` option that waives every `run` action's trigger for one run, as
+A `sync` option that waives every action's trigger for one run, as
 `apply-action` waives one. Today a re-run takes `apply-action` per action, or
 renaming its `id`.
 
@@ -144,8 +144,9 @@ token in a helper stop failing every release request until the user removes it.
 ## Refetching a seed when its URL changes
 
 A `fetch-file` or `fetch-archive` seed whose `source` is a template keeps what
-it first installed until `--refresh-content`, even after the URL resolves
-differently. An opt-in field could reinstall it when its resolved URL changes,
+it first installed until `--refresh-content`, or until its
+[trigger](../triggers.md#triggers) next has it checked, even after the URL
+resolves differently. An opt-in field could reinstall it when its resolved URL changes,
 as a file or archive remote does.
 
 ## Checking macOS's trust store in CI

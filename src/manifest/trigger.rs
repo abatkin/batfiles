@@ -1,5 +1,5 @@
-//! A `run` action's `command` and `trigger`. See [the `run`
-//! action](../../docs/actions/run.md).
+//! The `trigger` that `run`, copy, and fetch actions share, and a `run` action's `command`. See
+//! [triggers](../../docs/triggers.md) and [the `run` action](../../docs/actions/run.md).
 
 use std::fmt;
 
@@ -115,11 +115,14 @@ impl TryFrom<String> for EnvName {
     }
 }
 
-/// When a `run` action's command runs.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// When an action does its work: a `run` action its command, and a copy or fetch action the
+/// check of its destinations.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Trigger {
+    /// Every run that admits the action, but only where a destination is vacant. Never on a `run`
+    /// action: rejected as the manifest is validated.
+    Missing,
     /// Every run that admits the action.
-    #[default]
     Always,
     /// Only `clone` and `sync --bootstrap`.
     Bootstrap,
@@ -127,20 +130,37 @@ pub(crate) enum Trigger {
     Once,
     /// When it has never succeeded, or its last success is at least this old.
     Every(FriendlyDuration),
-    /// When it has never succeeded, a firing is pending, or one of these changed in this run.
+    /// When it has never succeeded, or one of these changed since its last success.
     /// Never empty: rejected as the document is read.
     After(Vec<AfterTarget>),
 }
 
 impl Trigger {
+    /// The default for a `run` action.
+    pub fn always() -> Self {
+        Self::Always
+    }
+
+    /// The default for a copy or fetch action.
+    pub fn missing() -> Self {
+        Self::Missing
+    }
+
     /// Whether the trigger consults and updates `runs.toml`, and so needs a stable address.
     pub fn keeps_state(&self) -> bool {
-        !matches!(self, Self::Always | Self::Bootstrap)
+        matches!(self, Self::Once | Self::Every(_) | Self::After(_))
+    }
+
+    /// Whether a copy or fetch action that fires compares an occupied destination with its
+    /// source, rather than keeping it.
+    pub fn refreshes_content(&self) -> bool {
+        !matches!(self, Self::Missing)
     }
 
     /// How a message names the trigger's kind.
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::Missing => "missing",
             Self::Always => "always",
             Self::Bootstrap => "bootstrap",
             Self::Once => "once",
@@ -159,19 +179,21 @@ impl<'de> Deserialize<'de> for Trigger {
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(
-                    "`\"always\"`, `\"bootstrap\"`, `\"once\"`, `{ every = \"<duration>\" }`, or \
-                     `{ after = <targets> }`",
+                    "`\"always\"`, `\"bootstrap\"`, `\"once\"`, `{ every = \"<duration>\" }`, \
+                     `{ after = <targets> }`, or on a copy or fetch action `\"missing\"`",
                 )
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Trigger, E> {
                 match value {
+                    "missing" => Ok(Trigger::Missing),
                     "always" => Ok(Trigger::Always),
                     "bootstrap" => Ok(Trigger::Bootstrap),
                     "once" => Ok(Trigger::Once),
                     other => Err(E::custom(format!(
                         "`{other}` is not a trigger; write `\"always\"`, `\"bootstrap\"`, \
-                         `\"once\"`, `{{ every = \"24h\" }}`, or `{{ after = \"<id>\" }}`"
+                         `\"once\"`, `{{ every = \"24h\" }}`, `{{ after = \"<id>\" }}`, or on a \
+                         copy or fetch action `\"missing\"`"
                     ))),
                 }
             }
