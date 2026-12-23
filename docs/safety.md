@@ -139,8 +139,8 @@ Batfiles never removes a backup.
 
 Overwriting, which only `--interactive` offers, is a waiver for that one
 conflict: the node is renamed to `<name>.batfiles-old`, which must be vacant,
-and removed once the replacement is in place. A removal that fails warns and
-leaves the path.
+and removed, [read-only directories included](#staging-and-publication), once the
+replacement is in place. A removal that fails warns and leaves the path.
 
 Setting a node aside is reported at normal verbosity, before the action
 installs: `backed up <dest> to <backup>`, or `discarded <dest>`. If the install
