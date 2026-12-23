@@ -9,7 +9,7 @@ use super::ReadAs;
 use super::check::{
     ManifestError, SourceShape, ValueRule, check_archive_root, check_child_filter,
     check_inclusion_filters, check_inclusion_remote, check_inclusion_vars, check_optional_template,
-    check_run, check_source, check_template,
+    check_run, check_source, check_template, check_trigger,
 };
 use super::duration::FriendlyDuration;
 use super::remote::Remote;
@@ -63,7 +63,7 @@ impl Action {
         }
     }
 
-    /// Validate paths, URLs, digests, archive roots, Git refs, and `run` triggers, using
+    /// Validate paths, URLs, digests, archive roots, Git refs, and triggers, using
     /// `record` in diagnostics. Source and `after` remotes must appear in `remotes`, and an
     /// `after` action must be declared earlier than this one, at `positions`. Check an
     /// inclusion's remote declaration only for [`ReadAs::Leaf`].
@@ -75,7 +75,7 @@ impl Action {
         read_as: ReadAs,
     ) -> Result<(), ManifestError> {
         match self {
-            Self::Run(action) => check_run(action, record, positions, remotes, read_as),
+            Self::Run(action) => check_run(action, record),
             Self::Symlink(action) => {
                 check_source(&action.source, SourceShape::Any, record, remotes)?;
                 check_template(&action.dest, "dest", ValueRule::Destination, record)
@@ -135,6 +135,27 @@ impl Action {
                 check_inclusion_filters(action, record)?;
                 check_inclusion_vars(action, record)
             }
+        }?;
+        match self.trigger() {
+            Some(trigger) => check_trigger(trigger, self.id(), record, positions, remotes, read_as),
+            None => Ok(()),
+        }
+    }
+
+    /// When the action does its work, for the types that take a `trigger`.
+    pub fn trigger(&self) -> Option<&Trigger> {
+        match self {
+            Self::Copy(action) => Some(&action.trigger),
+            Self::CopyDir(action) => Some(&action.trigger),
+            Self::FetchFile(action) => Some(&action.trigger),
+            Self::FetchArchive(action) => Some(&action.trigger),
+            Self::Run(action) => Some(&action.trigger),
+            Self::Symlink(_)
+            | Self::SymlinkDir(_)
+            | Self::CreateDir(_)
+            | Self::GitClone(_)
+            | Self::GitCloneList(_)
+            | Self::IncludeRemote(_) => None,
         }
     }
 
@@ -325,6 +346,9 @@ pub(crate) struct CopyAction {
     pub include: Option<GlobFilter>,
     /// Entries of a directory source not to copy.
     pub exclude: Option<GlobFilter>,
+    /// When to check the destination; the default seeds it only while it is vacant.
+    #[serde(default = "Trigger::missing")]
+    pub trigger: Trigger,
 }
 
 /// `copy-dir`: one copy per direct child of a directory, all of them into one
@@ -349,6 +373,9 @@ pub(crate) struct CopyDirAction {
     pub include: Option<GlobFilter>,
     /// Entries under `source-dir` not to copy, at any depth.
     pub exclude: Option<GlobFilter>,
+    /// When to check the children's destinations; the default seeds only vacant ones.
+    #[serde(default = "Trigger::missing")]
+    pub trigger: Trigger,
 }
 
 /// `fetch-file`: seed a destination with a downloaded file.
@@ -371,6 +398,9 @@ pub(crate) struct FetchFileAction {
     /// Whether the download is a gzip, bzip2, xz, or zstd stream whose contents are the file.
     #[serde(default)]
     pub decompress: bool,
+    /// When to check the destination; the default seeds it only while it is vacant.
+    #[serde(default = "Trigger::missing")]
+    pub trigger: Trigger,
 }
 
 /// `fetch-archive`: seed a destination directory with a downloaded archive's contents.
@@ -396,6 +426,9 @@ pub(crate) struct FetchArchiveAction {
     pub exclude: Option<GlobFilter>,
     /// Files to make executable, by their path with the root stripped.
     pub executable: Option<GlobFilter>,
+    /// When to check the destination; the default seeds it only while it is vacant.
+    #[serde(default = "Trigger::missing")]
+    pub trigger: Trigger,
 }
 
 /// `git-clone`: clone a repository or update an existing clone.
@@ -479,7 +512,7 @@ pub(crate) struct RunAction {
     /// Variables to set for the command, on top of the inherited environment.
     #[serde(default)]
     pub env: BTreeMap<EnvName, TemplateString>,
-    #[serde(default)]
+    #[serde(default = "Trigger::always")]
     pub trigger: Trigger,
     /// How long the command may run. Never zero: rejected as the document is read.
     #[serde(default, deserialize_with = "positive_timeout")]

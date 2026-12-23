@@ -179,13 +179,15 @@ destination. Batfiles does not create the target of a broken link.
 
 ### Seeds do not replace, and so do not refuse
 
-`copy`, `copy-dir`, `fetch-file`, and `fetch-archive` install only at vacant
-individual destinations, unless the run [refreshes content](#refreshing-seeds).
+With the default `missing` [trigger](triggers.md#triggers), `copy`, `copy-dir`,
+`fetch-file`, and `fetch-archive` install only at vacant individual
+destinations, unless the run [refreshes content](#refreshing-seeds).
 Any existing node, including a broken symlink, is kept and reported at `-v`.
 They do not inspect or merge existing directory contents. `copy-dir` applies
 this rule separately to each direct child.
 
-Local source validation still happens before destination occupancy is checked.
+When the action is due, local source validation still happens before
+destination occupancy is checked.
 The directory container and containment rules also apply, so an occupied child
 does not waive errors in its source or parent setup.
 
@@ -194,9 +196,10 @@ path makes it occupied and prevents extraction.
 
 ### Refreshing seeds
 
-`--refresh-content` installs every seed again over what is at its destination.
-The complete content is built at the staging path first, exactly as a new seed
-is, and compared with what is there:
+A seed action that is due under any [trigger](triggers.md#what-a-due-file-action-does)
+but `missing` refreshes what is at its destination, and `--refresh-content`
+makes `missing` seeds do so too. The complete content is built at the staging
+path first, exactly as a new seed is, and compared with what is there:
 
 - Content that matches — the same node types, bytes, permissions, and link
   targets, and for a directory the same children throughout — is left alone

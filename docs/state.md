@@ -1,6 +1,6 @@
 # Local state files
 
-Machine choices, dynamic captures, run-action history, and what each fetched
+Machine choices, dynamic captures, action history, and what each fetched
 remote holds live in these files. Directory selection
 and defaults are defined by [location precedence](environment.md#location-selection).
 
@@ -11,7 +11,7 @@ and defaults are defined by [location precedence](environment.md#location-select
 | [`dynamic-vars.toml`](#dynamic-varstoml-dynamic-variable-cache) | Cache | Captured command results and release tags | Yes; regenerated |
 | [`releases.toml`](#releasestoml-release-cache) | Cache | Saved release resolutions | Yes; resolved again |
 | [`run.lock`](#run-lock) | Cache | Empty advisory-lock file | Only while no run is active |
-| [`runs.toml`](#runstoml-run-action-history) | State | When actions and remotes last changed, and when each stateful `run` action last succeeded | Yes; stateful `run` commands run again and `every` intervals restart |
+| [`runs.toml`](#runstoml-action-history) | State | When actions and remotes last changed, and when each action with a stateful [trigger](triggers.md#triggers) last succeeded | Yes; those actions are due again and `every` intervals restart |
 | [`remotes/<id>.batfiles-source`](#materialization-stamps) | Leaf repository | What a file or archive remote's materialization was fetched from | No; `sync` refuses the materialization until it is moved aside |
 
 Documents follow [manifest reading rules](repoformat.md#reading-the-manifest),
@@ -329,11 +329,11 @@ so a later run does not fall back on the failed replacement. Only writing the
 cache can evict entries. You can safely delete the file. The next `sync` asks
 each forge again, which counts against its rate limit.
 
-## `runs.toml`: run-action history
+## `runs.toml`: action history
 
-Records what [`run` action triggers](actions/run.md#triggers) read: when each
-action and remote last [changed](actions/run.md#what-changed-means), and when
-each `run` action whose trigger keeps state last succeeded. Only `sync`,
+Records what [triggers](triggers.md#triggers) read: when each action and remote
+last [changed](triggers.md#what-changed-means), and when each action whose
+trigger is `once`, `every`, or `after` last [succeeded](triggers.md#success). Only `sync`,
 `clone`, and the apply commands read or write it.
 
 ### Generations
@@ -372,8 +372,8 @@ last-changed = 12
 | Record field | Type | Meaning |
 | --- | --- | --- |
 | `last-changed` | non-negative integer | The generation of the last run in which the action or remote changed. Absent means never. |
-| `last-success` | RFC 3339 string or offset datetime | Actions only: when the command last exited 0. Absent means never. |
-| `success-generation` | non-negative integer | Actions only: the generation of that success. Absent means `after` treats the command as never having succeeded. |
+| `last-success` | RFC 3339 string or offset datetime | Actions only: when the action last succeeded. Absent means never. |
+| `success-generation` | non-negative integer | Actions only: the generation of that success. Absent means `after` treats the action as never having succeeded. |
 
 Every record field is optional. Unknown fields, keys that are not addresses or
 IDs, and datetimes without an offset are invalid.
@@ -394,15 +394,17 @@ its inclusion's.
   nothing does not write. A process killed outright loses what its run
   recorded. A dry run records and writes nothing.
 - A write that fails warns; it does not change the command's exit status.
-  Losing a success can repeat a command; losing a change can leave an `after`
-  command unrun until its target next changes.
+  Losing a success can repeat an action; losing a change can leave an `after`
+  action undone until its target next changes.
 - A future `last-success` counts as age zero.
 - Records whose address or ID matches nothing current are retained, as in
   `disabled.toml`, so a skipped, excluded, or unreached follower still sees the
   changes it has not handled. Renaming an action's ID starts it fresh. Changing
-  its command resets nothing.
-- Deleting the file breaks nothing: stateful `run` commands run again, since
-  none has succeeded, and `every` intervals restart.
+  its other fields resets nothing.
+- Deleting the file breaks nothing: actions with `once`, `every`, and `after`
+  triggers are due again, since none has succeeded, and `every` intervals
+  restart. A file action among them then compares its destination, so it can
+  back up and replace local edits.
 
 ### The earlier layout
 

@@ -253,13 +253,13 @@ pub(crate) enum Error {
     )]
     CommandsNotAllowed { record: String, remote: ItemId },
 
-    /// A contributed `run` action whose trigger keeps state, from an inclusion without the `id`
+    /// A contributed action whose trigger keeps state, from an inclusion without the `id`
     /// its address needs.
     #[error(
         "{record}: its trigger records state under the action's address, which needs an `id` on \
          {inclusion}"
     )]
-    StatefulRunInUnnamedInclusion { record: String, inclusion: String },
+    StatefulTriggerInUnnamedInclusion { record: String, inclusion: String },
 
     /// An included remote's materialization has no manifest.
     #[error(

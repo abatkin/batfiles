@@ -19,10 +19,12 @@ dot-prefix = true
 | `dot-prefix` | boolean |    no    | Prefix each installed name with `.`. Defaults to `false`.             |
 | `include`    | glob or list | no  | Entries under `source-dir` to copy, at any depth; absent, every entry. See [entry filters](../repoformat.md#entry-filters). |
 | `exclude`    | glob or list | no  | Entries under `source-dir` not to copy, at any depth.                 |
+| `trigger` | [trigger](../triggers.md#triggers) | no | When each child's destination is checked. Defaults to `"missing"`, which seeds only vacant ones. |
 
 Each direct child is seeded separately: an occupied child destination is kept,
 and its siblings are still seeded. A directory child is one whole seed; nothing merges
-into an existing child directory.
+into an existing child directory. The [trigger](../triggers.md#triggers) and its
+[success](../triggers.md#success) belong to the action as a whole.
 
 Paths, sorted order, `dot-prefix`, empty/non-directory sources, and destination
 containers follow [`symlink-dir`](symlink-dir.md#symlink-dir). Permissions and allowed node

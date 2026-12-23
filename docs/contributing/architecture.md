@@ -170,10 +170,10 @@ Code names follow these terms beside the user-facing ones:
 | `run/history.rs` | `runs.toml`: reading either layout, the run's generation, recording changes and successes in memory, and saving them once. |
 | `run/inclusion.rs` | An inclusion's identity, whether this machine opens it, and reading its manifest from a materialization. |
 | `run/selection.rs` | Targets and exclusions, decided on a record's or a clone-list entry's addresses and condition. |
-| `run/triggers.rs` | Whether a `run` action's trigger fires, comparing an `after` action's last success with its targets' last changes. |
+| `run/triggers.rs` | Whether an action's trigger fires, comparing an `after` action's last success with its targets' last changes. |
 | `vars/dynamic/` | Capturing dynamic variables by running their commands, and their cache. |
 | `vars/cases.rs` | A variable chosen by case: its guards in order, then only the chosen case's payload. |
-| `action/` | Dispatch of prepared install records. Each reports whether it changed something, which `run/triggers.rs` reads. |
+| `action/` | Dispatch of prepared install records. Each reports whether it changed something and whether it succeeded, separately, which `run/triggers.rs` records. |
 
 A run proceeds in this order:
 
@@ -204,7 +204,7 @@ A run proceeds in this order:
    Then warn about unmatched skips, and fail an apply command whose target
    names nothing, before any action writes.
 7. Walk the list once in declaration order: report exclusions and dispatch
-   admitted records, deciding each `run` action's trigger first and recording
+   admitted records, deciding each action's trigger first and recording
    each change and success. An admitted inclusion prints its heading and then
    walks the records it contributed, reading their repository paths from its
    remote's materialization, and records their changes as its own too.

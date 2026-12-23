@@ -198,6 +198,9 @@ nothing of their own. An inclusion names a [remote](remotes.md#remotes) and take
 repository's manifest declares, at its position in this list; a `run` action
 runs a command, as often as its trigger says.
 
+`run`, `copy`, `copy-dir`, `fetch-file`, and `fetch-archive` share a `trigger`
+field, which says when the action does its work; see [triggers](triggers.md#triggers).
+
 ### Groups
 
 A group consists of the actions whose `group` field names it. Each action has at

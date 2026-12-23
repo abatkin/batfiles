@@ -191,14 +191,17 @@ The permission applies only to a checkout of the repository
 the remote's `url` names; see
 [permissions follow the origin](../safety.md#permissions-follow-the-origin).
 
-## Commands
+## Commands and triggers
 
 A contributed [`run`](run.md#in-an-included-manifest) action runs its command
 only if the leaf sets [`allow-commands`](../remotes.md#git) on the remote.
 Without it, the action is excluded with a warning naming the remote and the
-field, and `apply-action` naming it fails. A contributed `run` action whose
-trigger keeps state needs this inclusion to have an `id`, which its address in
-`runs.toml` begins with. An included `run` action cannot follow a remote.
+field, and `apply-action` naming it fails. Copy and fetch actions need no
+permission.
+
+A contributed action of any type whose [trigger](../triggers.md#triggers) keeps
+state needs this inclusion to have an `id`, which its address in `runs.toml`
+begins with. An included action cannot follow a remote.
 
 ## What an included action may not write
 
