@@ -233,7 +233,8 @@ final permissions are applied after content is complete. A failed or interrupted
 build leaves the destination uninstalled, allowing a later run to retry.
 
 Cleanup removes only paths created by the current operation and is best-effort.
-A read-only copied tree, for example, may prevent cleanup. A surviving staging
+On Unix, it restores the owner's access to read-only directories in its staging
+tree in order to remove them, following no symlink. A surviving staging
 path blocks another attempt and is named in diagnostics. Inspect it before
 removing it manually; the filename alone does not establish ownership.
 

@@ -21,9 +21,14 @@ dot-prefix = true
 | `exclude`    | glob or list | no  | Entries under `source-dir` not to copy, at any depth.                 |
 | `trigger` | [trigger](../triggers.md#triggers) | no | When each child's destination is checked. Defaults to `"missing"`, which seeds only vacant ones. |
 
-Each direct child is seeded separately: an occupied child destination is kept,
-and its siblings are still seeded. A directory child is one whole seed; nothing merges
-into an existing child directory. The [trigger](../triggers.md#triggers) and its
+Each direct child is seeded separately. With the default `missing` trigger, an
+occupied child destination is kept, and its siblings are still seeded. Under any
+other trigger when due, or `--refresh-content`, an occupied child that differs is a
+[conflict](../safety.md#refreshing-seeds): by default it is backed up and replaced.
+
+A directory child is one whole seed; nothing merges into an existing child
+directory. Replacing one replaces the whole directory, so files that exist only at
+the destination move to the backup with it. The [trigger](../triggers.md#triggers) and its
 [success](../triggers.md#success) belong to the action as a whole.
 
 Paths, sorted order, `dot-prefix`, empty/non-directory sources, and destination

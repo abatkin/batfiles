@@ -183,6 +183,75 @@ trigger = "always"
     }
 }
 
+/// The staged copy a match discards holds the source's read-only directory, which must not leave
+/// it in the next check's way.
+#[cfg(unix)]
+#[test]
+fn a_matching_tree_with_a_read_only_directory_is_checked_on_every_sync() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let set_mode = |path: &std::path::Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("a mode");
+    };
+    let tree = leaf(&copy("tree", "tree", r#""always""#));
+    tree.repo_file("tree/locked/inner/file", "x\n");
+    let locked = tree.path("repo/tree/locked");
+    set_mode(&locked.join("inner"), 0o500);
+    set_mode(&locked, 0o555);
+
+    for _ in 0..3 {
+        let stderr = ok(&tree, &["sync", "-v"]);
+        assert!(!stderr.contains("could not remove"), "{stderr}");
+        assert_eq!(entries(&tree.path("home")), ["tree"], "staging was left");
+    }
+    let mode = |path: &str| {
+        let found = fs::metadata(tree.home(path)).expect("a directory");
+        found.permissions().mode() & 0o777
+    };
+    assert_eq!(mode("tree/locked"), 0o555);
+    assert_eq!(mode("tree/locked/inner"), 0o500);
+    assert!(backups_of(&tree.home("tree")).is_empty());
+
+    // Restore permissions for temporary-directory cleanup.
+    for root in [locked, tree.home("tree/locked")] {
+        set_mode(&root, 0o755);
+        set_mode(&root.join("inner"), 0o755);
+    }
+}
+
+/// `tool/` names nothing where `tool` is a file, though the two are equal as paths.
+#[cfg(unix)]
+#[test]
+fn a_link_differing_only_in_a_trailing_slash_does_not_satisfy_once() {
+    let server = Server::new(&[(
+        "/tool.tar.gz",
+        Reply::Bytes(tarball(&[
+            Member::File("tool", 0o644, "tool\n"),
+            Member::Symlink("current", "tool"),
+        ])),
+    )]);
+    let tree = leaf(&format!(
+        r#"[[actions]]
+type = "fetch-archive"
+id = "tree"
+source = "{}/tool.tar.gz"
+dest = "~/tree"
+trigger = "once"
+"#,
+        server.address()
+    ));
+    ok(&tree, &["sync"]);
+    fs::remove_file(runs_toml(&tree)).expect("the history");
+    let link = tree.home("tree/current");
+    fs::remove_file(&link).expect("the link");
+    std::os::unix::fs::symlink("tool/", &link).expect("a broken link");
+
+    ok(&tree, &["sync"]);
+    assert_eq!(read(&tree, "tree/current"), "tool\n");
+    assert_eq!(backups_of(&tree.home("tree")).len(), 1);
+    assert_eq!(changed_in(&tree, "tree"), Some(1));
+}
+
 #[test]
 fn a_bootstrap_trigger_checks_only_in_a_bootstrap() {
     let tree = leaf(&copy("rc", "rc", r#""bootstrap""#));
