@@ -36,7 +36,7 @@ when its inclusion opens, after the leaf's variables have resolved.
 
 ## Top-level schema
 
-All five sections are optional. There is no format-version field.
+All six sections are optional. There is no format-version field.
 
 ```toml
 [remotes]                  # map<ID, Remote>
@@ -47,25 +47,28 @@ All five sections are optional. There is no format-version field.
 
 [vars]                     # map<variable name, string | dynamic variable | case declaration>
 
+[data]                     # map<key, any value but dates, times, NaN, and infinities>
+
 [default-disabled]         # leaf bootstrap policy
 actions = []               # list<address | Candidate>
 groups = []                # list<address | Candidate>
 ```
 
-Records are closed. Only documented fields and variants are accepted.
+Records are closed. Only documented fields and variants are accepted. `[data]`
+is the exception: its keys are any TOML keys, at any depth.
 Choose the keys in `[remotes]`, `[forges]` and `[vars]` according to the
 [name and ID rules](#names-and-ids).
 
 See [remotes](remotes.md#remotes) and [forges](remotes.md#forges) for external
-content, and [variables](variables.md#variables), [conditions](variables.md#conditions)
-and [templates](variables.md#templates) for machine-specific values and choices.
+content, and [variables](variables.md#variables), [data](variables.md#data),
+[conditions](variables.md#conditions) and [templates](variables.md#templates) for machine-specific values and choices.
 
 ## Names and IDs
 
 | Kind | Syntax | Constraints |
 | --- | --- | --- |
 | Action ID, group, remote ID, forge ID | `[A-Za-z0-9][A-Za-z0-9_-]*` | No whitespace, dots, or commas |
-| Variable name | `[A-Za-z_][A-Za-z0-9_]*` | Cannot be `facts`, `env`, `vars`, `true`, or `false` |
+| Variable name | `[A-Za-z_][A-Za-z0-9_]*` | Cannot be `facts`, `env`, `vars`, `data`, `true`, or `false` |
 
 Action IDs must be unique within a repository; a duplicate error names both
 records. Remote IDs must also be distinct ignoring case on every platform,

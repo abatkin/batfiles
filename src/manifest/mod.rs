@@ -1,11 +1,12 @@
 //! Parse and validate `batfiles.toml` manifests, and the declarations they are
-//! made of: item names, conditions, templates, repository paths, entry filters, clone
+//! made of: item names, conditions, templates, literal data, repository paths, entry filters, clone
 //! lists, and the `disabled.toml` that switches items off on this machine.
 
 pub(crate) mod actions;
 pub(crate) mod check;
 pub(crate) mod clone_list;
 pub(crate) mod condition;
+pub(crate) mod data;
 pub(crate) mod default_disabled;
 pub(crate) mod disabled;
 pub(crate) mod duration;
@@ -28,6 +29,7 @@ use crate::error::Error as CrateError;
 use crate::filesystem::tomlfile;
 use crate::manifest::actions::Action;
 use crate::manifest::check::{check_conditions, check_included_source, check_var};
+use crate::manifest::data::DataTable;
 use crate::manifest::default_disabled::DefaultDisabled;
 use crate::manifest::item::{ItemAddress, ItemId, ItemKind};
 use crate::manifest::release::Forge;
@@ -104,6 +106,10 @@ pub(crate) struct Manifest {
     /// Validated static values and dynamic declarations, keyed by variable name.
     #[serde(default)]
     pub vars: BTreeMap<VarName, VarSpec>,
+
+    /// Literal structured data, by top-level key.
+    #[serde(default)]
+    pub data: DataTable,
 
     /// Validated action and group candidates for bootstrap disabled state.
     #[serde(default)]

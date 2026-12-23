@@ -438,6 +438,7 @@ fn run_pipeline(
     );
     let scope = VarScope::resolve(
         leaf,
+        &manifest.data,
         &invocation.roots.machine,
         invocation.env,
         invocation.vars,
@@ -511,7 +512,7 @@ struct Loaded<'a> {
     forges: &'a BTreeMap<ItemId, Forge>,
     selection: &'a Selection<'a>,
     context: &'a RunContext<'a>,
-    /// The leaf's variables.
+    /// The leaf's variables and data.
     scope: &'a Rc<VarScope>,
     host: &'a HostNamespaces,
 }

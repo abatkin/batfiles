@@ -8,13 +8,14 @@ use super::DeclarationName;
 use super::ReadAs;
 use super::check::{
     ManifestError, SourceShape, ValueRule, check_archive_root, check_child_filter,
-    check_inclusion_filters, check_inclusion_remote, check_inclusion_vars, check_optional_template,
-    check_run, check_source, check_template, check_trigger,
+    check_inclusion_data, check_inclusion_filters, check_inclusion_remote, check_inclusion_vars,
+    check_optional_template, check_run, check_source, check_template, check_trigger,
 };
 use super::duration::FriendlyDuration;
 use super::remote::Remote;
 use super::trigger::{EnvName, RunCommand, Trigger};
 use crate::manifest::condition::{Condition, Gate};
+use crate::manifest::data::DataTable;
 use crate::manifest::entry_filter::GlobFilter;
 use crate::manifest::item::{ItemAddress, ItemId, ItemIdList};
 use crate::manifest::repo_path::RepoPath;
@@ -133,7 +134,8 @@ impl Action {
                     check_inclusion_remote(&action.remote, record, remotes)?;
                 }
                 check_inclusion_filters(action, record)?;
-                check_inclusion_vars(action, record)
+                check_inclusion_vars(action, record)?;
+                check_inclusion_data(action, record)
             }
         }?;
         match self.trigger() {
@@ -494,6 +496,15 @@ pub(crate) struct IncludeRemoteAction {
     /// Each a template, evaluated in the leaf's scope when the inclusion opens.
     #[serde(default)]
     pub vars: BTreeMap<VarName, TemplateString>,
+
+    /// Literal data replacing whole top-level keys of the included manifest's `[data]`, for
+    /// contributed records only.
+    #[serde(default)]
+    pub data: DataTable,
+
+    /// Top-level keys of the leaf's effective data to replace them with too, exactly as named.
+    #[serde(default)]
+    pub pass_data: Vec<String>,
 }
 
 /// `run`: run a command, as often as its trigger says.

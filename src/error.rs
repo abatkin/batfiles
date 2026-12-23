@@ -91,6 +91,17 @@ pub(crate) enum Error {
         inclusion: Option<String>,
     },
 
+    /// A template file that does not parse or cannot be rendered. The message quotes neither
+    /// the file nor a value.
+    #[error("{} {problem} at line {line}, column {column}: {message}", .path.display())]
+    TemplateFile {
+        path: PathBuf,
+        problem: &'static str,
+        line: usize,
+        column: usize,
+        message: String,
+    },
+
     /// A template field of a record that has no usable value.
     #[error("{record}: {field} {} {source}", quoted_value(.template))]
     Template {
@@ -260,6 +271,14 @@ pub(crate) enum Error {
          {inclusion}"
     )]
     StatefulTriggerInUnnamedInclusion { record: String, inclusion: String },
+
+    /// An opened inclusion passing a data key the leaf does not have.
+    #[error(
+        "{inclusion}: `pass-data` names {}, which the leaf's data does not have; add it to \
+         [data] in batfiles.toml or to data.toml",
+        quoted_value(.key)
+    )]
+    PassedDataMissing { inclusion: String, key: String },
 
     /// An included remote's materialization has no manifest.
     #[error(

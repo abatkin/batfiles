@@ -20,6 +20,8 @@ exclude-actions = ["p10k"]
 | `exclude-actions` | ID or list of IDs     |    no    | Leave out the actions named.                            |
 | `exclude-groups`  | ID or list of IDs     |    no    | Leave out the actions naming these groups.              |
 | `vars`            | map of name to string |    no    | [Values](#variables-for-one-inclusion) for what it takes. |
+| `data`            | table                 |    no    | [Data](#data-for-one-inclusion) for what it takes.      |
+| `pass-data`       | list of keys          |    no    | Leaf [data](#data-for-one-inclusion) to hand it.        |
 
 `remote` must name a Git remote in the same manifest; undeclared, file, or
 archive remotes are load errors. Multiple inclusions of one remote share its
@@ -104,6 +106,43 @@ not the leaf's other variables: the leaf works those out once, and the inclusion
 keeps them. With leaf `email = "me@${profile}"` and `profile = "personal"`,
 overriding `profile = "work"` leaves `email` as `me@personal` in the inclusion.
 Override `email` too to change it there.
+
+## Data for one inclusion
+
+**Unreleased:** `data` and `pass-data` require a build newer than 0.2.0.
+
+An inclusion reads its own manifest's [`[data]`](../variables.md#data). The leaf
+can replace whole top-level keys of it, with values written here and with values
+of its own:
+
+```toml
+[[actions]]
+type = "include-remote"
+id = "corp"
+remote = "corporate"
+pass-data = ["models"]
+
+[actions.data]
+packages = ["git", "curl", "jq"]
+```
+
+`data` holds literal values, under the [rules for `[data]`](../variables.md#data).
+`pass-data` names top-level keys of the leaf's data, each handed over under the
+same name with the value the leaf reads, this machine's
+[`data.toml`](../state.md#datatoml-machine-local-data) included. A name is one exact
+key: not a path into a table, a pattern, or a template.
+
+A key named twice in `pass-data`, or in both fields, is a load error. A key the
+leaf's data does not have fails the command when the inclusion opens; an
+inclusion that stays closed looks nothing up.
+
+The inclusion sees no other leaf data; see
+[data precedence](../environment.md#data-precedence). It does see the leaf's
+[variables](#variables-for-one-inclusion), so a leaf
+`token_path = "${data.private['path']}"` hands that text to every inclusion,
+whatever `pass-data` names. A remote can
+[send what it reads](#templates-and-the-host-environment) to a host it chooses,
+so keep such values out of leaf variables an untrusted remote can see.
 
 ## Variables an included remote declares
 

@@ -1,6 +1,7 @@
 use super::*;
 use crate::manifest::condition::HostNamespaces;
 use crate::output::Verbosity;
+use crate::vars::data::ScopeData;
 use crate::vars::scope::VarScope;
 use std::collections::BTreeMap;
 
@@ -96,8 +97,15 @@ fn adopt_in(
         })
         .collect();
     let host = HostNamespaces::capture(&env([]));
-    let variables = VarScope::layered(values, BTreeMap::new(), BTreeMap::new(), &[], &host)
-        .expect("literal values prime");
+    let variables = VarScope::layered(
+        values,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        &[],
+        ScopeData::default(),
+        &host,
+    )
+    .expect("literal values prime");
     let roots = machine(dir);
     let adopted = bootstrap
         .adopt(

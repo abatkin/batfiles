@@ -21,12 +21,15 @@ pub(crate) enum VarNameError {
     )]
     Invalid,
 
-    #[error("`facts`, `env`, `vars`, `true`, and `false` are reserved by the expression language")]
+    #[error(
+        "`facts`, `env`, `vars`, `data`, `true`, and `false` are reserved by the expression \
+         language"
+    )]
     Reserved,
 }
 
 /// Reserved namespace names and boolean literals that cannot be user-variable names.
-const RESERVED: [&str; 5] = ["facts", "env", "vars", "true", "false"];
+const RESERVED: [&str; 6] = ["facts", "env", "vars", "data", "true", "false"];
 
 /// Validate variable-name syntax and reject reserved identifiers.
 fn validate(name: &str) -> Result<(), VarNameError> {
@@ -106,7 +109,7 @@ mod tests {
     #[test]
     fn the_expression_keywords_are_reserved() {
         // Keep expected names independent of `RESERVED` to detect accidental removals.
-        for reserved in ["facts", "env", "vars", "true", "false"] {
+        for reserved in ["facts", "env", "vars", "data", "true", "false"] {
             assert_eq!(
                 checked(reserved),
                 Err(VarNameError::Reserved),

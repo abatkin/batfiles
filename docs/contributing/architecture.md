@@ -11,7 +11,9 @@ restating it.
 **1. No code without a caller.** Do not commit unused scaffolding or suppress
 `dead_code` with `allow` or `expect`. Add code with the behavior that uses it;
 clippy denies unused items, and `tests/hygiene.rs` rejects any mention of
-`dead_code` under `src/` and `tests/`.
+`dead_code` under `src/` and `tests/` but the suppressions it lists: shared code
+an issue series commits ahead of the action that uses it, each naming the issue
+that removes it.
 
 **2. Build complete behavior.** A behavior change includes its callers,
 documentation, and a CLI test driving it through the binary.
@@ -117,8 +119,8 @@ path; their replacement policy differs from seeds.
 | `commands/` | Every command's entry point: it takes the parsed arguments and the `Session`, resolves roots, and takes the run lock if it writes state. `sync`, `clone`, and the apply commands then hand an `Invocation` to `run/`. |
 | `run/` | The pipeline `sync`, `clone`'s bootstrap, and the apply commands share; see [Execution](#execution). |
 | `action/` | Each action type's implementation, and dispatch. |
-| `manifest/` | The manifest and its declarations: items, conditions, templates, repository paths, entry filters, clone lists, and `disabled.toml`. |
-| `vars/` | Variable names, `vars.toml`, environment overrides, dynamic variables, and the resolved `VarScope`. |
+| `manifest/` | The manifest and its declarations: items, conditions, templates, structured data, repository paths, entry filters, clone lists, and `disabled.toml`. See [Expressions](#expressions). |
+| `vars/` | Variable names, `vars.toml`, environment overrides, dynamic variables, `data.toml` and each scope's data in `vars/data.rs`, and the resolved `VarScope`. |
 | `source/` | Downloads, archives, Git, and remote materialization: `source/remotes.rs` installs a file or archive remote from its URL or its verified release asset, and `source/remotes/releases.rs` resolves that release for it and records the resolution and its verification in the remote's stamp. `source/fetch.rs` holds the one HTTP client, for downloads and for `source/forge.rs`'s requests to a forge's release API. `source/digest.rs` holds the digest algorithms batfiles supports and the hashing a transfer does under them. `source/release/` resolves a release source and verifies its asset: `select.rs` chooses an asset by its name alone, `resolve.rs` asks the forge, `cache.rs` keeps accepted results in `releases.toml`, `checksums.rs` reads a publisher's checksum file, and `verify.rs` gathers what each check claims and verifies the transferred bytes against it. |
 | `filesystem/` | Path inspection, the write helpers, `RunMode`, and state-document replacement. |
 
@@ -152,6 +154,39 @@ Code names follow these terms beside the user-facing ones:
   opened only because the target names something inside it.
 - **Subject**: what selection decides a record or an entry on: its addresses and
   its gate.
+
+### Expressions
+
+Every expression is evaluated by `simple-expressions` against the `Bindings` in
+`manifest/condition.rs`, which hold a scope's variables and data and the host's
+namespaces, and with that module's truthiness and numeric coercions. What differs
+is the source an expression comes from and what its value may be:
+
+| Module | Evaluates |
+| --- | --- |
+| `manifest/condition.rs` | A condition or case guard, to a boolean. |
+| `manifest/template.rs` | An inline template string in a field, to text. |
+| `manifest/template/file.rs` | A template file's body, with its blocks and loops, to text. |
+| `manifest/template/typed.rs` | One expression, to a `DataValue` that keeps its types. |
+
+The last two have no action using them yet, so nothing they do is reachable from
+a manifest. A template file is held to 256 nested blocks, and each render to
+100,000 loop iterations and 16 MiB of text. An interpolation is rendered whole
+before its size is checked, so the last limit bounds the output, not what one
+interpolation allocates.
+
+- **Variables read.** The variables a source names, which order evaluation, come
+  from its text: every branch, less names a loop binds. What an evaluation
+  actually read is recorded apart, by `Bindings::reads`. `data` is in neither.
+- **Permission to read `env`.** The three template modules take an `EnvAccess`
+  and refuse at the lookup, so a skipped branch needs no permission and a lookup
+  through another value still does.
+- **Errors.** They give a file's path, line, and column, or a position in the
+  field. They never quote the source around it, a computed key, or a value.
+- **Data.** `manifest/data.rs` accepts and holds values, and `vars/data.rs`
+  layers them by whole top-level key. An expression gets the library's own lists
+  and dictionaries, so its methods and loops work on them; only `data` itself is
+  a batfiles object, which is what lets `data.models` name a key.
 
 ### Execution
 

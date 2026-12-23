@@ -127,6 +127,7 @@ Supported actions: `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `
 | Vary paths and URLs per machine | [Templates](docs/variables.md#templates) such as `dest = "~/.cache/${facts.os}"` |
 | Build one value from others | [`[vars]` values](docs/variables.md#variables) are templates too, such as `email = "me@${profile}.example.com"` |
 | Choose a value by condition | A variable's [`cases`](docs/variables.md#variables-chosen-by-case) take the first whose `when` holds: a string or a command |
+| Hold lists and tables, not only strings | [`[data]`](docs/variables.md#data), with whole values replaced per machine in `data.toml` and handed to an inclusion by name |
 | Check a value before relying on it | [`vars eval`](docs/commands/vars.md#vars-eval) evaluates a template against this machine; [`facts list`](docs/commands/facts.md#facts-list) prints its host facts |
 | Discover machine values | Cached [dynamic variables](docs/variables.md#dynamic-variables) |
 | Follow a project's GitHub releases | A file or archive remote's [`release`](docs/remotes.md#release-sources) installs the latest or a tagged release's asset, verified against its digest, from a public repository or, with a token from Git, a private one; see [the guide](docs/guides/releases.md) |

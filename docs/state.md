@@ -8,6 +8,7 @@ and defaults are defined by [location precedence](environment.md#location-select
 | --- | --- | --- | --- |
 | [`disabled.toml`](#disabledtoml-disabled-actions-and-groups) | Config | Persistent action/group choices | Clears choices |
 | [`vars.toml`](#varstoml-machine-local-variables) | Config | Machine variable values | Clears values |
+| [`data.toml`](#datatoml-machine-local-data) | Config | Machine data values | Clears values |
 | [`dynamic-vars.toml`](#dynamic-varstoml-dynamic-variable-cache) | Cache | Captured command results and release tags | Yes; regenerated |
 | [`releases.toml`](#releasestoml-release-cache) | Cache | Saved release resolutions | Yes; resolved again |
 | [`run.lock`](#run-lock) | Cache | Empty advisory-lock file | Only while no run is active |
@@ -84,6 +85,23 @@ Setting an identical value or unsetting an absent key succeeds without rewriting
 or creating the document or its directory. Removing the last key keeps an empty file. Deleting
 `vars.toml` removes machine values without altering installed content.
 Argument validation and output belong to the [command reference](commands/vars.md#what-the-three-of-them-share).
+
+## `data.toml`: machine-local data
+
+Maintained by hand; batfiles only reads it. Its keys replace the leaf manifest's
+[`[data]`](variables.md#data) keys, as
+[data precedence](environment.md#data-precedence) describes.
+
+```toml
+debug = true
+models = ["model-c"]
+```
+
+The document is the mapping itself, with no `[data]` header: a `[data]` table
+here is a key named `data`. Values follow the
+[rules for `[data]`](variables.md#data), and an unsupported one fails the whole
+document. Every command that works out the leaf's variables reads the file, and
+fails if it exists but cannot be read.
 
 ## `dynamic-vars.toml`: dynamic-variable cache
 
