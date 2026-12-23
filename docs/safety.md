@@ -139,8 +139,8 @@ Batfiles never removes a backup.
 
 Overwriting, which only `--interactive` offers, is a waiver for that one
 conflict: the node is renamed to `<name>.batfiles-old`, which must be vacant,
-and removed once the replacement is in place. A removal that fails warns and
-leaves the path.
+and removed, [read-only directories included](#staging-and-publication), once the
+replacement is in place. A removal that fails warns and leaves the path.
 
 Setting a node aside is reported at normal verbosity, before the action
 installs: `backed up <dest> to <backup>`, or `discarded <dest>`. If the install
@@ -233,10 +233,10 @@ final permissions are applied after content is complete. A failed or interrupted
 build leaves the destination uninstalled, allowing a later run to retry.
 
 Cleanup removes only paths created by the current operation and is best-effort.
-On Unix, it restores the owner's access to read-only directories in its staging
-tree in order to remove them, following no symlink. A surviving staging
-path blocks another attempt and is named in diagnostics. Inspect it before
-removing it manually; the filename alone does not establish ownership.
+On Unix, it restores the owner's access to read-only directories in the tree it
+is removing, following no symlink. A surviving staging path blocks another
+attempt and is named in diagnostics. Inspect it before removing it manually; the
+filename alone does not establish ownership.
 
 Completed files are published using a hard link where supported. A destination
 that appeared during the build is kept. Directory publication and the file
@@ -263,8 +263,9 @@ then, the earlier materialization stays at `.batfiles-old`, which the error
 names, and no stamp is written, so nothing claims the node that arrived. An
 occupied `.batfiles-old` path fails before
 anything moves, as an occupied staging path does. Removal in step 5 is
-best-effort: one that fails warns and leaves the path, which then blocks the
-next replacement until it is removed.
+best-effort and handles read-only directories as staging cleanup does. One that
+fails warns and leaves the path, which then blocks the next replacement until it
+is removed.
 
 No stamp describes content it was not written for. A failure at step 6, or a
 run stopped after step 4, leaves the new materialization in place without one,

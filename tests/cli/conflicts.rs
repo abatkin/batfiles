@@ -225,6 +225,45 @@ fn interactive_overwrites_without_a_backup_when_told_to() {
     assert!(stderr.contains(&expected), "no `{expected}` in:\n{stderr}");
 }
 
+/// Overwriting the user's own read-only tree removes all of it, and nothing its links name.
+#[test]
+fn interactive_overwrites_a_read_only_directory_without_following_its_links() {
+    let set_mode = |path: &std::path::Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("a mode");
+    };
+    let tree = Tree::new();
+    tree.repo_file("shell/zshrc", "# ours\n");
+    tree.write_manifest(&one_symlink("shell/zshrc", "~/.zshrc"));
+    let theirs = tree.home(".zshrc");
+    let (locked, outside) = (theirs.join("locked"), tree.home("outside"));
+    for dir in [&locked, &outside] {
+        fs::create_dir_all(dir).expect("a directory");
+        fs::write(dir.join("file"), "theirs\n").expect("a file in it");
+    }
+    std::os::unix::fs::symlink(&outside, locked.join("link")).expect("a link out");
+    set_mode(&locked, 0o555);
+    set_mode(&outside, 0o555);
+
+    let assertion = interactive(&tree, "o\n").success();
+
+    assert_linked(&tree);
+    let stderr = stderr_of(&assertion);
+    assert!(!stderr.contains("could not remove"), "{stderr}");
+    assert!(
+        !tree.home(".zshrc.batfiles-old").exists(),
+        "what was discarded is still there"
+    );
+    let target = fs::metadata(&outside).expect("the link's target");
+    assert_eq!(target.permissions().mode() & 0o777, 0o555);
+    assert_eq!(
+        fs::read_to_string(outside.join("file")).expect("its file"),
+        "theirs\n"
+    );
+
+    // Restore permissions for temporary-directory cleanup.
+    set_mode(&outside, 0o755);
+}
+
 #[test]
 fn interactive_skips_when_told_to() {
     let tree = occupied_link();

@@ -506,7 +506,7 @@ fn publish(staging: &Path, kind: ContentKind, dest: &Path) -> Result<bool, Error
 fn discard(staging: &Path, kind: ContentKind, reporter: &Reporter) {
     let removed = match kind {
         ContentKind::File => fs::remove_file(staging),
-        ContentKind::Directory => remove_tree(staging),
+        ContentKind::Directory => replace::remove_tree(staging),
     };
     match removed {
         Ok(()) => {}
@@ -516,36 +516,6 @@ fn discard(staging: &Path, kind: ContentKind, reporter: &Reporter) {
             staging.display()
         )),
     }
-}
-
-/// Remove a staging tree, whose directories may already have the read-only modes they were to be
-/// installed with.
-fn remove_tree(staging: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(staging) {
-        #[cfg(unix)]
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            unlock_directories(staging)?;
-            fs::remove_dir_all(staging)
-        }
-        removed => removed,
-    }
-}
-
-/// Give the owner full access to the directory `dir` and every directory beneath it. Follows no
-/// symlink beneath `dir`.
-#[cfg(unix)]
-fn unlock_directories(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        // The entry's own type: a symlink to a directory is not a directory here.
-        if entry.file_type()?.is_dir() {
-            unlock_directories(&entry.path())?;
-        }
-    }
-    Ok(())
 }
 
 /// Lend a callback an exclusively created scratch file beside `dest`.
@@ -645,29 +615,6 @@ mod tests {
             |_, staging| Ok(mode_of(staging)),
         );
         assert_eq!(file.expect("a staged file"), 0o600);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unlocking_a_tree_leaves_what_its_symlinks_name_alone() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().expect("temp dir");
-        let (staging, outside) = (dir.path().join("staging"), dir.path().join("outside"));
-        let locked = staging.join("locked");
-        for path in [&locked, &outside] {
-            fs::create_dir_all(path).expect("a directory");
-        }
-        std::os::unix::fs::symlink(&outside, locked.join("link")).expect("a link");
-        for path in [&locked, &outside] {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o555)).expect("read-only");
-        }
-
-        unlock_directories(&staging).expect("an unlocked tree");
-        assert_eq!(mode_of(&locked), 0o700);
-        assert_eq!(mode_of(&outside), 0o555);
-        remove_tree(&staging).expect("a removed tree");
-        assert!(outside.is_dir(), "the link's target was removed");
     }
 
     #[test]
