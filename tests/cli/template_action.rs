@@ -249,6 +249,46 @@ fn no_output_shows_what_a_body_rendered() {
     assert!(!said.contains(SECRET) && !said.contains("MARKER"), "{said}");
 }
 
+/// Rendered text may be private, so none is on disk before the user agrees to install it.
+#[test]
+fn nothing_is_staged_while_the_prompt_waits() {
+    use std::io::{Read as _, Write as _};
+    use std::process::{Command, Stdio};
+
+    let tree = leaf(&template("trigger = \"always\""), "${env.TOKEN}");
+    fs::write(tree.home("out"), "mine").expect("a destination");
+    let mut child = Command::new(assert_cmd::cargo::cargo_bin("batfiles"))
+        .args(["sync", "--interactive"])
+        .env("TOKEN", SECRET)
+        .env("BATFILES_HOME", tree.path("home"))
+        .env("BATFILES_DIR", tree.path("repo"))
+        .env("BATFILES_CONFIG_DIR", tree.path("config"))
+        .env("BATFILES_CACHE_DIR", tree.path("cache"))
+        .env("BATFILES_STATE_DIR", tree.path("state"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("batfiles starts");
+    let mut stderr = child.stderr.take().expect("a piped standard error");
+    let mut said = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !said.ends_with(b"skip (s)? [b]") {
+        let read = stderr.read(&mut byte).expect("standard error");
+        assert_ne!(read, 0, "no prompt: {}", String::from_utf8_lossy(&said));
+        said.push(byte[0]);
+    }
+    let waiting = entries(&tree.path("home"));
+
+    let mut stdin = child.stdin.take().expect("a piped standard input");
+    stdin.write_all(b"s\n").expect("the answer");
+    stderr.read_to_end(&mut said).expect("the rest");
+    assert!(child.wait().expect("batfiles exits").success());
+    assert_eq!(waiting, ["out"], "something was staged");
+    assert_eq!(entries(&tree.path("home")), ["out"]);
+    assert_eq!(read(&tree, "out"), "mine");
+}
+
 #[test]
 fn a_failed_render_leaves_everything_as_it_was() {
     let loops = "{% for x in [0,1,2,3,4,5,6,7,8,9] %}".repeat(5);
@@ -341,6 +381,21 @@ fn a_destination_that_is_its_own_source_is_refused() {
         refused(&tree.home("link"), same);
         std::os::unix::fs::symlink(tree.path("repo"), tree.home("alias")).expect("an alias");
         refused(&tree.home("alias/t.tmpl"), same);
+    }
+}
+
+/// A link back to the source is only refused where it would be replaced.
+#[test]
+#[cfg(unix)]
+fn a_kept_link_to_the_source_is_not_refused() {
+    for (fields, args) in [
+        ("", &["sync"][..]),
+        ("trigger = \"always\"", &["sync", "--no-overwrite"]),
+    ] {
+        let tree = leaf(&template(fields), "x");
+        std::os::unix::fs::symlink(tree.path("repo/t.tmpl"), tree.home("out")).expect("a link");
+        ok(&tree, args);
+        assert!(tree.home("out").is_symlink());
     }
 }
 
@@ -653,6 +708,16 @@ mod unix {
     }
 
     #[test]
+    fn a_replaced_files_special_bits_stay_with_its_backup() {
+        let tree = leaf(&template("trigger = \"always\""), "x");
+        fs::write(tree.home("out"), "mine").expect("a destination");
+        chmod(&tree.home("out"), 0o4755);
+        ok(&tree, &["sync"]);
+        assert_eq!(mode(&tree.home("out")), 0o755);
+        assert_eq!(mode(&backup_of(&tree.home("out"))), 0o4755);
+    }
+
+    #[test]
     fn a_declared_mode_is_exact_and_a_different_one_is_a_difference() {
         let tree = leaf(&template("trigger = \"always\"\nmode = \"0755\""), "x");
         sync_under(&tree, "077");
@@ -712,7 +777,7 @@ mod unix {
     }
 
     #[test]
-    fn a_mode_its_owner_cannot_read_fails_the_next_comparison() {
+    fn a_mode_its_owner_cannot_read_fails_a_comparison_that_reads_it() {
         let tree = leaf(&template("trigger = \"always\"\nmode = \"0200\""), "x");
         ok(&tree, &["sync"]);
         assert_eq!(mode(&tree.home("out")), 0o200);
@@ -723,6 +788,12 @@ mod unix {
         let stderr = fails(&tree, &["sync"]);
         assert!(stderr.contains("could not read "), "{stderr}");
         assert!(backups_of(&tree.home("out")).is_empty());
+
+        // A different length is a difference without reading the file.
+        tree.repo_file("t.tmpl", "longer");
+        ok(&tree, &["sync"]);
+        assert_eq!(mode(&tree.home("out")), 0o200);
+        assert_eq!(backups_of(&tree.home("out")).len(), 1);
     }
 
     #[test]

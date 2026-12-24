@@ -97,9 +97,10 @@ passes through the destination node — located by its resolved parent and its o
 name, so a destination that is a link is that link. That covers a source reached
 through a repository alias as well as one written under the destination.
 
-A `template` also refuses a destination that is its source: the same path, a
-hard link to it, or a symlink reaching it. Remove such a link to render in its
-place.
+When a destination is eligible for replacement, `template` refuses it if it is
+the source itself, a hard link to it, or a symlink reaching it. Remove such a
+link to render in its place. A destination that is
+[kept](#seeds-do-not-replace-and-so-do-not-refuse) is not checked.
 
 ## Replacing what is already there
 
@@ -207,7 +208,9 @@ A seed action that is due under any [trigger](triggers.md#what-a-due-file-action
 but `missing` refreshes what is at its destination, and `--refresh-content`
 makes `missing` seeds do so too. The complete content is built at the staging
 path first, exactly as a new seed is, and compared with what is there. A
-`template` is rendered and compared in memory, and staged only if it differs:
+`template` is rendered and compared in memory, and staged only once its
+replacement is settled, so nothing it rendered is on disk while
+`--interactive` waits for an answer:
 
 - Content that matches — the same node types, bytes, permissions, and link
   targets, and for a directory the same children throughout — is left alone
@@ -310,7 +313,8 @@ separate [atomic rewrite policy](state.md#writing).
   trees are refused. Ownership belongs to the user running batfiles. Parents
   created to reach a destination use platform defaults subject to the umask.
 - A rendered file gets its [`mode`](actions/template.md#permissions), or without
-  one keeps the permissions of the file it replaces, or gets the umask's.
+  one keeps the permission bits `0777` of the file it replaces, or gets the
+  umask's.
 - On Unix, fetched files receive mode `0644`, or `0755` where declared
   `executable`; the process umask does not alter that final mode.
 - Archive entries keep permission bits `0777` only: setuid, setgid, and sticky

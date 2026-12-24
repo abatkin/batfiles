@@ -60,13 +60,14 @@ questions or errors.
 `mode` is applied exactly, whatever the umask: `"0600"` for a file holding a
 secret, `"0755"` for a script. Without it, a new file gets the permissions the
 umask gives one, which usually let every user on the machine read it, and a
-replaced file keeps its own. A symlink that is replaced
-counts as a new file. The template's own permissions are never used.
+replaced file keeps its own, apart from any setuid, setgid, or sticky bit. A
+symlink that is replaced counts as a new file. The template's own permissions
+are never used.
 
 A destination with different permissions from `mode` differs, even if its text
 matches, and is [replaced](../safety.md#refreshing-seeds). One that is kept
-keeps its permissions too. A mode that denies its owner reading, such as
-`"0200"`, makes every later comparison fail, unless you run as root.
+keeps its permissions too. If the owner cannot read the file, as with `"0200"`,
+comparisons that need to read its contents can fail.
 
 `mode` is checked but has no effect on Windows.
 

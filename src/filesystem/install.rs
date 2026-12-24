@@ -146,11 +146,12 @@ fn seed_content<T>(
 
 /// Seed a file with the text `render` returns, which is asked for only where the destination may
 /// change, and in both run modes: nothing is created, moved, or asked about before the text is
-/// complete, and a dry run compares it too.
+/// complete, and a dry run compares it too. The text may be private, so none is written to disk
+/// before a conflict in its way is resolved.
 ///
-/// `permissions` are the file's Unix permission bits. Without them, a regular file keeps its own
-/// when it is replaced, and any other gets those the umask gives a new file. They count as part
-/// of the content compared, and have no effect on Windows.
+/// `permissions` are the file's Unix permission bits. Without them, a file that replaces a regular
+/// one takes its bits, though never setuid, setgid, or sticky, and any other gets those the umask
+/// gives a new file. They count as part of the content compared, and have no effect on Windows.
 pub(crate) fn seed_text(
     seed: SeedDescription<'_>,
     dest: &Path,
@@ -193,13 +194,18 @@ pub(crate) fn seed_text(
         Some(_) => Verb::Refresh,
         None => seed.verb,
     };
-    if existing.is_none() && !directory::create_parents(dest, resolver)? {
-        return Ok(SeedOutcome::Kept);
-    }
-    let installed = if mode.writes() {
+    let replacing = match existing {
+        Some(existing) => match approve(dest, existing, resolver)? {
+            Some(keep) => Some(keep),
+            None => return Ok(SeedOutcome::Kept),
+        },
+        None if directory::create_parents(dest, resolver)? => None,
+        None => return Ok(SeedOutcome::Kept),
+    };
+    if mode.writes() {
         let permissions = permissions
             .and_then(permissions_of)
-            .or_else(|| replaced.map(|replaced| replaced.permissions()));
+            .or_else(|| replaced.map(|replaced| ordinary_permissions(&replaced)));
         let make = |staging: &Path| {
             let permissions = match permissions {
                 Some(permissions) => Some(permissions),
@@ -207,7 +213,7 @@ pub(crate) fn seed_text(
             };
             Ok((create_private_file(staging)?, permissions))
         };
-        with_staging(
+        let installed = with_staging(
             dest,
             ContentKind::File,
             reporter,
@@ -220,26 +226,22 @@ pub(crate) fn seed_text(
                     })
                     .map_err(Error::writing(staging))?;
                 drop(file);
-                match existing {
-                    Some(existing) => settle(dest, existing, resolver, || {
-                        publish_vacated(staging, ContentKind::File, dest)
-                    }),
-                    None => publish(staging, ContentKind::File, dest).inspect(|published| {
-                        if !published {
-                            report_kept(dest, mode, reporter);
-                        }
-                    }),
+                match replacing {
+                    Some(keep) => resolver
+                        .replace(dest, keep, || {
+                            publish_vacated(staging, ContentKind::File, dest)
+                        })
+                        .map(|()| true),
+                    None => publish(staging, ContentKind::File, dest),
                 }
             },
-        )?
-    } else {
-        match existing {
-            Some(existing) => settle(dest, existing, resolver, || Ok(()))?,
-            None => true,
+        )?;
+        if !installed {
+            report_kept(dest, mode, reporter);
+            return Ok(SeedOutcome::Kept);
         }
-    };
-    if !installed {
-        return Ok(SeedOutcome::Kept);
+    } else if let Some(keep) = replacing {
+        resolver.replace(dest, keep, || Ok(()))?;
     }
     reporter.info(&format!(
         "{} {} from {}",
@@ -262,6 +264,21 @@ fn permissions_of(bits: u32) -> Option<fs::Permissions> {
 #[cfg(not(unix))]
 fn permissions_of(_bits: u32) -> Option<fs::Permissions> {
     None
+}
+
+/// The permissions of `file`, without any setuid, setgid, or sticky bit: those were granted to
+/// what the file held, not to what replaces it.
+#[cfg(unix)]
+fn ordinary_permissions(file: &fs::Metadata) -> fs::Permissions {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fs::Permissions::from_mode(file.permissions().mode() & 0o777)
+}
+
+/// The permissions of `file`.
+#[cfg(not(unix))]
+fn ordinary_permissions(file: &fs::Metadata) -> fs::Permissions {
+    file.permissions()
 }
 
 /// The permissions the umask, or a default access list, gives a new file beside the destination.
@@ -381,21 +398,31 @@ fn settle(
     resolver: &ConflictResolver<'_>,
     install: impl FnOnce() -> Result<(), Error>,
 ) -> Result<bool, Error> {
-    let keep = match existing {
-        OccupiedDestination::Replaceable => ExistingContent::Discard,
-        OccupiedDestination::Unmanaged(found) => match resolver.resolve(dest, &found)? {
-            ConflictDecision::Refuse => {
-                return Err(Error::DestinationExists {
-                    path: dest.to_path_buf(),
-                    found,
-                });
-            }
-            ConflictDecision::Skip => return Ok(false),
-            ConflictDecision::Replace(keep) => keep,
-        },
+    let Some(keep) = approve(dest, existing, resolver)? else {
+        return Ok(false);
     };
     resolver.replace(dest, keep, install)?;
     Ok(true)
+}
+
+/// Whether the conflict policy lets what is at `dest` be replaced, and what then becomes of it.
+/// `None` keeps it, already reported. Asks where the policy does, and moves nothing.
+fn approve(
+    dest: &Path,
+    existing: OccupiedDestination,
+    resolver: &ConflictResolver<'_>,
+) -> Result<Option<ExistingContent>, Error> {
+    match existing {
+        OccupiedDestination::Replaceable => Ok(Some(ExistingContent::Discard)),
+        OccupiedDestination::Unmanaged(found) => match resolver.resolve(dest, &found)? {
+            ConflictDecision::Refuse => Err(Error::DestinationExists {
+                path: dest.to_path_buf(),
+                found,
+            }),
+            ConflictDecision::Skip => Ok(None),
+            ConflictDecision::Replace(keep) => Ok(Some(keep)),
+        },
+    }
 }
 
 /// Whether the node at `built` and the node at `existing` hold the same

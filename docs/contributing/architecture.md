@@ -87,11 +87,12 @@ only a caller that may replace a symlink uses `Occupancy::at`.
 **15. Install complete content.** Build seeds in staging and publish after
 completion; a refresh builds and compares complete content before it sets
 anything aside. A `template` renders and compares in memory, and stages only
-what it will install. Create staging nodes privately and apply final permissions only
-when content is complete. Cleanup must not be required for correctness after
-interruption. Git clones use destination validation to reject incomplete
-checkouts on subsequent runs. State documents use their own atomic replacement
-path; their replacement policy differs from seeds.
+after the conflict policy, and any prompt, has approved the replacement. Create
+staging nodes privately and apply final permissions only when content is
+complete. Cleanup must not be required for correctness after interruption. Git
+clones use destination validation to reject incomplete checkouts on subsequent
+runs. State documents use their own atomic replacement path; their replacement
+policy differs from seeds.
 
 ## Source organization
 
