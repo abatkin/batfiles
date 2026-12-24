@@ -26,7 +26,8 @@ when its inclusion opens, after the leaf's variables have resolved.
 - Missing or unreadable manifests fail the command. Missing [state files](state.md)
   are instead empty documents.
 - Malformed TOML or invalid schema fails with the file and position; the file
-  is left untouched.
+  is left untouched. A manifest's or [`data.toml`](state.md#datatoml-machine-local-data)'s
+  error does not quote the lines around the mistake, which may hold private values.
 - Unknown record fields, invalid value shapes, and cross-record violations
   such as duplicate IDs are load errors. Action diagnostics use one-based
   positions in the manifest; default-disabled candidates are named by kind and

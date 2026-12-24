@@ -21,8 +21,8 @@ const MAX_ITERATIONS: usize = 100_000;
 /// rendered in full before it is counted.
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
-/// A template file's body, parsed. Errors name the file, line, and column, and quote neither
-/// the body nor any value.
+/// A template file's body, parsed. Errors name the file, line, and column. A syntax error's
+/// message may quote the part of the body it is about; no error shows a value the body read.
 #[derive(Debug)]
 pub(crate) struct FileTemplate {
     path: PathBuf,
@@ -35,7 +35,7 @@ impl FileTemplate {
     pub fn parse(path: &Path, source: &str) -> Result<Self, Error> {
         let options = ParseOptions::default().with_max_block_depth(MAX_BLOCK_DEPTH);
         let template = BlockTemplate::parse_with(source, &options)
-            .map_err(|error| failure(path, INVALID, position(&error), syntax(source, &error)))?;
+            .map_err(|error| failure(path, INVALID, position(&error), syntax(&error)))?;
         let unnamed = condition::unnamed_vars(template.references())
             .map(|reference| Position::at(source, reference.root_span().start));
         if let Some(position) = unnamed {
@@ -94,28 +94,13 @@ fn position(error: &ExpressionError) -> Position {
         .map_or(Position { line: 1, column: 1 }, Position::from)
 }
 
-/// The parser's message for `error` in `source`. It quotes a misplaced directive in full, which
-/// is cut to its keyword.
-fn syntax(source: &str, error: &ExpressionError) -> String {
-    let ErrorKind::Parse(message) = error.kind() else {
-        return condition::UNPARSEABLE.to_owned();
-    };
-    let directive = error
-        .location()
-        .and_then(|location| source.get(location.span()))
-        .filter(|text| text.starts_with("{%"));
-    let message = match directive {
-        Some(directive) => {
-            let keyword = directive
-                .trim_start_matches("{%")
-                .split(|character: char| !character.is_ascii_alphanumeric())
-                .find(|word| !word.is_empty())
-                .unwrap_or_default();
-            message.replacen(directive, &format!("`{keyword}`"), 1)
-        }
-        None => message.clone(),
-    };
-    condition::escape_controls(&message)
+/// The parser's message for `error`, on one line and without its source snippet. It may quote
+/// what the author wrote where the error is.
+fn syntax(error: &ExpressionError) -> String {
+    match error.kind() {
+        ErrorKind::Parse(message) => condition::escape_controls(message),
+        _ => condition::UNPARSEABLE.to_owned(),
+    }
 }
 
 #[cfg(test)]

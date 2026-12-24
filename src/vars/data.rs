@@ -24,9 +24,9 @@ impl MachineData {
     /// directory.
     pub const FILE_NAME: &'static str = "data.toml";
 
-    /// Load the document, treating a missing file as no values.
+    /// Load the document, treating a missing file as no values. An error does not quote it.
     pub fn load(path: &Path) -> Result<DataTable, Error> {
-        tomlfile::read_or_default(path)
+        tomlfile::read_or_default_without_excerpt(path)
     }
 }
 

@@ -248,25 +248,52 @@ fn computed_keys_and_source_text_are_left_out_of_errors() {
 }
 
 #[test]
-fn a_syntax_error_names_its_place_without_quoting_the_directive() {
+fn a_syntax_error_gives_its_place_and_no_snippet() {
     assert_eq!(
         invalid("{% if a %}\n  {% elif b %}{% endfor secret %}"),
         "agent/models.tmpl is not a valid template at line 2, column 25: expected '%}', found \
          'secret'"
     );
-    assert_eq!(
-        invalid("{% for x in y %}\n{% elif env.TOKEN == 'hunter2' %}{% endfor %}"),
-        "agent/models.tmpl is not a valid template at line 2, column 1: unexpected `elif` for \
-         block opened on line 1"
+    // The message may quote the directive it is about, and nothing around it.
+    let error = invalid(
+        "MARKER\n{% for x in y %} MARKER\n{% elif env.PASSWORD\t== 'x' %}{% endfor %} MARKER",
     );
+    assert!(
+        error.starts_with(
+            "agent/models.tmpl is not a valid template at line 3, column 1: unexpected"
+        ),
+        "{error}"
+    );
+    assert!(error.contains("line 2"), "{error}");
+    assert!(!error.contains("MARKER") && !error.contains('^'), "{error}");
+    assert!(!error.contains(['\n', '\t']), "{error}");
+
     let error = invalid("é ${vars[which]}");
     assert!(
         error.starts_with(
             "agent/models.tmpl is not a valid template at line 1, column 5: `vars` must name a \
              variable"
-        ) && !error.contains("which"),
+        ),
         "{error}"
     );
+}
+
+#[test]
+fn a_value_from_the_environment_is_left_out_of_errors() {
+    for source in [
+        "MARKER ${1 + env.TOKEN}",
+        "MARKER ${data[env.TOKEN]}",
+        "MARKER ${data.models[env.TOKEN]}",
+        "MARKER ${env.TOKEN}{% if env.TOKEN %}{% endif %}",
+        "MARKER {% for x in env.TOKEN %}{% endfor %}",
+    ] {
+        let error = failed(source, &[]);
+        assert!(error.contains("line 1, column "), "{error}");
+        assert!(
+            !error.contains("s3cret") && !error.contains("MARKER"),
+            "{source}: {error}"
+        );
+    }
 }
 
 #[test]

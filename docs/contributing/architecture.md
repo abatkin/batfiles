@@ -182,7 +182,10 @@ interpolation allocates.
   and refuse at the lookup, so a skipped branch needs no permission and a lookup
   through another value still does.
 - **Errors.** They give a file's path, line, and column, or a position in the
-  field. They never quote the source around it, a computed key, or a value.
+  field, without the library's source snippet. A parser's message may quote what
+  the author wrote where the error is, such as a literal, a name, or a directive.
+  An evaluation error never shows a value read from a variable, the environment,
+  or data, a computed key, or rendered text.
 - **Data.** `manifest/data.rs` accepts and holds values, and `vars/data.rs`
   layers them by whole top-level key. An expression gets the library's own lists
   and dictionaries, so its methods and loops work on them; only `data` itself is

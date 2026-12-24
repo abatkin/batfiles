@@ -91,8 +91,8 @@ pub(crate) enum Error {
         inclusion: Option<String>,
     },
 
-    /// A template file that does not parse or cannot be rendered. The message quotes neither
-    /// the file nor a value.
+    /// A template file that does not parse or cannot be rendered. The message of a syntax error
+    /// may quote the file; none shows a value the file read.
     #[error("{} {problem} at line {line}, column {column}: {message}", .path.display())]
     TemplateFile {
         path: PathBuf,

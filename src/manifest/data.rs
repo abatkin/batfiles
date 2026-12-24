@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use serde::de::{self, DeserializeSeed, MapAccess, Visitor};
+use serde::de::{self, DeserializeSeed, MapAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
 use simple_expressions::types::value::Value;
 use simple_expressions::types::{dict, list};
+use toml_datetime::de::VisitMap;
 
 /// One value: a scalar, a list, or a dictionary, nested to any depth a document can write.
 /// Floats are finite.
@@ -107,7 +108,9 @@ impl DataTable {
     }
 }
 
-/// Dates, times, NaN, and infinities are refused at any depth, naming the key that holds them.
+/// Dates, times, NaN, and infinities are refused at any depth, naming the key that holds them,
+/// and so is anything but a table in place of the whole. An error names types and keys, never a
+/// value.
 impl<'de> Deserialize<'de> for DataTable {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct TableVisitor;
@@ -120,16 +123,49 @@ impl<'de> Deserialize<'de> for DataTable {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<DataTable, A::Error> {
+                // TOML presents a date or time as a map too, which only its first key tells apart.
+                let mut next = match VisitMap::next_key_seed(&mut map)? {
+                    None => None,
+                    Some(VisitMap::Key(key)) => Some(key.into_owned()),
+                    Some(VisitMap::Datetime(_)) => {
+                        return Err(self.not_a_table("a date or time"));
+                    }
+                };
                 let mut entries = BTreeMap::new();
-                while let Some(key) = map.next_key::<String>()? {
+                while let Some(key) = next {
                     let value = map.next_value_seed(ValueAt(&key))?;
                     entries.insert(key, value);
+                    next = map.next_key()?;
                 }
                 Ok(DataTable(entries))
             }
+
+            // The default for each of these quotes the value.
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<DataTable, E> {
+                Err(self.not_a_table("a string"))
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<DataTable, E> {
+                Err(self.not_a_table("a boolean"))
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<DataTable, E> {
+                Err(self.not_a_table("an integer"))
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<DataTable, E> {
+                Err(self.not_a_table("a float"))
+            }
         }
 
-        deserializer.deserialize_map(TableVisitor)
+        impl TableVisitor {
+            fn not_a_table<E: de::Error>(&self, what: &str) -> E {
+                E::invalid_type(Unexpected::Other(what), self)
+            }
+        }
+
+        // Asking for a map would let a buffered value report itself, quoted.
+        deserializer.deserialize_any(TableVisitor)
     }
 }
 

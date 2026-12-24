@@ -631,4 +631,6 @@ error: create-dir action 2: dest "~/${nope}" cannot be evaluated at character 5:
 ```
 
 Errors never show a variable's value or anything computed from it, including
-an invalid resolved value.
+an invalid resolved value. A syntax error may quote the part of the expression
+or template it is about, as written: it can name `env.TOKEN` but never shows
+what `TOKEN` holds.

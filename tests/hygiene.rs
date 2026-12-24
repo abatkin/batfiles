@@ -369,9 +369,9 @@ fn no_source_suppresses_dead_code() {
         let source = fs::read_to_string(&path).expect("a readable source file");
         for (index, line) in source.lines().enumerate() {
             if line.contains("dead_code") {
-                let found = awaiting
-                    .iter()
-                    .position(|(file, allowed)| display(&path) == *file && line.trim() == *allowed);
+                let found = awaiting.iter().position(|(file, allowed)| {
+                    path == crate_dir().join(file) && line.trim() == *allowed
+                });
                 if let Some(found) = found {
                     awaiting.remove(found);
                     continue;

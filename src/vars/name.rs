@@ -3,13 +3,12 @@
 use std::borrow::Borrow;
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use thiserror::Error;
 
 /// A user-variable name matching `[A-Za-z_][A-Za-z0-9_]*`, excluding [`RESERVED`] identifiers.
 /// Deserialization validates the name; serialization writes its string value.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(try_from = "String")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub(crate) struct VarName(String);
 
 /// Why a candidate user-variable name was rejected.
@@ -67,6 +66,16 @@ impl TryFrom<String> for VarName {
     fn try_from(name: String) -> Result<Self, Self::Error> {
         validate(&name)?;
         Ok(Self(name))
+    }
+}
+
+/// The error names the rejected name, which a document's own errors do not quote.
+impl<'de> Deserialize<'de> for VarName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        let shown = name.escape_debug().to_string();
+        Self::try_from(name)
+            .map_err(|error| de::Error::custom(format!("invalid variable name `{shown}`: {error}")))
     }
 }
 
