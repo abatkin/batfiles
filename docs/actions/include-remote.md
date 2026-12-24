@@ -187,7 +187,8 @@ allow-env-templates = true
 ```
 
 Without it, a lookup in `env` fails the record, in a [template
-file](../variables.md#template-files) as in a field. The remote's `[vars]`
+file](../variables.md#template-files) or an
+[`edit-config`](edit-config.md#assignments) expression as in a field. The remote's `[vars]`
 values are templates under the same permission: without it, one reading `env`
 has [no value](../variables.md#variables-with-no-value), so that `${x}` in a URL
 cannot carry what `x = "${env.TOKEN}"` read. A dynamic declaration's
@@ -236,8 +237,8 @@ the remote's `url` names; see
 A contributed [`run`](run.md#in-an-included-manifest) action runs its command
 only if the leaf sets [`allow-commands`](../remotes.md#git) on the remote.
 Without it, the action is excluded with a warning naming the remote and the
-field, and `apply-action` naming it fails. Copy, template, and fetch actions
-need no permission.
+field, and `apply-action` naming it fails. Copy, template,
+`edit-config`, and fetch actions need no permission.
 
 A contributed action of any type whose [trigger](../triggers.md#triggers) keeps
 state needs this inclusion to have an `id`, which its address in `runs.toml`

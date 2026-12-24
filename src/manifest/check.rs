@@ -9,9 +9,10 @@ use thiserror::Error;
 
 use super::DeclarationName;
 use super::ReadAs;
-use super::actions::{IncludeRemoteAction, RunAction};
+use super::actions::{EditConfigAction, IncludeRemoteAction, RunAction};
 use super::remote::Remote;
 use super::trigger::{AfterTarget, Trigger};
+use crate::manifest::assignment::{ConfigFormat, ConfigPath};
 use crate::manifest::condition::{Condition, SyntaxError};
 use crate::manifest::entry_filter::{GlobFilter, Pattern};
 use crate::manifest::item::ItemId;
@@ -225,6 +226,55 @@ pub(crate) enum ManifestError {
     ArchiveRootNotInside {
         record: DeclarationName,
         value: String,
+    },
+
+    /// An `edit-config` action that assigns nothing.
+    #[error("{record}: `values` is empty; an `edit-config` action assigns at least one value")]
+    NothingAssigned { record: DeclarationName },
+
+    /// An assignment to the whole of a file rather than to a value in it.
+    #[error("{record}: the `path` of value {number} is empty; a path names at least one key")]
+    AssignmentPathEmpty {
+        record: DeclarationName,
+        number: usize,
+    },
+
+    /// An assignment with both of its two forms, or neither.
+    #[error(
+        "{record}: the assignment to `{path}` writes {} `value` {} `expression`; it takes its \
+         value from one of them",
+        if *.both { "both" } else { "neither" },
+        if *.both { "and" } else { "nor" }
+    )]
+    AssignmentSource {
+        record: DeclarationName,
+        path: ConfigPath,
+        both: bool,
+    },
+
+    /// Two assignments to one path.
+    #[error("{record}: assigns `{path}` more than once")]
+    AssignmentRepeated {
+        record: DeclarationName,
+        path: ConfigPath,
+    },
+
+    /// An assignment to a value and another to something inside it.
+    #[error("{record}: assigns both `{outer}` and `{inner}`, which is inside it")]
+    AssignmentsOverlap {
+        record: DeclarationName,
+        outer: ConfigPath,
+        inner: ConfigPath,
+    },
+
+    /// A destination whose extension names no format, on an action that does not name one.
+    #[error(
+        "{record}: dest `{dest}` does not end in `.json`, `.jsonc`, `.toml`, `.yaml`, or `.yml`; \
+         name the file's format with `format`"
+    )]
+    FormatUnknown {
+        record: DeclarationName,
+        dest: String,
     },
 
     /// A `run` action triggered by a missing destination, which it does not have.
@@ -566,6 +616,69 @@ pub(super) fn check_template(
         }),
         None => Ok(()),
     }
+}
+
+/// Check an `edit-config` action's format and values: each path is written once, holds no other,
+/// and has one source, whose expression parses. The format of a templated destination is known
+/// only when the action runs.
+pub(super) fn check_edit(
+    action: &EditConfigAction,
+    record: &DeclarationName,
+) -> Result<(), ManifestError> {
+    if let (None, Some(dest)) = (action.format, action.dest.literal())
+        && ConfigFormat::of(Path::new(dest)).is_none()
+    {
+        return Err(ManifestError::FormatUnknown {
+            record: record.clone(),
+            dest: action.dest.source().to_owned(),
+        });
+    }
+    if action.values.is_empty() {
+        return Err(ManifestError::NothingAssigned {
+            record: record.clone(),
+        });
+    }
+    for (index, assignment) in action.values.iter().enumerate() {
+        let path = &assignment.path;
+        if path.keys().is_empty() {
+            return Err(ManifestError::AssignmentPathEmpty {
+                record: record.clone(),
+                number: index + 1,
+            });
+        }
+        if assignment.value.is_some() == assignment.expression.is_some() {
+            return Err(ManifestError::AssignmentSource {
+                record: record.clone(),
+                path: path.clone(),
+                both: assignment.value.is_some(),
+            });
+        }
+        if let Some(expression) = &assignment.expression {
+            expression
+                .syntax()
+                .map_err(|error| syntax_error(record, "expression", error))?;
+        }
+        for earlier in &action.values[..index] {
+            let (outer, inner) = match earlier.path.leads_to(path) {
+                true => (&earlier.path, path),
+                false if path.leads_to(&earlier.path) => (path, &earlier.path),
+                false => continue,
+            };
+            return Err(if outer == inner {
+                ManifestError::AssignmentRepeated {
+                    record: record.clone(),
+                    path: path.clone(),
+                }
+            } else {
+                ManifestError::AssignmentsOverlap {
+                    record: record.clone(),
+                    outer: outer.clone(),
+                    inner: inner.clone(),
+                }
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Check a `run` action: its command, directory, and environment parse, and its trigger is not

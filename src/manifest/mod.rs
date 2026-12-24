@@ -3,6 +3,7 @@
 //! lists, and the `disabled.toml` that switches items off on this machine.
 
 pub(crate) mod actions;
+pub(crate) mod assignment;
 pub(crate) mod check;
 pub(crate) mod clone_list;
 pub(crate) mod condition;

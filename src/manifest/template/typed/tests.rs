@@ -1,7 +1,9 @@
 use super::*;
 use crate::env::Environment;
+use crate::manifest::condition::Bindings;
 use crate::manifest::condition::HostNamespaces;
 use crate::manifest::item::ItemId;
+use crate::manifest::template::EnvAccess;
 use crate::manifest::template::file::FileTemplate;
 use crate::vars::data::ScopeData;
 use crate::vars::name::VarName;
@@ -43,7 +45,10 @@ fn scope(profile: &str, host: &HostNamespaces) -> Rc<VarScope> {
 fn evaluate_as(source: &str, profile: &str, env: EnvAccess<'_>) -> Result<DataValue, String> {
     let host = host();
     expression(source)
-        .evaluate(&Bindings::new(&scope(profile, &host), &host), env)
+        .evaluate(&TemplateScope::new(
+            &Bindings::new(&scope(profile, &host), &host),
+            env,
+        ))
         .map_err(|error| error.to_string())
 }
 
@@ -85,7 +90,7 @@ fn one_selected_list_feeds_a_loop_and_a_typed_value() {
     let bindings = Bindings::new(&scope, &host);
 
     let value = expression("data.models[profile]")
-        .evaluate(&bindings, EnvAccess::Allowed)
+        .evaluate(&TemplateScope::new(&bindings, EnvAccess::Allowed))
         .expect("a list");
     let text = FileTemplate::parse(
         Path::new("models.tmpl"),
@@ -147,27 +152,16 @@ fn coercions_and_missing_values_are_those_of_a_template() {
 }
 
 #[test]
-fn an_expression_names_the_variables_it_reads_and_not_data() {
-    let read = expression("data.models[profile][vars.x] + facts.os + env.A");
-    assert_eq!(
-        read.variables().into_iter().collect::<Vec<_>>(),
-        ["profile", "x"]
-    );
-    assert_eq!(
-        read.source(),
-        "data.models[profile][vars.x] + facts.os + env.A"
-    );
-    assert!(read.syntax().is_ok());
-
+fn only_the_variables_an_evaluation_reached_are_recorded_and_not_data() {
     let host = host();
     let scope = scope("standard", &host);
     let bindings = Bindings::new(&scope, &host);
     expression("true || nope || data.models[profile]")
-        .evaluate(&bindings, EnvAccess::Allowed)
+        .evaluate(&TemplateScope::new(&bindings, EnvAccess::Allowed))
         .expect("the rest is skipped");
     assert!(bindings.reads().is_empty(), "{:?}", bindings.reads());
     expression("data.models[profile]")
-        .evaluate(&bindings, EnvAccess::Allowed)
+        .evaluate(&TemplateScope::new(&bindings, EnvAccess::Allowed))
         .expect("a list");
     assert_eq!(
         bindings.reads().into_iter().collect::<Vec<_>>(),
@@ -184,7 +178,6 @@ fn an_expression_that_does_not_parse_or_computes_a_variable_name_is_kept_with_it
         let expression = expression(source);
         let error = expression.syntax().expect_err(source).problem();
         assert!(error.contains(problem), "{error}");
-        assert!(expression.variables().is_empty());
         assert_eq!(failed(source), error);
     }
 }

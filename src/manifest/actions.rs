@@ -7,7 +7,7 @@ use serde::Deserialize;
 use super::DeclarationName;
 use super::ReadAs;
 use super::check::{
-    ManifestError, SourceShape, ValueRule, check_archive_root, check_child_filter,
+    ManifestError, SourceShape, ValueRule, check_archive_root, check_child_filter, check_edit,
     check_inclusion_data, check_inclusion_filters, check_inclusion_remote, check_inclusion_vars,
     check_optional_template, check_run, check_source, check_template, check_trigger,
 };
@@ -15,6 +15,7 @@ use super::duration::FriendlyDuration;
 use super::file_mode::FileMode;
 use super::remote::Remote;
 use super::trigger::{EnvName, RunCommand, Trigger};
+use crate::manifest::assignment::{Assignment, ConfigFormat};
 use crate::manifest::condition::{Condition, Gate};
 use crate::manifest::data::DataTable;
 use crate::manifest::entry_filter::GlobFilter;
@@ -33,6 +34,7 @@ pub(crate) enum Action {
     Copy(CopyAction),
     CopyDir(CopyDirAction),
     Template(TemplateAction),
+    EditConfig(EditConfigAction),
     FetchFile(FetchFileAction),
     FetchArchive(FetchArchiveAction),
     GitClone(GitCloneAction),
@@ -51,6 +53,7 @@ impl Action {
             Self::Copy(it) => ("copy", &it.id, &it.group, &it.when, &it.unless),
             Self::CopyDir(it) => ("copy-dir", &it.id, &it.group, &it.when, &it.unless),
             Self::Template(it) => ("template", &it.id, &it.group, &it.when, &it.unless),
+            Self::EditConfig(it) => ("edit-config", &it.id, &it.group, &it.when, &it.unless),
             Self::FetchFile(it) => ("fetch-file", &it.id, &it.group, &it.when, &it.unless),
             Self::FetchArchive(it) => ("fetch-archive", &it.id, &it.group, &it.when, &it.unless),
             Self::GitClone(it) => ("git-clone", &it.id, &it.group, &it.when, &it.unless),
@@ -105,6 +108,10 @@ impl Action {
                 check_source(&action.source, SourceShape::Any, record, remotes)?;
                 check_template(&action.dest, "dest", ValueRule::Destination, record)
             }
+            Self::EditConfig(action) => {
+                check_template(&action.dest, "dest", ValueRule::Destination, record)?;
+                check_edit(action, record)
+            }
             Self::FetchFile(action) => {
                 check_template(&action.source, "source", ValueRule::Url, record)?;
                 check_optional_template(
@@ -157,6 +164,7 @@ impl Action {
             Self::Copy(action) => Some(&action.trigger),
             Self::CopyDir(action) => Some(&action.trigger),
             Self::Template(action) => Some(&action.trigger),
+            Self::EditConfig(action) => Some(&action.trigger),
             Self::FetchFile(action) => Some(&action.trigger),
             Self::FetchArchive(action) => Some(&action.trigger),
             Self::Run(action) => Some(&action.trigger),
@@ -170,8 +178,8 @@ impl Action {
     }
 
     /// The repository path this record installs from, if any. Fetching
-    /// actions and `git-clone` name an external source instead; `create-dir`
-    /// and `include-remote` have none.
+    /// actions and `git-clone` name an external source instead; `create-dir`,
+    /// `edit-config`, and `include-remote` have none.
     pub fn source(&self) -> Option<&RepoPath> {
         match self {
             Self::Symlink(action) => Some(&action.source),
@@ -181,6 +189,7 @@ impl Action {
             Self::Template(action) => Some(&action.source),
             Self::GitCloneList(action) => Some(&action.source),
             Self::CreateDir(_)
+            | Self::EditConfig(_)
             | Self::FetchFile(_)
             | Self::FetchArchive(_)
             | Self::GitClone(_)
@@ -410,6 +419,27 @@ pub(crate) struct TemplateAction {
     pub trigger: Trigger,
 }
 
+/// `edit-config`: assign values at chosen paths in a structured file, and leave the rest of it as
+/// it is.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) struct EditConfigAction {
+    pub id: Option<ItemId>,
+    pub group: Option<ItemId>,
+    pub when: Option<Condition>,
+    pub unless: Option<Condition>,
+    /// The file to edit or create, resolved against the selected home at execution.
+    pub dest: TemplateString,
+    /// The file's format. Absent, the destination's extension names it.
+    pub format: Option<ConfigFormat>,
+    /// The values to assign. Never empty once validated, and no two paths overlap.
+    pub values: Vec<Assignment>,
+    /// When to compare the destination with the values. `missing` assigns only the paths that
+    /// have no value yet.
+    #[serde(default = "Trigger::always")]
+    pub trigger: Trigger,
+}
+
 /// `fetch-file`: seed a destination with a downloaded file.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -620,6 +650,10 @@ mod tests {
             (
                 "type = \"template\"\nsource = \"a\"\ndest = \"~/b\"\n",
                 "template",
+            ),
+            (
+                "type = \"edit-config\"\ndest = \"~/b.json\"\nvalues = [{ path = [\"a\"], value = 1 }]\n",
+                "edit-config",
             ),
             (
                 "type = \"fetch-file\"\nsource = \"https://e.example/a\"\ndest = \"~/b\"\n",

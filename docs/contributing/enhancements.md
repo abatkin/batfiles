@@ -63,6 +63,17 @@ for more:
 - Repository-path `source` and `source-dir`. These are checked against declared
   remotes at load, which a templated remote reference would defer.
 
+## Membership in a managed list
+
+An [`edit-config`](../actions/edit-config.md#assignments) assignment replaces a
+whole list. An `operation` on the assignment could instead make its value a
+member of the list the file has: `"present"` wherever it is, `"first"`, or
+`"last"`, keeping the relative order of every other item and changing nothing
+when repeated. Decide what a value the list already repeats means, whether one
+path may take several operations and in what order they apply, and what a
+`missing` trigger means for a list that exists. Editing one item would also need
+each format to add and move items as it does keys.
+
 ## Resolve action fields during preparation
 
 An action's [template fields](../variables.md#template-fields) are evaluated

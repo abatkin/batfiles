@@ -15,7 +15,8 @@ An action is due [whatever its trigger
 says](../triggers.md#commands-that-override-a-trigger), and a success is
 recorded as usual. A copy, generated file, or download whose trigger is
 `missing`, the default, still keeps an occupied destination unless
-`--refresh-content` is given. A contributed `run` action still needs its
+`--refresh-content` is given, and an [`edit-config`](../actions/edit-config.md#when-a-value-is-assigned)
+whose trigger is `missing` assigns only the paths that are. A contributed `run` action still needs its
 remote's `allow-commands`; without it, naming the action fails.
 
 These failures exit 1:

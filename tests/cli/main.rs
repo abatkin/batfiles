@@ -15,6 +15,7 @@ mod data;
 mod decompressing;
 mod disabled;
 mod documentation;
+mod edit_config;
 mod fetch_actions;
 mod git_clone_action;
 mod git_remotes;

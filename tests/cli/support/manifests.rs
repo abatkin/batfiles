@@ -121,8 +121,23 @@ pub(crate) const LEAF_RENDERED: (&str, &str) = (
      path=(~/.local/bin $path)\npath=(~/bin $path)\ntypeset -U path\n",
 );
 
-/// Assert that every action in [`LEAF_DIRS`], [`LEAF_SEEDS`], and [`LEAF_RENDERED`] has been
-/// carried out, which every platform can do.
+/// The file its `edit-config` action creates where the editor has not, and what that holds.
+pub(crate) const LEAF_EDITED: (&str, &str) = (
+    ".config/editor/settings.json",
+    r#"{
+  "assistant": {
+    "models": [
+      "model-b",
+      "model-a"
+    ]
+  },
+  "editor.formatOnSave": true
+}
+"#,
+);
+
+/// Assert that every action in [`LEAF_DIRS`], [`LEAF_SEEDS`], [`LEAF_RENDERED`], and
+/// [`LEAF_EDITED`] has been carried out, which every platform can do.
 pub(crate) fn assert_leaf_portable_actions(tree: &Tree) {
     for dest in LEAF_DIRS {
         assert!(
@@ -146,11 +161,12 @@ pub(crate) fn assert_leaf_portable_actions(tree: &Tree) {
             "`{dest}` does not hold what `{source}` holds"
         );
     }
-    let (dest, expected) = LEAF_RENDERED;
-    assert_eq!(
-        fs::read_to_string(tree.home(dest)).unwrap_or_else(|error| panic!("`{dest}`: {error}")),
-        expected
-    );
+    for (dest, expected) in [LEAF_RENDERED, LEAF_EDITED] {
+        assert_eq!(
+            fs::read_to_string(tree.home(dest)).unwrap_or_else(|error| panic!("`{dest}`: {error}")),
+            expected
+        );
+    }
 }
 
 /// One record `tests/fixtures/corporate/batfiles.toml` declares.

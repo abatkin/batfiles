@@ -27,7 +27,7 @@ fn a_dry_run_writes_nothing_at_all_into_the_home() {
 
 /// Total action count in the leaf fixture. Output parity excludes the two seeds sharing a
 /// destination.
-const PARITY_ACTIONS: usize = 16;
+const PARITY_ACTIONS: usize = 17;
 
 #[test]
 fn a_dry_runs_lines_are_the_real_runs_lines_in_another_tense() {
@@ -199,6 +199,8 @@ fn in_past_tense(line: &str) -> String {
         ("would link ", "linked "),
         ("would copy ", "copied "),
         ("would render ", "rendered "),
+        ("would assign ", "assigned "),
+        ("would edit ", "edited "),
         ("would create ", "created "),
         ("would remove ", "removed "),
         ("would keep ", "kept "),

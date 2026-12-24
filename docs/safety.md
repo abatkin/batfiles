@@ -128,8 +128,8 @@ reported at normal verbosity; unchanged nodes at `-v`.
 
 An unmanaged node in a destination's way — one the table above calls a
 conflict, a non-directory where a [container](#directory-containers) must be,
-or a seed being [refreshed](#refreshing-seeds) to different content — is settled
-by the run's conflict policy:
+a seed being [refreshed](#refreshing-seeds) to different content, or a file
+[`edit-config`](actions/edit-config.md#what-is-preserved) would change — is settled by the run's conflict policy:
 
 | Policy | Selected by | What happens at each conflict |
 | --- | --- | --- |
@@ -199,6 +199,10 @@ destination occupancy is checked.
 The directory container and containment rules also apply, so an occupied child
 does not waive errors in its source or parent setup.
 
+[`edit-config`](actions/edit-config.md#when-a-value-is-assigned) is not a seed:
+its trigger defaults to `always`, and `missing` applies to each path it assigns
+rather than to the file.
+
 A fetched archive is one seed directory. Declaring `create-dir` for that same
 path makes it occupied and prevents extraction.
 
@@ -228,6 +232,16 @@ so for other seeds it cannot compare; it reports the replacement a difference
 would make. Under `--no-overwrite` an occupied seed is
 kept without being built, since nothing there could be replaced.
 
+### Editing a file
+
+[`edit-config`](actions/edit-config.md#what-is-preserved) builds and checks the
+whole edited text in memory, and stages it only once any
+[conflict](#conflicts-and-backups) is settled, so no copy of a file's secrets is
+on disk while `--interactive` waits. The file is then renamed aside and the
+staged one published, like a refreshed seed. It edits only a regular file: a
+symlink, even one batfiles made, a directory, or any other node at the
+destination is an error, except under `--no-overwrite`, which keeps it.
+
 ## Staging and publication
 
 Seeds and fetched [remote materializations](remotes.md#materialization) are
@@ -242,7 +256,7 @@ file.
 Temporary nodes are created exclusively. An occupied staging or download path
 fails and is left untouched. On Unix, staging roots are private while content is
 built; final permissions are applied after content is complete. To learn what
-the umask gives a new `template` file, an empty file is first created at the
+the umask gives a new `template` or `edit-config` file, an empty file is first created at the
 staging path and removed. A failed or interrupted build leaves the destination
 uninstalled, allowing a later run to retry.
 
@@ -297,7 +311,8 @@ run with a different cache directory. Several operations check and then act in
 separate steps, and another process can change the path between them: the
 publication fallback's occupancy check and rename; symlink inspection, removal,
 and creation; materialization replacement; the vacancy check before setting a
-node aside; and refresh's comparison before replacement. Do not run simultaneous
+node aside; refresh's comparison before replacement; and `edit-config`'s last
+check that the file is still the one it read. Do not run simultaneous
 installs against the same destinations through different cache directories, or
 alongside another program writing them.
 
@@ -315,6 +330,8 @@ separate [atomic rewrite policy](state.md#writing).
 - A rendered file gets its [`mode`](actions/template.md#permissions), or without
   one keeps the permission bits `0777` of the file it replaces, or gets the
   umask's.
+- An [edited](actions/edit-config.md#what-is-preserved) file keeps its
+  permission bits `0777`, and one `edit-config` creates gets the umask's.
 - On Unix, fetched files receive mode `0644`, or `0755` where declared
   `executable`; the process umask does not alter that final mode.
 - Archive entries keep permission bits `0777` only: setuid, setgid, and sticky

@@ -17,7 +17,7 @@ reference that defines it.
 | Dynamic variable | A variable whose value is captured by running a command, and cached between runs. See [dynamic variables](variables.md#dynamic-variables). |
 | Forge | A server with GitHub's release API, such as github.com or a GitHub Enterprise Server, that a release source asks. See [forges](remotes.md#forges). |
 | Group | A name shared by actions so they can be applied, skipped, or disabled together. See [groups](repoformat.md#groups). |
-| Trigger | When a `run` action runs its command, or a copy, generated file, or download checks its destination: while it is missing, always, at bootstrap, once, on an interval, or after something it follows changed. See [triggers](triggers.md#triggers). |
+| Trigger | When a `run` action runs its command, or a copy, generated file, `edit-config`, or download checks its destination: while it is missing, always, at bootstrap, once, on an interval, or after something it follows changed. See [triggers](triggers.md#triggers). |
 | Inclusion | An `include-remote` action, which runs actions from a remote's own manifest. Its `id` prefixes their addresses. See [`include-remote`](actions/include-remote.md#include-remote). |
 | Leaf | Your own dotfiles repository: the one whose `batfiles.toml` a command reads. See [repository layout](repoformat.md#repository-layout). |
 | Machine state | Choices and caches stored on one machine, outside any repository: `vars.toml`, `data.toml`, `disabled.toml`, the dynamic-variable and release caches, and the action history. See [state files](state.md). |
