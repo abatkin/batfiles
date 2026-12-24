@@ -5,7 +5,7 @@ to insert values into [manifest fields](#template-fields). For a worked
 example, see [Configure a machine](guides/machines.md).
 
 [Variables](#variables) · [Dynamic variables](#dynamic-variables) ·
-[Cases](#variables-chosen-by-case) · [Conditions](#conditions) ·
+[Cases](#variables-chosen-by-case) · [Data](#data) · [Conditions](#conditions) ·
 [Expressions](#the-expression) · [Identifiers](#identifiers) · [Templates](#templates)
 
 ## Variables
@@ -310,6 +310,83 @@ captures again even after another case captured the same command.
 [`vars refresh <name>`](commands/vars.md#vars-refresh) marks every case's
 entries.
 
+## Data
+
+**Unreleased:** `[data]`, `data.toml`, and an inclusion's `data` and `pass-data`
+require a build newer than 0.2.0.
+
+`[data]` holds structured values: lists, tables, numbers, and booleans, where a
+[variable](#variables) holds one string. Every [expression](#the-expression)
+reads them under the name `data`:
+
+```toml
+[data]
+models = ["model-a", "model-b"]
+debug = false
+timeout = 30
+
+[[data.providers]]
+name = "local"
+enabled = true
+models = ["model-a"]
+
+[[actions]]
+type = "create-dir"
+dest = "~/.cache/${data.providers[0]['name']}"
+when = "data.models.contains('model-a')"
+```
+
+A value is a string, a boolean, a signed 64-bit integer, a finite float, or an
+array or table of these, nested to any depth TOML allows. Empty arrays and
+tables are kept. A date, a time, `nan`, or `inf` anywhere in it is a load error
+naming its key. Data is literal: `"${env.TOKEN}"` in it is that text, not a
+[template](#templates), and it takes no commands or cases.
+
+This machine's `data.toml` and an inclusion can replace a top-level key; see
+[data precedence](environment.md#data-precedence).
+
+### Reading data
+
+| Expression | Reads |
+| --- | --- |
+| `data.models`, `data["models"]`, `data[name]` | A top-level key: by name, quoted, or as the string an expression gives |
+| `data.models[0]` | An array's item, counted from 0 |
+| `data.providers[0]["name"]` | A nested table's entry, always by a key in brackets |
+| `data.models.length`, `data.models.contains("model-a")` | A property or method of an array |
+
+After the first name, `.` reaches an array's or a table's own properties and
+methods, so `data.providers[0].name` fails evaluation and
+`data.providers[0]["name"]` reads the entry. The methods are
+[Simple Expressions'](https://github.com/abatkin/expressions-rs).
+
+A key that is missing fails evaluation where it is read; there is no reading it
+as empty, as `vars.<name>` does. A `[data]` key is never a variable: `models`
+alone is the variable of that name. An array, a table, or `data` itself has no
+[truth value](#truthiness) and cannot be written into a template's text.
+
+### Choosing data with a variable
+
+A variable can choose between entries, and is then overridden like any other:
+
+```toml
+[vars.MODEL_PROFILE]
+cases = [
+  { when = "facts.arch == 'aarch64'", value = "lightweight" },
+  { value = "standard" },
+]
+
+[data.models]
+lightweight = ["model-a", "model-b"]
+standard = ["model-a", "model-b", "model-c"]
+experimental = ["model-d", "model-e"]
+```
+
+`data.models[MODEL_PROFILE]` is the chosen list. `batfiles vars set
+MODEL_PROFILE experimental`, `BATFILES_VAR_MODEL_PROFILE`, or
+`--var MODEL_PROFILE=experimental` chooses another. Only `MODEL_PROFILE` is a
+variable here, so only it affects
+[the order values are evaluated in](#when-a-template-is-evaluated).
+
 ## Conditions
 
 Actions, clone-list entries, remotes, and default-disabled candidates may carry
@@ -342,7 +419,8 @@ in the expression.
 User variables are string-valued bare identifiers. Reserved namespaces
 [`facts`](environment.md#host-facts),
 [`env`](environment.md#host-environment), and `vars` also return
-strings. Use member syntax for identifier-compatible keys (`facts.os`) or
+strings, while [`data`](#data) returns values of any type it holds. Use member
+syntax for identifier-compatible keys (`facts.os`) or
 index syntax for any key (`env["XDG_CURRENT_DESKTOP"]`). `vars` is always
 followed by a name; see [identifiers](#identifiers).
 
@@ -353,6 +431,7 @@ followed by a name; see [identifiers](#identifiers).
 | Bare user variable | Its string value, including empty | Evaluation error | Evaluation error |
 | `vars.<name>` | Same user value | Empty string | Empty string |
 | `facts.<key>`, `env.<key>` | Host value | | Empty string |
+| [`data.<key>`](#reading-data) | Its value, of any type | | Evaluation error |
 
 Use a bare identifier to catch undeclared names, or `vars` for optional ones:
 
@@ -375,8 +454,8 @@ among variables, name each candidate in a dictionary:
 pick = "${ {'a': vars.opt_a, 'b': vars.opt_b}[which] }"
 ```
 
-`env` and `facts` accept any index that evaluates to a string, including a
-computed one (`env[name]`); an integer index fails evaluation.
+`env`, `facts`, and `data` accept any index that evaluates to a string,
+including a computed one (`env[name]`); an integer index fails evaluation.
 [Precedence](environment.md#variable-precedence) chooses each user value.
 
 ### Truthiness
@@ -449,7 +528,8 @@ Remotes and leaf actions use the leaf's variables; an
 [inclusion's](actions/include-remote.md#variables-for-one-inclusion) actions use
 the inclusion's. A template in an included manifest, including a `[vars]` value
 it declares, reads `env` only with its remote's
-[permission](actions/include-remote.md#templates-and-the-host-environment).
+[permission](actions/include-remote.md#templates-and-the-host-environment),
+however the lookup is reached; one in an operand that `&&` or `||` skips is not made.
 Each `${...}` must give a string, number, or boolean.
 
 Templates are parsed when the manifest loads, so a syntax error is a load error
@@ -551,4 +631,6 @@ error: create-dir action 2: dest "~/${nope}" cannot be evaluated at character 5:
 ```
 
 Errors never show a variable's value or anything computed from it, including
-an invalid resolved value.
+an invalid resolved value. A syntax error may quote the part of the expression
+or template it is about, as written: it can name `env.TOKEN` but never shows
+what `TOKEN` holds.

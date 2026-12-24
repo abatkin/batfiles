@@ -694,6 +694,7 @@ mod tests {
         use crate::env::Environment;
         use crate::manifest::condition::{Bindings, HostNamespaces};
         use crate::manifest::template::EnvAccess;
+        use crate::vars::data::ScopeData;
         use crate::vars::name::VarName;
         use crate::vars::scope::{VarScope, VarValue};
 
@@ -714,6 +715,7 @@ mod tests {
             BTreeMap::new(),
             BTreeMap::new(),
             &[],
+            ScopeData::default(),
             &host,
         )
         .expect("literal values prime");

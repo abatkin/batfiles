@@ -45,7 +45,7 @@ directory and does not use any selected roots.
 | `--color <auto\|always\|never>` | Control colored output. Defaults to `auto`; see [color selection](environment.md#color).                          |
 | `--batfiles-dir <path>`         | Select the leaf repository. See [location selection](environment.md#location-selection) for its fallbacks.                         |
 | `--home-dir <path>`             | Select the destination home directory. Defaults to the current user's home directory.                             |
-| `--config-dir <path>`           | Select the directory containing `vars.toml` and `disabled.toml`. Defaults to the XDG config location.             |
+| `--config-dir <path>`           | Select the directory containing `vars.toml`, `data.toml`, and `disabled.toml`. Defaults to the XDG config location. |
 | `--cache-dir <path>`            | Select the directory containing `dynamic-vars.toml` and the [run lock](state.md#run-lock). Defaults to the XDG cache location. |
 | `--state-dir <path>`            | Select the directory containing [`runs.toml`](state.md#runstoml-action-history). Defaults to the XDG state location. |
 

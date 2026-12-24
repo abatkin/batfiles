@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::vars::data::ScopeData;
 use crate::vars::name::VarName;
 
 /// A single-layer variable scope.
@@ -13,8 +14,15 @@ fn vars(bindings: &[(&str, &str)]) -> Rc<VarScope> {
             )
         })
         .collect();
-    VarScope::layered(manifest, BTreeMap::new(), BTreeMap::new(), &[], &host(&[]))
-        .expect("literal values prime")
+    VarScope::layered(
+        manifest,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        &[],
+        ScopeData::default(),
+        &host(&[]),
+    )
+    .expect("literal values prime")
 }
 
 fn host(environment: &[(&str, &str)]) -> HostNamespaces {
@@ -189,6 +197,7 @@ fn the_vars_namespace_reads_the_layers_rather_than_a_copy_of_them() {
         BTreeMap::new(),
         BTreeMap::new(),
         &command_line,
+        ScopeData::default(),
         &host(&[]),
     )
     .expect("literal values prime");

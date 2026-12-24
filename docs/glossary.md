@@ -11,6 +11,7 @@ reference that defines it.
 | Bootstrap | Adopting a repository's suggested disabled actions and groups on a machine's first run, done by `clone` and `sync --bootstrap`. See [what the bootstrap decides](commands/clone.md#what-the-bootstrap-decides). |
 | Checkout stub | The `install.sh` and `install.ps1` that `init` writes into a repository, which get batfiles if needed and bootstrap that checkout. See [leaf stub](installer.md#leaf-stub). |
 | Condition | A `when` or `unless` expression over variables and host facts that decides whether an action or remote takes part in a run. See [conditions](variables.md#conditions). |
+| Data | Structured values, such as lists and tables, from a manifest's `[data]` and this machine's `data.toml`, read as `data.<key>`. See [data](variables.md#data). |
 | Destination home | The directory `~` names in a `dest`: your home directory unless `--home-dir` or `BATFILES_HOME` chooses another. See [location selection](environment.md#location-selection). |
 | Dry run | A preview, with `--dry-run`, that reports intended work without changing installed content. See [dry-run behavior](cmdline.md#dry-run-behavior). |
 | Dynamic variable | A variable whose value is captured by running a command, and cached between runs. See [dynamic variables](variables.md#dynamic-variables). |
@@ -19,7 +20,7 @@ reference that defines it.
 | Trigger | When a `run` action runs its command, or a copy or download checks its destination: while it is missing, always, at bootstrap, once, on an interval, or after something it follows changed. See [triggers](triggers.md#triggers). |
 | Inclusion | An `include-remote` action, which runs actions from a remote's own manifest. Its `id` prefixes their addresses. See [`include-remote`](actions/include-remote.md#include-remote). |
 | Leaf | Your own dotfiles repository: the one whose `batfiles.toml` a command reads. See [repository layout](repoformat.md#repository-layout). |
-| Machine state | Choices and caches stored on one machine, outside any repository: `vars.toml`, `disabled.toml`, the dynamic-variable and release caches, and the action history. See [state files](state.md). |
+| Machine state | Choices and caches stored on one machine, outside any repository: `vars.toml`, `data.toml`, `disabled.toml`, the dynamic-variable and release caches, and the action history. See [state files](state.md). |
 | Manifest | A repository's `batfiles.toml`. See [manifest and actions](repoformat.md). |
 | Materialize | Fetch or update a remote into `remotes/<id>` in the leaf. Only `sync` does this. See [materialization](remotes.md#materialization). |
 | Partial plan | A dry run that could not read some included actions because their remote has not been materialized yet. See [plan completeness](cmdline.md#plan-completeness). |

@@ -2,6 +2,17 @@
 //! with `${...}` expressions in them. A template is parsed when its manifest loads and evaluated
 //! against the same [`Bindings`] a condition on its record uses, only when its value is needed.
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "rendered by the template action, #73")
+)]
+pub(crate) mod file;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "evaluated by the edit-config action, #74")
+)]
+pub(crate) mod typed;
+
 use std::any::Any;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -52,8 +63,8 @@ impl TemplateString {
     }
 
     /// The variables the value's expressions read by name, such as `profile` in `${profile}`
-    /// and `x` in `${vars.x}`, sorted. `env` and `facts` are not variables. None if it does not
-    /// parse.
+    /// and `x` in `${vars.x}`, sorted. `env`, `facts`, and `data` are not variables. None if it
+    /// does not parse.
     pub fn variables(&self) -> BTreeSet<&str> {
         self.parsed
             .iter()

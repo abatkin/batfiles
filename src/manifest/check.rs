@@ -2,7 +2,7 @@
 //! [`Manifest::validate`](super::Manifest::validate) applies cross-record rules. See [manifest
 //! validation](../../docs/repoformat.md#reading-the-manifest).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 use thiserror::Error;
@@ -18,6 +18,7 @@ use crate::manifest::item::ItemId;
 use crate::manifest::repo_path::{REMOTE_PREFIX, RepoPath};
 use crate::manifest::template::TemplateString;
 use crate::manifest::vars::{CasePayload, DynamicVarSpec, VarSpec};
+use crate::output::quoted_value;
 use crate::source::fetch::{FileUrlError, file_url_path};
 use crate::vars::name::VarName;
 
@@ -297,6 +298,23 @@ pub(crate) enum ManifestError {
         record: DeclarationName,
         name: VarName,
         source: Box<SyntaxError>,
+    },
+
+    /// A `pass-data` key written twice.
+    #[error("{record}: `pass-data` names {} more than once", quoted_value(.key))]
+    PassDataRepeated {
+        record: DeclarationName,
+        key: String,
+    },
+
+    /// A key an inclusion both passes from the leaf and writes itself.
+    #[error(
+        "{record}: `pass-data` names {}, which `data` also writes; an inclusion takes each key \
+         from one of them", quoted_value(.key)
+    )]
+    PassDataOverlaps {
+        record: DeclarationName,
+        key: String,
     },
 
     /// A file or archive remote that names both of its two sources, or neither.
@@ -782,6 +800,30 @@ pub(super) fn check_inclusion_vars(
                 name: name.clone(),
                 source: Box::new(error.clone()),
             })?;
+    }
+    Ok(())
+}
+
+/// Check that an inclusion's `pass-data` names each key once, and none its `data` writes.
+/// Whether the leaf has the keys is decided when the inclusion opens.
+pub(super) fn check_inclusion_data(
+    action: &IncludeRemoteAction,
+    record: &DeclarationName,
+) -> Result<(), ManifestError> {
+    let mut seen = BTreeSet::new();
+    for key in &action.pass_data {
+        if !seen.insert(key) {
+            return Err(ManifestError::PassDataRepeated {
+                record: record.clone(),
+                key: key.clone(),
+            });
+        }
+        if action.data.contains(key) {
+            return Err(ManifestError::PassDataOverlaps {
+                record: record.clone(),
+                key: key.clone(),
+            });
+        }
     }
     Ok(())
 }
