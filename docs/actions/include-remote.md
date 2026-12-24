@@ -186,14 +186,15 @@ url = "git@git.example.com:it/dotfiles.git"
 allow-env-templates = true
 ```
 
-Without it, a lookup in `env` fails the record. The remote's `[vars]` values
-are templates under the same permission: without it, one reading `env` has
-[no value](../variables.md#variables-with-no-value), so that `${x}` in a URL
+Without it, a lookup in `env` fails the record, in a [template
+file](../variables.md#template-files) as in a field. The remote's `[vars]`
+values are templates under the same permission: without it, one reading `env`
+has [no value](../variables.md#variables-with-no-value), so that `${x}` in a URL
 cannot carry what `x = "${env.TOKEN}"` read. A dynamic declaration's
 [fields](../variables.md#templated-fields) are templates too: without the
 permission, a `command` reading `env` leaves the variable with no value, and
-nothing runs, with no warning until something reads it by its bare name; a
-field that reads no `env` works either way.
+nothing runs, with no warning until something reads it by its bare name; a field
+that reads no `env` works either way.
 
 A remote's templates can read every leaf value its inclusion keeps, and a
 download needs no permission, so a remote can write a visible leaf variable
@@ -235,8 +236,8 @@ the remote's `url` names; see
 A contributed [`run`](run.md#in-an-included-manifest) action runs its command
 only if the leaf sets [`allow-commands`](../remotes.md#git) on the remote.
 Without it, the action is excluded with a warning naming the remote and the
-field, and `apply-action` naming it fails. Copy and fetch actions need no
-permission.
+field, and `apply-action` naming it fails. Copy, template, and fetch actions
+need no permission.
 
 A contributed action of any type whose [trigger](../triggers.md#triggers) keeps
 state needs this inclusion to have an `id`, which its address in `runs.toml`

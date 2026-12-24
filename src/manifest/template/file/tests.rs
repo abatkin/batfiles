@@ -1,7 +1,8 @@
 use super::*;
 use crate::env::Environment;
-use crate::manifest::condition::HostNamespaces;
+use crate::manifest::condition::{Bindings, HostNamespaces};
 use crate::manifest::item::ItemId;
+use crate::manifest::template::EnvAccess;
 use crate::vars::data::ScopeData;
 use crate::vars::name::VarName;
 use crate::vars::scope::{VarScope, VarValue};
@@ -55,7 +56,7 @@ fn render_as(source: &str, vars: &[(&str, &str)], env: EnvAccess<'_>) -> Result<
     let scope = scope(vars, &host);
     parse(source)
         .expect("a valid template")
-        .render(&Bindings::new(&scope, &host), env)
+        .render(&TemplateScope::new(&Bindings::new(&scope, &host), env))
         .map_err(|error| error.to_string())
 }
 
@@ -125,16 +126,15 @@ fn a_collection_or_namespace_is_not_written_as_text() {
 }
 
 #[test]
-fn only_free_reads_are_variables() {
-    let template = parse(
-        "{% for vars, data in data.models[a] %}${vars[data]}${b}{% if false %}${vars}${vars.c}\
-         {% endif %}{% endfor %}${vars.d}${facts.os}${env.X}",
-    )
-    .expect("a loop may bind a namespace's name");
+fn a_loop_may_bind_the_name_of_a_namespace_it_then_indexes() {
     assert_eq!(
-        template.variables().into_iter().collect::<Vec<_>>(),
-        ["a", "b", "d"]
+        rendered(
+            "{% for i, vars in [['a'], ['b']] %}${vars[0]}{% endfor %}",
+            &[]
+        ),
+        "ab"
     );
+    assert!(invalid("{% for vars in [['a']] %}{% endfor %}${vars[0]}").contains("must name a"));
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn a_skipped_branch_reads_nothing() {
     let bindings = Bindings::new(&scope, &host);
     let text = parse("{% if on %}a{% else %}${broken}${data.nope}{% endif %}${vars.broken}")
         .expect("valid")
-        .render(&bindings, EnvAccess::Allowed)
+        .render(&TemplateScope::new(&bindings, EnvAccess::Allowed))
         .expect("the failing branch is skipped");
     assert_eq!(text, "a");
     assert_eq!(
@@ -294,6 +294,17 @@ fn a_value_from_the_environment_is_left_out_of_errors() {
             "{source}: {error}"
         );
     }
+}
+
+#[test]
+fn a_byte_order_mark_is_kept_and_is_not_part_of_the_first_line() {
+    assert_eq!(rendered("\u{feff}", &[]), "\u{feff}");
+    assert_eq!(
+        rendered("\u{feff}{% if true %}\r\nx\r\n{% endif %}", &[]),
+        "\u{feff}x\r\n"
+    );
+    let error = failed("\u{feff}${data.nope}", &[]);
+    assert!(error.contains("line 1, column 3"), "{error}");
 }
 
 #[test]

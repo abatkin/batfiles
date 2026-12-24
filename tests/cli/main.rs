@@ -34,6 +34,7 @@ mod run_launch;
 mod run_lock;
 mod selection;
 mod surface;
+mod template_action;
 mod templates;
 mod unzipping;
 mod update;

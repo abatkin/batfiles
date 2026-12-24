@@ -27,7 +27,7 @@ fn a_dry_run_writes_nothing_at_all_into_the_home() {
 
 /// Total action count in the leaf fixture. Output parity excludes the two seeds sharing a
 /// destination.
-const PARITY_ACTIONS: usize = 15;
+const PARITY_ACTIONS: usize = 16;
 
 #[test]
 fn a_dry_runs_lines_are_the_real_runs_lines_in_another_tense() {
@@ -56,7 +56,13 @@ fn a_dry_runs_lines_are_the_real_runs_lines_in_another_tense() {
         .collect();
     assert_eq!(said, lines_apart_from_the_contended_pair(&tree, &real));
     // Require some actions so the parity check cannot pass on two empty outputs.
-    for expected in ["would link", "would copy", "would create", "would keep"] {
+    for expected in [
+        "would link",
+        "would copy",
+        "would render",
+        "would create",
+        "would keep",
+    ] {
         assert!(
             dry.contains(expected),
             "the dry run never said `{expected}`:\n{dry}"
@@ -192,6 +198,7 @@ fn in_past_tense(line: &str) -> String {
         ("would relink ", "relinked "),
         ("would link ", "linked "),
         ("would copy ", "copied "),
+        ("would render ", "rendered "),
         ("would create ", "created "),
         ("would remove ", "removed "),
         ("would keep ", "kept "),

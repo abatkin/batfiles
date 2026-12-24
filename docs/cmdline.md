@@ -65,7 +65,7 @@ synchronization.
 |---------------------|---------------------------------------------------------------------------------|
 | `--var <key=value>` | Set a one-shot variable. Repeatable; the last value for a key wins.             |
 | `--refresh-vars`    | Capture every dynamic variable again, even where its cached value is fresh.     |
-| `--refresh-content` | Compare copies and fetched seeds with what is at their destinations, and install those that differ. |
+| `--refresh-content` | Compare copies, rendered files, and fetched seeds with what is at their destinations, and install those that differ. |
 | `--no-overwrite`    | Skip anything in a destination's way instead of backing it up and replacing it. |
 | `--interactive`     | Ask at each destination in the way: back up and replace, overwrite, or skip.    |
 
@@ -80,8 +80,8 @@ such as `--var profile=`, overrides lower layers. See
 [Conflicts and backups](safety.md#conflicts-and-backups) defines destination
 handling and its output. `--no-overwrite` and `--interactive` are mutually
 exclusive, and `--interactive` cannot accompany `--dry-run`.
-`--refresh-content` affects only `copy`, `copy-dir`, `fetch-file`, and
-`fetch-archive`, and does not make one [due](triggers.md#commands-that-override-a-trigger);
+`--refresh-content` affects only `copy`, `copy-dir`, `template`, `fetch-file`,
+and `fetch-archive`, and does not make one [due](triggers.md#commands-that-override-a-trigger);
 see [refreshing seeds](safety.md#refreshing-seeds).
 
 ## Output streams
@@ -278,7 +278,8 @@ original filesystem; earlier reported writes are not simulated.
 Bookkeeping still runs, including the [run lock](state.md#run-lock) and
 [dynamic-variable evaluation](state.md#when-declarations-are-evaluated).
 [Templates](variables.md#when-a-template-is-evaluated) are evaluated, and
-reports show their resolved values.
+reports show their resolved values, but never a
+[template file's](variables.md#template-files) text.
 Dynamic commands are arbitrary programs and can themselves change files or
 contact the network, and their captures are saved in the cache. A dry run
 resolves release sources without downloading assets. The
@@ -295,8 +296,9 @@ one for a whole installed tree. Exclusion reports are identical in both modes.
 | --- | --- |
 | Local source of a due action | Validate presence/readability before considering the destination, even if it would be kept |
 | Occupied destination | Apply the same inspection policy and report each proposed backup name; never prompt |
-| Seed whose [trigger](triggers.md#triggers) is `missing` | Report keeping an occupied destination, or the intended copy/download |
-| `--refresh-content`, or a due seed with another trigger | Build and fetch nothing; report the refresh that differing content would require, without testing equality |
+| Seed whose [trigger](triggers.md#triggers) is `missing` | Report keeping an occupied destination, or the intended copy/render/download |
+| `template` whose destination is vacant or may be replaced | Render it in memory, failing on any error in it, and compare text and [permissions](actions/template.md#permissions); report a match as unchanged, or the install or refresh |
+| Any other seed under `--refresh-content`, or due under another trigger | Build and fetch nothing; report the refresh that differing content would require, without testing equality |
 | Git clone/update | Run no Git, including read-only commands; report cloning at a vacant destination or updating a directory |
 | File/archive remote | Resolve a [release source](remotes.md#resolving-a-release), asking its forge only for metadata, then inspect node and stamp to decide whether to fetch, refetch, keep, or refuse |
 | Source inside a remote | Read the existing materialization, however stale; fail if missing or excluded |

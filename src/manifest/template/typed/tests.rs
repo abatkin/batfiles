@@ -92,7 +92,7 @@ fn one_selected_list_feeds_a_loop_and_a_typed_value() {
         "{% for model in data.models[profile] %}${model};{% endfor %}",
     )
     .expect("valid")
-    .render(&bindings, EnvAccess::Allowed)
+    .render(&TemplateScope::new(&bindings, EnvAccess::Allowed))
     .expect("a list of strings");
 
     assert_eq!(value, literal(r#"["model-b", "model-a"]"#));

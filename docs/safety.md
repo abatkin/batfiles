@@ -28,6 +28,10 @@ A [template](variables.md#templates) can send what it reads to the server in a
 URL, so one in an included manifest reads the host environment only with
 [`allow-env-templates`](remotes.md#git) on its remote.
 
+A [`template`](actions/template.md#what-a-template-can-read) action in the leaf
+lets the file it names read everything the leaf can, the environment included,
+even where the file comes from a remote.
+
 A configured SHA-256 digest verifies downloaded bytes. Without one, a URL's
 content identity and authenticity depend on the transport and source the user
 selected. A [release source](remotes.md#release-sources) is never fetched
@@ -84,15 +88,19 @@ an already-correct link unchanged. A seed checks containment when its individual
 destination is vacant or is being [refreshed](#refreshing-seeds); a
 directory-wide copy also checks its container before enumerating children.
 
-The reverse is refused too wherever a destination would be set aside: a
-symlink or copy whose source is at or inside the node in its way. Setting that
-node aside would take the source with it, so the action fails naming both
-before anything is asked or moved. The source counts as inside when resolving
-its path, one component at a time and following each link as the operating
-system does, passes through the destination node — located by its resolved
-parent and its own name, so a destination that is a link is that link. That
-covers a source reached through a repository alias as well as one written
-under the destination.
+The reverse is refused too wherever a destination would be set aside: a symlink,
+copy, or template whose source is at or inside the node in its way. Setting that
+node aside would take the source with it, so the action fails naming both before
+anything is asked or moved. The source counts as inside when resolving its path,
+one component at a time and following each link as the operating system does,
+passes through the destination node — located by its resolved parent and its own
+name, so a destination that is a link is that link. That covers a source reached
+through a repository alias as well as one written under the destination.
+
+When a destination is eligible for replacement, `template` refuses it if it is
+the source itself, a hard link to it, or a symlink reaching it. Remove such a
+link to render in its place. A destination that is
+[kept](#seeds-do-not-replace-and-so-do-not-refuse) is not checked.
 
 ## Replacing what is already there
 
@@ -180,7 +188,7 @@ destination. Batfiles does not create the target of a broken link.
 ### Seeds do not replace, and so do not refuse
 
 With the default `missing` [trigger](triggers.md#triggers), `copy`, `copy-dir`,
-`fetch-file`, and `fetch-archive` install only at vacant individual
+`template`, `fetch-file`, and `fetch-archive` install only at vacant individual
 destinations, unless the run [refreshes content](#refreshing-seeds).
 Any existing node, including a broken symlink, is kept and reported at `-v`.
 They do not inspect or merge existing directory contents. `copy-dir` applies
@@ -199,7 +207,10 @@ path makes it occupied and prevents extraction.
 A seed action that is due under any [trigger](triggers.md#what-a-due-file-action-does)
 but `missing` refreshes what is at its destination, and `--refresh-content`
 makes `missing` seeds do so too. The complete content is built at the staging
-path first, exactly as a new seed is, and compared with what is there:
+path first, exactly as a new seed is, and compared with what is there. A
+`template` is rendered and compared in memory, and staged only once its
+replacement is settled, so nothing it rendered is on disk while
+`--interactive` waits for an answer:
 
 - Content that matches — the same node types, bytes, permissions, and link
   targets, and for a directory the same children throughout — is left alone
@@ -212,8 +223,9 @@ path first, exactly as a new seed is, and compared with what is there:
 A directory seed is replaced whole: files only the destination held go with the
 backup rather than staying in the refreshed tree. Refresh is not a merge.
 
-A dry run builds and fetches nothing, so it cannot compare; it reports the
-replacement a difference would make. Under `--no-overwrite` an occupied seed is
+A dry run renders and compares a `template`. It builds and fetches nothing else,
+so for other seeds it cannot compare; it reports the replacement a difference
+would make. Under `--no-overwrite` an occupied seed is
 kept without being built, since nothing there could be replaced.
 
 ## Staging and publication
@@ -228,9 +240,11 @@ decompression into the staging node. Downloads and extraction use the same open
 file.
 
 Temporary nodes are created exclusively. An occupied staging or download path
-fails and is left untouched. On Unix, staging roots are private while content is built;
-final permissions are applied after content is complete. A failed or interrupted
-build leaves the destination uninstalled, allowing a later run to retry.
+fails and is left untouched. On Unix, staging roots are private while content is
+built; final permissions are applied after content is complete. To learn what
+the umask gives a new `template` file, an empty file is first created at the
+staging path and removed. A failed or interrupted build leaves the destination
+uninstalled, allowing a later run to retry.
 
 Cleanup removes only paths created by the current operation and is best-effort.
 On Unix, it restores the owner's access to read-only directories in the tree it
@@ -298,6 +312,9 @@ separate [atomic rewrite policy](state.md#writing).
   are applied after their children are copied. Symlinks nested inside copied
   trees are refused. Ownership belongs to the user running batfiles. Parents
   created to reach a destination use platform defaults subject to the umask.
+- A rendered file gets its [`mode`](actions/template.md#permissions), or without
+  one keeps the permission bits `0777` of the file it replaces, or gets the
+  umask's.
 - On Unix, fetched files receive mode `0644`, or `0755` where declared
   `executable`; the process umask does not alter that final mode.
 - Archive entries keep permission bits `0777` only: setuid, setgid, and sticky

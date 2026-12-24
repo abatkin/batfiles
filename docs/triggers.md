@@ -2,8 +2,10 @@
 
 An action's `trigger` says when it does its work. [`run`](actions/run.md#run)
 takes one for its command; [`copy`](actions/copy.md#copy),
-[`copy-dir`](actions/copy-dir.md#copy-dir), [`fetch-file`](actions/fetch-file.md#fetch-file),
-and [`fetch-archive`](actions/fetch-archive.md#fetch-archive), the file actions
+[`copy-dir`](actions/copy-dir.md#copy-dir),
+[`template`](actions/template.md#template),
+[`fetch-file`](actions/fetch-file.md#fetch-file), and
+[`fetch-archive`](actions/fetch-archive.md#fetch-archive), the file actions
 below, take one for checking their destinations.
 
 ```toml
@@ -84,7 +86,7 @@ usual. It waives the schedule, not the
 | Action | Succeeds when |
 | --- | --- |
 | `run` | Its command exits 0 |
-| `copy`, `fetch-file`, `fetch-archive` | It installed or replaced its destination, or compared the destination and found a match |
+| `copy`, `template`, `fetch-file`, `fetch-archive` | It installed or replaced its destination, or compared the destination and found a match |
 | `copy-dir` | Every selected child was installed, replaced, or matched. Adding a child to the source later does not make `once` due again. |
 
 A failure, a dry run, a [skipped conflict](safety.md#conflicts-and-backups), or

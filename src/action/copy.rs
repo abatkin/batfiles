@@ -201,7 +201,13 @@ fn seed(
 
 /// Classify a source the manifest named, following a final symlink.
 fn kind_of_source(source: &Path) -> Result<ContentKind, Error> {
-    let found = fs::metadata(source).map_err(|error| {
+    classify(&metadata_of_source(source)?, source)
+}
+
+/// Inspect a source the manifest named, following a final symlink. A broken link is a missing
+/// source.
+pub(super) fn metadata_of_source(source: &Path) -> Result<fs::Metadata, Error> {
+    fs::metadata(source).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             Error::SourceMissing {
                 path: source.to_path_buf(),
@@ -212,8 +218,7 @@ fn kind_of_source(source: &Path) -> Result<ContentKind, Error> {
                 source: error,
             }
         }
-    })?;
-    classify(&found, source)
+    })
 }
 
 /// Classify a copied directory child without following symlinks.

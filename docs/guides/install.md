@@ -2,7 +2,8 @@
 
 Batfiles runs on Linux, macOS, and Windows. Install Git if you will clone or
 update repositories. On Windows, use PowerShell 7 (`pwsh`). Symlink actions
-require Unix; directory, copy, download, and Git actions also work on Windows.
+require Unix; directory, copy, template, download, and Git actions also work on
+Windows.
 
 ## Install the binary
 

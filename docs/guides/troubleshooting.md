@@ -13,9 +13,10 @@ cached values without running them.
 ## The command printed nothing
 
 An ordinary `sync` is quiet when it changes nothing. Add `-v` to distinguish
-correct destinations from skipped actions. Copies and downloads keep existing
-destinations; use [refresh-content](content.md#refresh-deliberately) when you
-want to replace an editable seed from its source.
+correct destinations from skipped actions. Copies, generated files, and
+downloads keep existing destinations; use
+[refresh-content](content.md#refresh-deliberately) when you want to replace an
+editable seed from its source.
 
 ## An action did not run
 
@@ -49,9 +50,10 @@ See [locations](../environment.md#location-selection).
 ## There is something at the destination
 
 The default conflict policy backs up unmanaged content beside its destination.
-Use `--no-overwrite` to skip conflicts or `--interactive` to decide individually.
-Copy and download seeds normally keep an occupied destination without replacing
-it. See [destination safety](../safety.md#replacing-what-is-already-there).
+Use `--no-overwrite` to skip conflicts or `--interactive` to decide
+individually. Copied, generated, and downloaded seeds normally keep an occupied
+destination without replacing it. See [destination
+safety](../safety.md#replacing-what-is-already-there).
 
 Backups have names such as `settings.toml.batfiles-backup-20261006T142233Z`.
 To restore one, inspect both versions, move the current destination aside, and

@@ -12,6 +12,7 @@ use super::check::{
     check_optional_template, check_run, check_source, check_template, check_trigger,
 };
 use super::duration::FriendlyDuration;
+use super::file_mode::FileMode;
 use super::remote::Remote;
 use super::trigger::{EnvName, RunCommand, Trigger};
 use crate::manifest::condition::{Condition, Gate};
@@ -31,6 +32,7 @@ pub(crate) enum Action {
     CreateDir(CreateDirAction),
     Copy(CopyAction),
     CopyDir(CopyDirAction),
+    Template(TemplateAction),
     FetchFile(FetchFileAction),
     FetchArchive(FetchArchiveAction),
     GitClone(GitCloneAction),
@@ -48,6 +50,7 @@ impl Action {
             Self::CreateDir(it) => ("create-dir", &it.id, &it.group, &it.when, &it.unless),
             Self::Copy(it) => ("copy", &it.id, &it.group, &it.when, &it.unless),
             Self::CopyDir(it) => ("copy-dir", &it.id, &it.group, &it.when, &it.unless),
+            Self::Template(it) => ("template", &it.id, &it.group, &it.when, &it.unless),
             Self::FetchFile(it) => ("fetch-file", &it.id, &it.group, &it.when, &it.unless),
             Self::FetchArchive(it) => ("fetch-archive", &it.id, &it.group, &it.when, &it.unless),
             Self::GitClone(it) => ("git-clone", &it.id, &it.group, &it.when, &it.unless),
@@ -97,6 +100,10 @@ impl Action {
             Self::CopyDir(action) => {
                 check_source(&action.source_dir, SourceShape::Directory, record, remotes)?;
                 check_template(&action.dest_dir, "dest-dir", ValueRule::Destination, record)
+            }
+            Self::Template(action) => {
+                check_source(&action.source, SourceShape::Any, record, remotes)?;
+                check_template(&action.dest, "dest", ValueRule::Destination, record)
             }
             Self::FetchFile(action) => {
                 check_template(&action.source, "source", ValueRule::Url, record)?;
@@ -149,6 +156,7 @@ impl Action {
         match self {
             Self::Copy(action) => Some(&action.trigger),
             Self::CopyDir(action) => Some(&action.trigger),
+            Self::Template(action) => Some(&action.trigger),
             Self::FetchFile(action) => Some(&action.trigger),
             Self::FetchArchive(action) => Some(&action.trigger),
             Self::Run(action) => Some(&action.trigger),
@@ -170,6 +178,7 @@ impl Action {
             Self::SymlinkDir(action) => Some(&action.source_dir),
             Self::Copy(action) => Some(&action.source),
             Self::CopyDir(action) => Some(&action.source_dir),
+            Self::Template(action) => Some(&action.source),
             Self::GitCloneList(action) => Some(&action.source),
             Self::CreateDir(_)
             | Self::FetchFile(_)
@@ -380,6 +389,27 @@ pub(crate) struct CopyDirAction {
     pub trigger: Trigger,
 }
 
+/// `template`: seed a destination with a text file rendered from a repository template.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) struct TemplateAction {
+    pub id: Option<ItemId>,
+    pub group: Option<ItemId>,
+    pub when: Option<Condition>,
+    pub unless: Option<Condition>,
+    /// The template file, within the repository that declared the action or within a remote it
+    /// names.
+    pub source: RepoPath,
+    /// Exact destination path, resolved against the selected home at execution.
+    pub dest: TemplateString,
+    /// The permissions the file is installed with. Absent, a replaced file keeps its own and a
+    /// new one gets the umask's.
+    pub mode: Option<FileMode>,
+    /// When to check the destination; the default seeds it only while it is vacant.
+    #[serde(default = "Trigger::missing")]
+    pub trigger: Trigger,
+}
+
 /// `fetch-file`: seed a destination with a downloaded file.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -586,6 +616,10 @@ mod tests {
             (
                 "type = \"copy-dir\"\nsource-dir = \"a\"\ndest-dir = \"~/b\"\n",
                 "copy-dir",
+            ),
+            (
+                "type = \"template\"\nsource = \"a\"\ndest = \"~/b\"\n",
+                "template",
             ),
             (
                 "type = \"fetch-file\"\nsource = \"https://e.example/a\"\ndest = \"~/b\"\n",

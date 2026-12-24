@@ -11,8 +11,9 @@ action behavior and the [shared execution options](../cmdline.md#shared-action-e
 The [selection table](../cmdline.md#selection-by-command) defines which exclusions naming
 an action bypasses. Apply commands use existing remote materializations.
 
-An action is due [whatever its trigger says](../triggers.md#commands-that-override-a-trigger),
-and a success is recorded as usual. A copy or download whose trigger is
+An action is due [whatever its trigger
+says](../triggers.md#commands-that-override-a-trigger), and a success is
+recorded as usual. A copy, generated file, or download whose trigger is
 `missing`, the default, still keeps an occupied destination unless
 `--refresh-content` is given. A contributed `run` action still needs its
 remote's `allow-commands`; without it, naming the action fails.

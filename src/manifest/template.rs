@@ -2,10 +2,6 @@
 //! with `${...}` expressions in them. A template is parsed when its manifest loads and evaluated
 //! against the same [`Bindings`] a condition on its record uses, only when its value is needed.
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "rendered by the template action, #73")
-)]
 pub(crate) mod file;
 #[cfg_attr(
     not(test),
@@ -32,6 +28,7 @@ use crate::error::Error;
 use crate::manifest::check::{ValueError, ValueRule};
 use crate::manifest::condition::{self, Bindings, COERCIONS, EvalError, Position, SyntaxError};
 use crate::manifest::item::ItemId;
+use crate::manifest::template::file::FileTemplate;
 
 /// The reserved namespace of host environment variables.
 const ENV: &str = "env";
@@ -234,7 +231,8 @@ impl Object for DeniedEnv {
     }
 }
 
-/// Resolves one record's template fields, naming the record as `record` in failures.
+/// Resolves one record's template fields, naming the record as `record` in failures, and renders
+/// a template file it names in the same scope.
 pub(crate) struct Resolver<'a, 'b> {
     record: &'a str,
     scope: TemplateScope<'a, 'b>,
@@ -283,6 +281,12 @@ impl<'a, 'b> Resolver<'a, 'b> {
         value
             .map(|value| self.field(field, value, rule))
             .transpose()
+    }
+
+    /// The text `body` renders to, reading what the record's fields read, `env` included. Fails
+    /// with [`Error::TemplateFile`], producing no text.
+    pub fn file(&self, body: &FileTemplate) -> Result<String, Error> {
+        body.render(&self.scope)
     }
 }
 
