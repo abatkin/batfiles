@@ -175,8 +175,9 @@ a manifest. A template file is held to 256 nested blocks, and each render to
 before its size is checked, so the last limit bounds the output, not what one
 interpolation allocates.
 
-- **Variables read.** The variables a source names, which order evaluation, come
-  from its text: every branch, less names a loop binds. What an evaluation
+- **Variables read.** The variables an inline source names, which order
+  evaluation, come from its text: every branch counts. A template file's are not
+  listed: its body is rendered once its scope is complete. What an evaluation
   actually read is recorded apart, by `Bindings::reads`. `data` is in neither.
 - **Permission to read `env`.** The three template modules take an `EnvAccess`
   and refuse at the lookup, so a skipped branch needs no permission and a lookup

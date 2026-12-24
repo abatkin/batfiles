@@ -125,16 +125,15 @@ fn a_collection_or_namespace_is_not_written_as_text() {
 }
 
 #[test]
-fn only_free_reads_are_variables() {
-    let template = parse(
-        "{% for vars, data in data.models[a] %}${vars[data]}${b}{% if false %}${vars}${vars.c}\
-         {% endif %}{% endfor %}${vars.d}${facts.os}${env.X}",
-    )
-    .expect("a loop may bind a namespace's name");
+fn a_loop_may_bind_the_name_of_a_namespace_it_then_indexes() {
     assert_eq!(
-        template.variables().into_iter().collect::<Vec<_>>(),
-        ["a", "b", "d"]
+        rendered(
+            "{% for i, vars in [['a'], ['b']] %}${vars[0]}{% endfor %}",
+            &[]
+        ),
+        "ab"
     );
+    assert!(invalid("{% for vars in [['a']] %}{% endfor %}${vars[0]}").contains("must name a"));
 }
 
 #[test]

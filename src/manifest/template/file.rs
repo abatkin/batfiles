@@ -2,7 +2,6 @@
 //! and loops over structured data, in the [scope](super::TemplateScope) an inline template on
 //! the same record would see.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use simple_expressions::parser::ParseOptions;
@@ -49,15 +48,6 @@ impl FileTemplate {
             path: path.to_path_buf(),
             template: template.with_limits(limits),
         })
-    }
-
-    /// The variables the body reads by name in any branch, sorted, leaving out names its loops
-    /// bind where they bind them. `env`, `facts`, and `data` are not variables.
-    pub fn variables(&self) -> BTreeSet<&str> {
-        self.template
-            .references()
-            .filter_map(|reference| condition::variable(&reference))
-            .collect()
     }
 
     /// The rendered text, reading `env` as `env` permits. A branch not taken reads nothing.
