@@ -317,6 +317,23 @@ pub(crate) enum Error {
     )]
     SourceInsideDestination { installed: PathBuf, dest: PathBuf },
 
+    /// A destination is the very file it would be rendered from.
+    #[error(
+        "cannot render {} into {}: they are the same file, directly or through a link; choose \
+         another `dest`, or remove the link",
+        .installed.display(),
+        .dest.display()
+    )]
+    DestinationIsSource { installed: PathBuf, dest: PathBuf },
+
+    /// A `template` source that is not a regular file.
+    #[error("cannot render {}: it is not a regular file", .path.display())]
+    TemplateNotAFile { path: PathBuf },
+
+    /// A `template` source that is not UTF-8, from the byte at `offset`, counted from 0.
+    #[error("cannot render {}: it is not UTF-8 text, from byte offset {offset}", .path.display())]
+    TemplateNotText { path: PathBuf, offset: usize },
+
     /// A staging or download scratch path is already occupied.
     #[error(
         "cannot install: something is already at {}. If it is left over from an \

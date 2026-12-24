@@ -111,13 +111,14 @@ tested example, see [the acceptance fixture](tests/fixtures/leaf).
 
 ## Supported features
 
-Supported actions: `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `fetch-file`, `fetch-archive`, `git-clone`, `git-clone-list`, `include-remote`, `run`.
+Supported actions: `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `template`, `fetch-file`, `fetch-archive`, `git-clone`, `git-clone-list`, `include-remote`, `run`.
 
 | Need | Feature |
 | --- | --- |
 | Link files or directories | `symlink`; `symlink-dir` links direct children |
 | Seed editable content | `copy`, `copy-dir`; `--refresh-content` rebuilds seeds |
-| Keep a copy or download current, or check it once, on a schedule, or after something changes | A [`trigger`](docs/triggers.md) on `copy`, `copy-dir`, `fetch-file`, or `fetch-archive` |
+| Generate a file from variables and data | [`template`](docs/actions/template.md), with conditionals and loops |
+| Keep a copy, generated file, or download current, or check it once, on a schedule, or after something changes | A [`trigger`](docs/triggers.md) on `copy`, `copy-dir`, `template`, `fetch-file`, or `fetch-archive` |
 | Create a directory | `create-dir` |
 | Download content | `fetch-file`, `fetch-archive`, with optional SHA-256 verification |
 | Manage repositories or plugin lists | `git-clone`, `git-clone-list` |

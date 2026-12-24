@@ -55,7 +55,7 @@ struct Owner {
 /// The modules that own filesystem access. Every other module under `src/` is
 /// forbidden from *naming* `std::fs`, a platform `fs` module, or
 /// `std::process::Command`.
-const FILESYSTEM_OWNERS: [Owner; 20] = [
+const FILESYSTEM_OWNERS: [Owner; 21] = [
     Owner {
         path: "src/facts/c_library.rs",
         kind: Kind::ReadOnly,
@@ -77,6 +77,11 @@ const FILESYSTEM_OWNERS: [Owner; 20] = [
         reason: "reproduces a repository node into a staging tree install.rs made",
     },
     Owner {
+        path: "src/action/template.rs",
+        kind: Kind::ReadOnly,
+        reason: "opens and reads the repository file a `template` action renders",
+    },
+    Owner {
         path: "src/source/fetch.rs",
         kind: Kind::Downstream,
         reason: "writes a download or a file:// source, or what it decompresses to, into a staging file install.rs opened, and widens its mode",
@@ -94,7 +99,7 @@ const FILESYSTEM_OWNERS: [Owner; 20] = [
     Owner {
         path: "src/filesystem/install.rs",
         kind: Kind::ModeReader,
-        reason: "creates, publishes, compares, and cleans up seed staging nodes, and swaps rebuilt remote materializations into place",
+        reason: "creates, publishes, compares, and cleans up seed staging nodes, writes rendered text into them, and swaps rebuilt remote materializations into place",
     },
     Owner {
         path: "src/filesystem/replace.rs",
@@ -346,16 +351,10 @@ enum NotAnInventory {
 
 /// The only `dead_code` suppressions allowed, as file and line: shared code committed ahead of
 /// the action that uses it. Each names the issue whose change removes it.
-const AWAITING_A_CALLER: [(&str, &str); 2] = [
-    (
-        "src/manifest/template.rs",
-        r#"expect(dead_code, reason = "rendered by the template action, #73")"#,
-    ),
-    (
-        "src/manifest/template.rs",
-        r#"expect(dead_code, reason = "evaluated by the edit-config action, #74")"#,
-    ),
-];
+const AWAITING_A_CALLER: [(&str, &str); 1] = [(
+    "src/manifest/template.rs",
+    r#"expect(dead_code, reason = "evaluated by the edit-config action, #74")"#,
+)];
 
 #[test]
 fn no_source_suppresses_dead_code() {

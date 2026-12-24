@@ -9,6 +9,7 @@ mod git_clone;
 mod git_clone_list;
 mod run;
 mod symlink;
+mod template;
 
 use crate::error::Error;
 use crate::filesystem::install::SeedOutcome;
@@ -62,7 +63,7 @@ impl From<SeedOutcome> for Applied {
 
 /// Execute a prepared action, whose trigger, if it has one, has fired.
 ///
-/// `tree` is the tree the record came from. Symlink and copy actions resolve sources against
+/// `tree` is the tree the record came from. Symlink, copy, and template actions resolve sources against
 /// it, and a `run` action's command runs in its root; clone lists are already prepared. Each
 /// action resolves its template fields with `fields` once, before it does anything else.
 pub(crate) fn dispatch(
@@ -87,6 +88,9 @@ pub(crate) fn dispatch(
         }
         Action::Copy(action) => copy::copy(action, tree, fields, context).map(Applied::from),
         Action::CopyDir(action) => copy::copy_dir(action, tree, fields, context),
+        Action::Template(action) => {
+            template::template(action, tree, fields, context).map(Applied::from)
+        }
         Action::FetchFile(action) => {
             fetch_file::fetch_file(action, fields, context).map(Applied::from)
         }

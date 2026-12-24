@@ -86,7 +86,8 @@ only a caller that may replace a symlink uses `Occupancy::at`.
 
 **15. Install complete content.** Build seeds in staging and publish after
 completion; a refresh builds and compares complete content before it sets
-anything aside. Create staging nodes privately and apply final permissions only
+anything aside. A `template` renders and compares in memory, and stages only
+what it will install. Create staging nodes privately and apply final permissions only
 when content is complete. Cleanup must not be required for correctness after
 interruption. Git clones use destination validation to reject incomplete
 checkouts on subsequent runs. State documents use their own atomic replacement
@@ -169,11 +170,13 @@ is the source an expression comes from and what its value may be:
 | `manifest/template/file.rs` | A template file's body, with its blocks and loops, to text. |
 | `manifest/template/typed.rs` | One expression, to a `DataValue` that keeps its types. |
 
-The last two have no action using them yet, so nothing they do is reachable from
-a manifest. A template file is held to 256 nested blocks, and each render to
-100,000 loop iterations and 16 MiB of text. An interpolation is rendered whole
-before its size is checked, so the last limit bounds the output, not what one
-interpolation allocates.
+The `template` action renders a template file. No action uses the last yet, so
+nothing it does is reachable from a manifest. A template file is held to 256
+nested blocks, and each render to 100,000 loop iterations and 16 MiB of text. An
+interpolation is rendered whole before its size is checked, so the last limit
+bounds the output, not what one interpolation allocates. A byte-order mark is
+set aside before parsing and put back after, so a directive on the first line
+still stands alone.
 
 - **Variables read.** The variables an inline source names, which order
   evaluation, come from its text: every branch counts. A template file's are not
@@ -360,7 +363,9 @@ the 404 page, and preserving the release installers. See
 
 Every action inspects the real filesystem and performs or reports its work.
 Keep `RunMode` checks at write helpers, after the inspection needed to report
-intent. Seed builders are never invoked in dry-run mode; Git is never launched.
+intent. The builders that fill a staging node are never invoked in dry-run mode;
+Git is never launched. A `template` is rendered and compared before
+`filesystem/install.rs` reads the mode, so both modes make the same comparison.
 Actions must not implement an alternate dry-run path or simulate earlier writes.
 
 The user-visible contract, including source validation, shared destinations,

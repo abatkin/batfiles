@@ -1,7 +1,8 @@
 use super::*;
 use crate::env::Environment;
-use crate::manifest::condition::HostNamespaces;
+use crate::manifest::condition::{Bindings, HostNamespaces};
 use crate::manifest::item::ItemId;
+use crate::manifest::template::EnvAccess;
 use crate::vars::data::ScopeData;
 use crate::vars::name::VarName;
 use crate::vars::scope::{VarScope, VarValue};
@@ -55,7 +56,7 @@ fn render_as(source: &str, vars: &[(&str, &str)], env: EnvAccess<'_>) -> Result<
     let scope = scope(vars, &host);
     parse(source)
         .expect("a valid template")
-        .render(&Bindings::new(&scope, &host), env)
+        .render(&TemplateScope::new(&Bindings::new(&scope, &host), env))
         .map_err(|error| error.to_string())
 }
 
@@ -155,7 +156,7 @@ fn a_skipped_branch_reads_nothing() {
     let bindings = Bindings::new(&scope, &host);
     let text = parse("{% if on %}a{% else %}${broken}${data.nope}{% endif %}${vars.broken}")
         .expect("valid")
-        .render(&bindings, EnvAccess::Allowed)
+        .render(&TemplateScope::new(&bindings, EnvAccess::Allowed))
         .expect("the failing branch is skipped");
     assert_eq!(text, "a");
     assert_eq!(
@@ -293,6 +294,17 @@ fn a_value_from_the_environment_is_left_out_of_errors() {
             "{source}: {error}"
         );
     }
+}
+
+#[test]
+fn a_byte_order_mark_is_kept_and_is_not_part_of_the_first_line() {
+    assert_eq!(rendered("\u{feff}", &[]), "\u{feff}");
+    assert_eq!(
+        rendered("\u{feff}{% if true %}\r\nx\r\n{% endif %}", &[]),
+        "\u{feff}x\r\n"
+    );
+    let error = failed("\u{feff}${data.nope}", &[]);
+    assert!(error.contains("line 1, column 3"), "{error}");
 }
 
 #[test]

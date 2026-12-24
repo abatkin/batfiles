@@ -66,6 +66,10 @@ globset = { version = "0.4.20", default-features = false }
 # The JSON a forge's release API describes repositories, releases, and assets in.
 serde_json = "1"
 
+# Whether two paths reach one file, which std cannot say on Windows.
+[target.'cfg(windows)'.dependencies]
+same-file = "1"
+
 [dev-dependencies]
 # Inspect Rust imports and paths in the source-layer hygiene check.
 proc-macro2 = "1"

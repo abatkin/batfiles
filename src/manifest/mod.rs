@@ -11,6 +11,7 @@ pub(crate) mod default_disabled;
 pub(crate) mod disabled;
 pub(crate) mod duration;
 pub(crate) mod entry_filter;
+pub(crate) mod file_mode;
 pub(crate) mod item;
 pub(crate) mod release;
 pub(crate) mod remote;

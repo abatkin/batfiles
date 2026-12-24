@@ -927,10 +927,11 @@ fn the_first_of_two_seeds_naming_one_destination_is_the_one_that_lands() {
 fn the_leaf_manifest_declares_its_portable_actions_before_its_symlinks() {
     // The closing quote is what keeps `symlink` from matching `symlink-dir`,
     // and `copy` from matching `copy-dir`.
-    const PORTABLE: [&str; 3] = [
+    const PORTABLE: [&str; 4] = [
         "type = \"create-dir\"",
         "type = \"copy\"",
         "type = \"copy-dir\"",
+        "type = \"template\"",
     ];
     const LINKING: [&str; 2] = ["type = \"symlink\"", "type = \"symlink-dir\""];
 

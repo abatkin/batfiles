@@ -511,7 +511,7 @@ decompress = true
 | [`file`](remotes.md#file) and [`archive`](remotes.md#archive) remotes | `url`, `sha256`; a `release` table's `repo`, `tag`, `asset`, `libc`, `glibc-min`, and `checksums` |
 | [`fetch-file`](actions/fetch-file.md#fetch-file), [`fetch-archive`](actions/fetch-archive.md#fetch-archive) | `source`, `dest`, `sha256` |
 | [`git-clone`](actions/git-clone.md#git-clone) | `source`, `dest`, `ref` |
-| [`symlink`](actions/symlink.md#symlink), [`copy`](actions/copy.md#copy), [`create-dir`](actions/create-dir.md#create-dir) | `dest` |
+| [`symlink`](actions/symlink.md#symlink), [`copy`](actions/copy.md#copy), [`template`](actions/template.md#template), [`create-dir`](actions/create-dir.md#create-dir) | `dest` |
 | [`symlink-dir`](actions/symlink-dir.md#symlink-dir), [`copy-dir`](actions/copy-dir.md#copy-dir), [`git-clone-list`](actions/git-clone-list.md#git-clone-list) | `dest-dir` |
 | [`run`](actions/run.md#run) | `command`: the shell string, or each list element; `cwd`; each `env` value |
 | [`[vars]`](#variables) | Every string value |
@@ -519,7 +519,50 @@ decompress = true
 | [Dynamic variable](#templated-fields) | `command`: the shell string, or each list element |
 | [Case](#variables-chosen-by-case) | `value`; a `command` case's `command`, as for a dynamic variable |
 
-No other field is a template.
+No other field is a template. The file a `template` action's `source` names is a
+[template file](#template-files), which can do more.
+
+### Template files
+
+**Unreleased:** template files require a build newer than 0.2.0.
+
+The file a [`template`](actions/template.md#template) action renders takes the
+same `${...}` as a field, in the same scope, and these besides:
+
+| Syntax | Meaning |
+| --- | --- |
+| `{% if x %}`, `{% elif y %}`, `{% else %}`, `{% endif %}` | Write the first branch whose expression is [true](#truthiness), as a condition would read it |
+| `{% for item in list %}`, `{% endfor %}` | Write the body once for each item of a list |
+| `{% for i, item in list %}` | The same, with the item's position, counted from 0 |
+| `{% for key, value in table %}` | Write the body once for each entry of a table, in key order |
+| `{# ... #}` | A comment, which may span lines |
+| `$${`, `{%%`, `{##` | A literal `${`, `{%`, `{#` |
+
+```text
+{% if work %}
+proxy = ${data.proxies["work"]}
+{% endif %}
+{% for name, port in data.ports %}
+${name} = ${port}
+{% endfor %}
+```
+
+- A directive or comment alone on its line, apart from spaces and tabs, removes
+  the whole line. All other text is written as it is: line endings, a missing
+  final newline, and a byte-order mark at the start included. Nothing is added,
+  and a file that renders to nothing is empty.
+- A loop's names hide variables and namespaces of the same name inside its body
+  only.
+- A branch that is not taken, and a loop over nothing, read nothing.
+- A value that is written is never read as a template again.
+
+Blocks may nest 256 deep, and one file may run 100,000 loop iterations and
+produce 16 MiB of text. The last limit covers the result only: it bounds neither
+the size of the template file nor the memory one `${...}` uses while it is
+evaluated. None of these can be changed.
+
+An error names the file, line, and column, and shows no other part of the file;
+see [what errors show](#when-a-template-cannot-be-used).
 
 ### When a template is evaluated
 
@@ -550,11 +593,14 @@ Each is evaluated once, including in dry runs:
 - a remote's when `sync` or `clone` [materializes](remotes.md#materialization) it;
 - an action's when the action is dispatched, including by
   [`apply-action`](commands/apply-action.md#apply-action); one with a
-  [trigger](triggers.md#triggers) only when that fires.
+  [trigger](triggers.md#triggers) only when that fires. A
+  [template file](#template-files) is parsed and evaluated then too, and only
+  [where its destination may change](actions/template.md#when-the-file-is-rendered).
 
-Output shows resolved values, except a `run` action's command, which is shown
-as written. A literal value is checked when the manifest
-loads; a templated one is checked by the same rule once it resolves.
+Output shows resolved values, except a `run` action's command, which is shown as
+written, and a template file's text, which is never shown. A literal value is
+checked when the manifest loads; a templated one is checked by the same rule
+once it resolves.
 
 Building a scope works out every variable in it, templates and
 [dynamic declarations](#dynamic-variables) alike, whether or not anything reads
