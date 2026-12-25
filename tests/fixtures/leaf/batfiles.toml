@@ -18,7 +18,7 @@ has_git = { command = ["git", "--version"], capture = "status" }
 # each entry.
 [data]
 path = ["~/.local/bin", "~/bin"]
-# What the editor asks its assistant for, kept as the array its settings hold.
+# What the coding agent may choose from, kept as the array its settings hold.
 models = ["model-b", "model-a"]
 
 # The shell writes its history here, and writing it is what fails if the
@@ -95,16 +95,15 @@ source = "templates/path.zsh.tmpl"
 dest = "~/.config/zsh/path.zsh"
 trigger = "always"
 
-# The editor writes its own settings here too, so this owns two of them and leaves
+# The agent writes its own settings here too, so this owns two of them and leaves
 # the rest of the file to it.
 [[actions]]
 type = "edit-config"
-id = "editor-settings"
-group = "editor"
-dest = "~/.config/editor/settings.json"
+id = "agent-settings"
+dest = "~/.config/agent/settings.json"
 
 [[actions.values]]
-path = ["assistant", "models"]
+path = ["provider", "availableModels"]
 expression = "data.models"
 
 [[actions.values]]

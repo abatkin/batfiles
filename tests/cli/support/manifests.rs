@@ -121,17 +121,17 @@ pub(crate) const LEAF_RENDERED: (&str, &str) = (
      path=(~/.local/bin $path)\npath=(~/bin $path)\ntypeset -U path\n",
 );
 
-/// The file its `edit-config` action creates where the editor has not, and what that holds.
+/// The file its `edit-config` action creates where the agent has not, and what that holds.
 pub(crate) const LEAF_EDITED: (&str, &str) = (
-    ".config/editor/settings.json",
+    ".config/agent/settings.json",
     r#"{
-  "assistant": {
-    "models": [
+  "editor.formatOnSave": true,
+  "provider": {
+    "availableModels": [
       "model-b",
       "model-a"
     ]
-  },
-  "editor.formatOnSave": true
+  }
 }
 "#,
 );
