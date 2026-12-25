@@ -222,7 +222,7 @@ parser's message in it, since those quote the file.
 | `run/assemble.rs` | Expansion and selection in one pass, and each opened inclusion's scope. |
 | `run/compose.rs` | What an opened inclusion contributes: its filters' verdicts, dropped nested inclusions, and the warnings composing it gives. |
 | `run/clone_list.rs` | A clone list read for one run, with each entry decided against the selection. |
-| `run/history.rs` | `runs.toml`: reading either layout, the run's generation, recording changes and successes in memory, and saving them once. |
+| `run/history.rs` | `runs.toml`: reading it, the run's generation, recording changes and successes in memory, and saving them once. |
 | `run/inclusion.rs` | An inclusion's identity, whether this machine opens it, and reading its manifest from a materialization. |
 | `run/selection.rs` | Targets and exclusions, decided on a record's or a clone-list entry's addresses and condition. |
 | `run/triggers.rs` | Whether an action's trigger fires, comparing an `after` action's last success with its targets' last changes. |

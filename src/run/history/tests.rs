@@ -17,21 +17,8 @@ last-changed = 2
 last-changed = 4
 "#;
 
-/// The earlier layout: `run` actions keyed directly by address.
-const EARLIER: &str = r#"
-[mise-install]
-last-success = "2026-06-19T12:00:00Z"
-
-["corp.rebuild-cache"]
-last-success = "2026-06-19T12:00:00Z"
-pending = true
-
-[generation]
-pending = true
-"#;
-
 fn parse(document: &str) -> Result<RunHistory, toml::de::Error> {
-    toml::from_str::<Stored>(document).map(|stored| stored.0)
+    toml::from_str(document)
 }
 
 fn address(text: &str) -> ItemAddress {
@@ -75,35 +62,7 @@ fn an_absent_entry_never_succeeded_or_changed() {
 }
 
 #[test]
-fn the_earlier_layout_keeps_its_successes_and_its_pending_firings() {
-    let history = parse(EARLIER).expect("parse");
-    assert_eq!(history.generation, 0);
-    assert_eq!(
-        history.action(&address("mise-install")),
-        ActionEntry {
-            last_success: Some(at("2026-06-19T12:00:00Z")),
-            success_generation: Some(0),
-            last_changed: None,
-        }
-    );
-    // A pending firing keeps its time for `once` and `every`, and no generation for `after`.
-    assert_eq!(
-        history.action(&address("corp.rebuild-cache")),
-        ActionEntry {
-            last_success: Some(at("2026-06-19T12:00:00Z")),
-            success_generation: None,
-            last_changed: None,
-        }
-    );
-    // A table named `generation` is an action in the earlier layout.
-    assert_eq!(
-        history.action(&address("generation")),
-        ActionEntry::default()
-    );
-}
-
-#[test]
-fn unknown_fields_invalid_keys_and_local_datetimes_are_invalid() {
+fn unknown_fields_invalid_keys_and_times_that_are_not_strings_are_invalid() {
     let error = parse("generation = 1\n[actions.a]\nruns = 3\n").expect_err("closed record");
     assert!(
         error.to_string().contains("unknown field `runs`"),
@@ -117,36 +76,15 @@ fn unknown_fields_invalid_keys_and_local_datetimes_are_invalid() {
     let error =
         parse("generation = 1\n[actions.\"not an address\"]\nlast-changed = 1\n").expect_err("key");
     assert!(error.to_string().contains("not a valid address"), "{error}");
-    let error = parse("[a]\npending = true\nruns = 3\n").expect_err("closed earlier record");
+    let error = parse("[actions.a]\nlast-changed = 1\n").expect_err("no generation");
     assert!(
-        error.to_string().contains("unknown field `runs`"),
+        error.to_string().contains("missing field `generation`"),
         "{error}"
     );
     assert!(parse("generation = 'one'\n").is_err());
     assert!(parse("generation = -1\n").is_err());
     assert!(parse("generation = 1\n[actions.a]\nlast-success = 'yesterday'\n").is_err());
-    assert!(parse("generation = 1\n[actions.a]\nlast-success = 2026-06-19T12:00:00\n").is_err());
-    assert!(parse("[a]\npending = 'yes'\n").is_err());
-}
-
-#[test]
-fn a_success_is_a_string_or_an_offset_datetime() {
-    let written = |time: &str| {
-        parse(&format!(
-            "generation = 1\n[actions.a]\nlast-success = {time}\n"
-        ))
-        .expect("parse")
-        .action(&address("a"))
-        .last_success
-    };
-    assert_eq!(
-        written("2026-06-19T12:00:00Z"),
-        Some(at("2026-06-19T12:00:00Z"))
-    );
-    assert_eq!(
-        written("\"2026-06-19T12:00:00Z\""),
-        Some(at("2026-06-19T12:00:00Z"))
-    );
+    assert!(parse("generation = 1\n[actions.a]\nlast-success = 2026-06-19T12:00:00Z\n").is_err());
 }
 
 #[test]
@@ -180,17 +118,12 @@ fn a_future_success_is_age_zero() {
 }
 
 #[test]
-fn the_document_round_trips_in_the_current_layout() {
+fn the_document_round_trips() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join(RunHistory::FILE_NAME);
-    for document in [EXAMPLE, EARLIER] {
-        let history = parse(document).expect("parse");
-        history.save(&path).expect("save");
-        assert_eq!(RunHistory::load(&path).expect("load"), history);
-    }
-    let written = toml::to_string(&parse(EARLIER).expect("parse")).expect("serialize");
-    assert!(written.starts_with("generation = 0\n"), "{written}");
-    assert!(!written.contains("pending"), "{written}");
+    let history = parse(EXAMPLE).expect("parse");
+    history.save(&path).expect("save");
+    assert_eq!(RunHistory::load(&path).expect("load"), history);
 }
 
 #[test]
