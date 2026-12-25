@@ -102,8 +102,18 @@ batfiles vars eval '${data.models[MODEL_PROFILE].length}'
 ```
 
 The first shows the variable's value and where it came from. The second prints
-how many entries the chosen list has, or the same error. See
-[replace the lists on one machine](settings.md#replace-the-lists-on-one-machine).
+how many entries the chosen list has, or the same error.
+
+`--var` lasts for one command, so neither shows a value the failing command was
+given that way. Repeat the option to look up the same key:
+
+```sh
+batfiles vars eval '${data.models[MODEL_PROFILE].length}' --var MODEL_PROFILE=worst
+```
+
+`vars list` does not take `--var`.
+
+See [replace the lists on one machine](settings.md#replace-the-lists-on-one-machine).
 
 ## The preview says its plan is partial
 

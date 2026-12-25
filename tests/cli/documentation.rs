@@ -320,6 +320,28 @@ fn the_content_guide_keeps_private_files_private() {
         fs::read_to_string(tree.home(api)).expect("the edit"),
         "token = edited\n"
     );
+
+    // With `always`, `chmod` protects the backup but does not keep the edit in place.
+    let manifest = tree.path("repo/batfiles.toml");
+    let kept = fs::read_to_string(&manifest).expect("the manifest");
+    let always = kept.replacen(
+        "mode = \"0600\"",
+        "mode = \"0600\"\ntrigger = \"always\"",
+        1,
+    );
+    assert_ne!(always, kept);
+    fs::write(&manifest, always).expect("the manifest");
+    sync();
+    let backup = backup_of(&tree.home(api));
+    let rendered = fs::read_to_string(tree.home(api)).expect("the rendered file");
+    assert_eq!(rendered, "token = placeholder\n");
+    assert_eq!(
+        fs::read_to_string(&backup).expect("the backup"),
+        "token = edited\n"
+    );
+    let metadata = backup.metadata().expect("the backup");
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+
     let settings = tree.home(".config/my-agent/settings.json");
     assert_eq!(mode(".config/my-agent/settings.json"), 0o600);
     let edited = fs::read_to_string(&settings).expect("the settings");
@@ -447,6 +469,26 @@ fn the_settings_guide_keeps_one_list_in_two_files() {
         let failure = stderr_of(&tree.batfiles().args(&missing).assert().failure());
         assert!(failure.contains(documented_error), "{failure}");
         assert_eq!(snapshot(&tree.path("home")), settled);
+
+        // Troubleshooting that failure: only the repeated `--var` looks up the same key.
+        let [saved, repeated] = include_str!("../../docs/guides/troubleshooting.md")
+            .lines()
+            .filter_map(|line| line.strip_prefix("batfiles vars eval "))
+            .map(|args| args.replace('\'', ""))
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("the troubleshooting guide's two lookups");
+        let eval = |args: &str| {
+            let mut command = tree.batfiles();
+            command.args(["vars", "eval"]).args(args.split(' '));
+            command.assert()
+        };
+        assert_eq!(stdout_of(&eval(&saved).success()), "1\n");
+        let failure = stderr_of(&eval(&repeated).failure());
+        assert!(
+            failure.contains("a dictionary has no entry for the key looked up in it"),
+            "{failure}"
+        );
 
         fs::remove_file(tree.path("config/data.toml")).expect("the machine's data");
         for command in commands(restore) {

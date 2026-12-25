@@ -79,6 +79,10 @@ what was already installed for it. To remove an action's content:
    make sure the file there is one batfiles installed.
    - An `edit-config` action changed some settings in a file that may hold
      others. Remove or change those settings, and **keep the file**.
+   - A `create-dir` action may have found its directory already there, and other
+     tools may keep files in it. **Leave the directory alone** unless you know
+     batfiles created it and it is still empty; then `rmdir` removes it, and
+     refuses if anything is inside.
    - Any other action with `dest` installed exactly that path.
    - An action with `dest-dir` (`symlink-dir`, `copy-dir`, or `git-clone-list`)
      installed separate children inside it. **Delete those children and keep
