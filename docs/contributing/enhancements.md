@@ -95,9 +95,9 @@ does not do today.
 
 Consider separate documentation editions if users need to stay on multiple
 supported releases. The [current site](distribution.md#the-pages-workflow)
-publishes one book from main and labels unreleased behavior. Versioned editions
-would need a policy for corrections, stable URLs, search scope, and retaining
-old editions without publishing stale installer entry points.
+publishes one book from main. Versioned editions would need a policy for
+corrections, stable URLs, search scope, and retaining old editions without
+publishing stale installer entry points.
 
 ## A stateless "once" for `run` actions
 
