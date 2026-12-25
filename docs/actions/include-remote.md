@@ -109,8 +109,6 @@ Override `email` too to change it there.
 
 ## Data for one inclusion
 
-**Unreleased:** `data` and `pass-data` require a build newer than 0.2.0.
-
 An inclusion reads its own manifest's [`[data]`](../variables.md#data). The leaf
 can replace whole top-level keys of it, with values written here and with values
 of its own:

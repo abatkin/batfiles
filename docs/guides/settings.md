@@ -5,8 +5,6 @@ generates whole, and one that a program writes too. The example keeps the list
 of models a coding agent offers in step across both, and leaves the model it
 used last and the directories it trusts alone.
 
-**Unreleased:** this guide requires a build newer than 0.2.0.
-
 You need a dotfiles repository, such as the one from
 [the tutorial](../getting-started.md). The example works on Linux, macOS, and
 Windows. The agent is made up, and its files go in a directory no program reads.

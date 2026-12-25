@@ -9,7 +9,7 @@ and defaults are defined by [location precedence](environment.md#location-select
 | [`disabled.toml`](#disabledtoml-disabled-actions-and-groups) | Config | Persistent action/group choices | Clears choices |
 | [`vars.toml`](#varstoml-machine-local-variables) | Config | Machine variable values | Clears values |
 | [`data.toml`](#datatoml-machine-local-data) | Config | Machine data values | Clears values |
-| [`dynamic-vars.toml`](#dynamic-varstoml-dynamic-variable-cache) | Cache | Captured command results and release tags | Yes; regenerated |
+| [`dynamic-vars.toml`](#dynamic-varstoml-dynamic-variable-cache) | Cache | Captured command results | Yes; regenerated |
 | [`releases.toml`](#releasestoml-release-cache) | Cache | Saved release resolutions | Yes; resolved again |
 | [`run.lock`](#run-lock) | Cache | Empty advisory-lock file | Only while no run is active |
 | [`runs.toml`](#runstoml-action-history) | State | When actions and remotes last changed, and when each action with a stateful [trigger](triggers.md#triggers) last succeeded | Yes; those actions are due again and `every` intervals restart |

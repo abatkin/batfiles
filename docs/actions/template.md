@@ -1,7 +1,5 @@
 # `template`
 
-**Unreleased:** `template` actions require a build newer than 0.2.0.
-
 Declares one text file, rendered from a template in the repository to a
 destination where nothing is, or kept current there.
 

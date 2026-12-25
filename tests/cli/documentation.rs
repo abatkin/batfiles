@@ -480,9 +480,10 @@ fn the_composition_guide_hands_data_to_an_inclusion_and_a_scope_to_a_template() 
     );
 }
 
-/// Installation, override, pin, fork, private forge, and the migration's before and after.
-fn releases_guide() -> [&'static str; 7] {
-    toml_blocks(include_str!("../../docs/guides/releases.md"), 7)
+/// Installation, override, pin, fork, and private forge.
+#[cfg(unix)]
+fn releases_guide() -> [&'static str; 5] {
+    toml_blocks(include_str!("../../docs/guides/releases.md"), 5)
         .try_into()
         .expect("the releases guide's examples")
 }
@@ -625,7 +626,7 @@ fn the_releases_guide_installs_a_tool_and_follows_its_releases() {
     );
 }
 
-/// Replace only the introductory remote, first with the migration's Linux pattern, then a pin.
+/// Replace only the introductory remote, first with the explicit Linux pattern, then a pin.
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[test]
 fn the_releases_guide_selects_a_linux_archive_and_pins_a_tag() {
@@ -743,23 +744,4 @@ fn the_releases_guide_installs_a_private_release_with_a_token_from_git() {
     for asked in forge.asked() {
         assert_eq!(asked.authorization.as_deref(), Some(&*bearer), "{asked:?}");
     }
-}
-
-/// The releases guide's migration: the `github-release` variable it replaces is refused by name,
-/// and the remote that replaces it is the guide's own example.
-#[test]
-fn the_releases_guide_migrates_a_release_variable_to_a_release_source() {
-    let [_, pattern, _, _, _, before, after] = releases_guide();
-    assert_eq!(after, pattern);
-
-    let tree = Tree::new();
-    tree.write_manifest(before);
-    let refused = tree.batfiles().args(["vars", "list"]).assert().failure();
-    assert!(
-        stderr_of(&refused).contains("unknown field `github-release`"),
-        "{}",
-        stderr_of(&refused)
-    );
-    tree.write_manifest(after);
-    tree.batfiles().args(["vars", "list"]).assert().success();
 }

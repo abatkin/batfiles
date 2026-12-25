@@ -9,9 +9,7 @@ run `batfiles sync`.
 2. [Create your first repository](getting-started.md) and preview an installation.
 3. Learn [everyday commands](guides/everyday.md) and [machine-specific choices](guides/machines.md).
 
-These docs follow `main`. A feature not yet in a stable release is labeled
-Unreleased, with the build it needs. Check your installed version with
-`batfiles version`.
+These docs follow `main`. Check your installed version with `batfiles version`.
 
 ## Find a task
 
