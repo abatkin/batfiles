@@ -86,8 +86,8 @@ Removing an assignment, or the action, leaves the value in the file.
 An assigned value and the one in the file match if their types and contents do:
 spacing, quoting, comments, and the order of an object's keys do not count, the
 order of a list does, and the integer `1` is not the float `1.0`. If everything
-matches, the file is left alone, with no backup, and nothing following the
-action runs.
+matches, Batfiles leaves the file untouched, creates no backup and records
+no change for `after` triggers.
 
 With `trigger = "missing"`, only paths the file does not have are assigned, one
 by one, so you can change a value once it is there. `false`, `0`, an empty
@@ -101,7 +101,7 @@ action: it is backed up and replaced, asked about under `--interactive`, and
 kept under `--no-overwrite`, which keeps an existing file without reading it.
 
 All the values are worked out, and the edited text built in memory and read back
-to check that nothing else changed, before anything is written; the file is then
+to check that no other setting changed, before anything is written; the file is then
 replaced once. If any assignment fails, none is made. A
 [dry run](../cmdline.md#dry-run-behavior) does all of this but the writing.
 
@@ -110,10 +110,17 @@ or anything the file holds, in reports, questions, or errors, at any verbosity.
 
 ## What is preserved
 
-An edit replaces the bytes of the values that change, and keeps every other byte:
-comments, key order, quoting, indentation, line endings, a byte-order mark, and
-whether the file ends in a newline. Comments and layout inside a replaced list or
-object are lost.
+Batfiles makes targeted edits to the existing document and preserves the values
+of settings it does not manage. It never reformats the entire document as a
+fallback.
+
+Existing formatting, comments, whitespace and line endings are preserved on a
+best-effort basis. Comments and formatting associated with a replaced value may
+be lost.
+
+Some otherwise valid documents and edits are unsupported. If Batfiles cannot
+safely determine or verify the effect of an edit, it refuses the edit and leaves
+the original file unchanged.
 
 New keys follow the last entry of their object, or of the closest object the file
 has, in the layout of what is around them. In TOML, a new table gets a header,
