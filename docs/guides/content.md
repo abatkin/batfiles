@@ -116,10 +116,10 @@ mode = "0600"
 chmod 600 ~/.config/my-tool/api.conf
 ```
 
-By default the action keeps an existing file as it is, permissions included, so
-adding `mode` leaves a file that others can read readable. With another trigger,
-the sync sets the mode by replacing the file, and the backup it makes is still
-readable. `chmod` avoids both and keeps your edits. Check earlier backups too:
+By default the action keeps an existing file as it is, permissions included:
+adding `mode` does not stop others reading it. With another trigger, the sync
+sets the mode by replacing the file, and others can still read the backup it
+makes. `chmod` avoids both and keeps your edits. Check earlier backups too:
 each keeps the permissions the file had at the time.
 
 Use `"0755"` for a script. Without `mode`, a replaced file keeps its permissions,

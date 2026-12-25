@@ -83,7 +83,9 @@ batfiles sync
 ```
 
 The first command saves a choice of list on this machine, so that your results
-match these whatever its processor is. The preview works out both files and compares them with what is there. Suppose
+match these whatever its processor is.
+
+The preview works out both files and compares them with what is there. Suppose
 the agent has already written its settings. The part about these actions, with
 paths shortened:
 
