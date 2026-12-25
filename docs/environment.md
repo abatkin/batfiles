@@ -20,7 +20,7 @@ Windows names are uppercased at capture. Values are never case-folded.
 | `BATFILES_HOME`       | `--home-dir`      | Selects the destination home directory.                                           |
 | `BATFILES_CONFIG_DIR` | `--config-dir`    | Selects the directory containing `vars.toml`, `data.toml`, and `disabled.toml`.    |
 | `BATFILES_CACHE_DIR`  | `--cache-dir`     | Selects the directory containing the dynamic-variable cache, `dynamic-vars.toml`. |
-| `BATFILES_STATE_DIR`  | `--state-dir`     | Selects the directory containing the `run`-action record, `runs.toml`.            |
+| `BATFILES_STATE_DIR`  | `--state-dir`     | Selects the directory containing the action history, `runs.toml`.                 |
 
 See [location selection](#location-selection) for precedence and which roots
 each command resolves.

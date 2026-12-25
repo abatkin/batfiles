@@ -11,9 +11,7 @@ restating it.
 **1. No code without a caller.** Do not commit unused scaffolding or suppress
 `dead_code` with `allow` or `expect`. Add code with the behavior that uses it;
 clippy denies unused items, and `tests/hygiene.rs` rejects any mention of
-`dead_code` under `src/` and `tests/` but the suppressions it lists: shared code
-an issue series commits ahead of the action that uses it, each naming the issue
-that removes it.
+`dead_code` under `src/` and `tests/`.
 
 **2. Build complete behavior.** A behavior change includes its callers,
 documentation, and a CLI test driving it through the binary.

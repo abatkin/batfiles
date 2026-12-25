@@ -77,7 +77,9 @@ what was already installed for it. To remove an action's content:
    Check a Git checkout for unpushed work before deleting it. A copy,
    generated file, or download keeps whatever was already at its destination, so
    make sure the file there is one batfiles installed.
-   - An action with `dest` installed exactly that path.
+   - An `edit-config` action changed some settings in a file that may hold
+     others. Remove or change those settings, and **keep the file**.
+   - Any other action with `dest` installed exactly that path.
    - An action with `dest-dir` (`symlink-dir`, `copy-dir`, or `git-clone-list`)
      installed separate children inside it. **Delete those children and keep
      `dest-dir` itself**: other files share it, and it can be your home
@@ -94,7 +96,8 @@ what was already installed for it. To remove an action's content:
    `<path>.batfiles-backup-<time>`, once you no longer need them.
 
 To stop using batfiles on a machine, also delete its machine state: by default
-`~/.config/batfiles` and `~/.cache/batfiles`. See [state files](../state.md).
+`~/.config/batfiles`, `~/.cache/batfiles`, and `~/.local/state/batfiles`. See
+[state files](../state.md).
 
 ## Handle existing content
 
@@ -113,7 +116,10 @@ batfiles sync --interactive
 
 The prompt offers backup and replacement, overwrite, or skip. Backups remain
 until you remove them yourself. Seeds normally keep occupied destinations;
-refreshing them opts into conflict handling. See [safety](../safety.md).
+refreshing them, or giving them another
+[trigger](content.md#choose-when-a-file-is-checked), opts into conflict handling.
+So does an `edit-config` action with a setting to change: it backs up the whole
+file. See [safety](../safety.md).
 
 A failed run may have completed earlier actions. Fix the reported cause and
 rerun; see [failure behavior](../cmdline.md#execution-failures) before assuming

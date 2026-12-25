@@ -47,7 +47,8 @@ Updates happen only when requested. See [`update`](docs/commands/update.md#updat
 
 Start with `batfiles init` in an empty directory, or explore
 [the sample repository](https://github.com/batfiles-samples/simple-dotfiles).
-A minimal repository needs a `batfiles.toml` and the files it references:
+[Another](https://github.com/batfiles-samples/coding-agents) generates one file
+and manages a single setting in a second. A minimal repository needs a `batfiles.toml` and the files it references:
 
 ```text
 dotfiles/
@@ -136,8 +137,7 @@ Supported actions: `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `
 
 See the [action reference](docs/repoformat.md#actions) for fields, filters, and
 examples. **Symlink actions require Unix**; executing them on Windows fails.
-Directory, copy, download, Git, and `run` actions support Windows. CI tests Linux,
-macOS, and Windows.
+All other actions support Windows. CI tests Linux, macOS, and Windows.
 
 ## Product principles
 

@@ -28,6 +28,21 @@ overwrite it, unless you give the action another
 [trigger](../triggers.md#what-a-due-file-action-does): `trigger = "always"`
 keeps the destination current on every sync.
 
+What you want to happen to a local change can settle the choice:
+
+| Installed as | After you edit it | After you delete it |
+| --- | --- | --- |
+| Live link: `symlink` | The repository's file has changed too | Linked again |
+| Editable copy: `copy` | Your edit is kept | Copied again |
+| Synchronized copy: `copy` with `trigger = "always"` | Backed up and replaced | Copied again |
+| Generated file: `template` | Your edit is kept, or with `trigger = "always"`, backed up and replaced | Rendered again |
+| Selected settings: `edit-config` | An assigned setting is set back, after a backup of the file. Every other setting is kept. | An assigned setting is added again. A deleted file returns with only the assigned settings. |
+
+These are the effects of the next `sync`, with each action's default trigger
+unless the table names one: `missing` for `copy` and `template`, and `always` for
+`edit-config`. For a worked example of the last two, see
+[keep a setting in sync across files](settings.md).
+
 ## Seed an editable configuration
 
 ```toml
@@ -48,6 +63,76 @@ batfiles apply-action --id editor
 For a whole directory tree, `copy` uses that directory as `source`. For separate
 children merged into a destination directory, use `copy-dir` with `source-dir`.
 The [entry filters](../repoformat.md#entry-filters) select children or archive entries.
+
+## Choose when a file is checked
+
+To keep the copy above the same as the repository's file, give it a trigger:
+
+```toml
+[[actions]]
+type = "copy"
+id = "editor"
+source = "files/editor.toml"
+dest = "~/.config/my-editor/settings.toml"
+trigger = "always"
+```
+
+The other choices treat local changes differently:
+
+| `trigger` | An existing file, the first time | Your later edit | A later deletion |
+| --- | --- | --- | --- |
+| `"missing"` | Kept | Kept | Installed again |
+| `"once"` | Backed up and replaced if it differs | Kept | Stays deleted |
+| `{ every = "24h" }` | Backed up and replaced if it differs | Replaced, after a backup, once a day has passed | Installed again, once a day has passed |
+
+- Finding a match counts as a success but not as a [change](../triggers.md#what-changed-means).
+  So `once` is satisfied by a file that was already right, and a `run` action
+  [following it](#run-a-command-after-an-install) still runs until its own first
+  success, and then waits for a change.
+- `once`, `every`, and `after` rely on
+  [`runs.toml`](../state.md#runstoml-action-history). **Deleting it makes those
+  actions due again**, so the next sync can back up and replace files you have
+  edited since, and run commands again.
+
+See [triggers](../triggers.md) for the rest, including `bootstrap`.
+
+## Protect a private file
+
+A generated file is readable by every user on most machines unless you say
+otherwise. Set `mode` on one that holds a secret:
+
+```toml
+[[actions]]
+type = "template"
+id = "api-config"
+source = "files/api.conf.tmpl"
+dest = "~/.config/my-tool/api.conf"
+mode = "0600"
+```
+
+Use `"0755"` for a script. Without `mode`, a replaced file keeps its permissions,
+but a symlink in the way is replaced by a file with
+[a new file's](../actions/template.md#permissions). `mode` has no effect on
+Windows.
+
+`edit-config` has no `mode`. It keeps the permissions a file has, so create a
+private one yourself before the first sync, with content that is valid for its
+format, such as `{}` for JSON. On Unix, this refuses to replace an existing file:
+
+```sh
+mkdir -p ~/.config/my-agent
+(umask 077; set -C; echo '{}' > ~/.config/my-agent/settings.json)
+```
+
+**A backup is a whole copy of the old file, secrets included**, and batfiles
+never deletes it. After you rotate a secret, remove the backups yourself. To
+settle conflicts another way, see
+[handle existing content](everyday.md#handle-existing-content).
+
+To turn a file you linked before into a generated one, remove the link first. By
+default the action keeps the link, as it keeps anything at its destination, and
+with another trigger it [refuses](../safety.md#installing-into-what-you-install-from)
+to replace a link to its own template.
 
 ## Download content
 
@@ -89,11 +174,13 @@ defines permitted entries.
 batfiles apply-action --id editor --refresh-content
 ```
 
-This rebuilds the seed and compares it with the installed content. If different,
-the normal conflict policy applies: back up and replace by default, ask with
-`--interactive`, or leave it with `--no-overwrite`. A dry-run refresh renders a
-`template` and says whether it differs; it does not build or download other
-content, so there it cannot tell.
+`apply-action` alone would keep an edited copy: it runs an action whatever its
+schedule says, but `missing` still installs only where nothing is.
+`--refresh-content` rebuilds the seed and compares it with the installed
+content. If different, the normal conflict policy applies: back up and replace
+by default, ask with `--interactive`, or leave it with `--no-overwrite`. A
+dry-run refresh renders a `template` and says whether it differs; it does not
+build or download other content, so there it cannot tell.
 
 The three refresh options affect different things:
 
