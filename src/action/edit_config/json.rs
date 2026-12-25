@@ -74,7 +74,7 @@ pub(super) fn edit(
     let spread = root.is_empty_collection() || text[root.span.clone()].contains('\n');
     for Replacement { entry, value, .. } in replacements {
         let old = &entry.value;
-        let shape = shape_replacing(text, entry.key_span.start, old, unit, true);
+        let shape = shape_replacing(text, entry.key_span.start, old, Some(unit), true);
         edits.replace(old.span.clone(), notation.value(value, shape));
     }
     for insertion in insertions {

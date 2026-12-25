@@ -398,6 +398,12 @@ fn toml_tables_are_edited_as_they_are_written() {
                { path = ["top"], value = "v" }"#,
             "top = \"v\"\n\n# Of the table.\n[a.b]\nx = 1\n\n[a]\nk = 1\n",
         ),
+        // Dotted keys below the header of a table inside the one they write.
+        (
+            "[a.b.c]\nx = 1\n[a]\nb.y = 2\n",
+            r#"{ path = ["a", "b", "v"], value = 1 }"#,
+            "[a.b.c]\nx = 1\n[a]\nb.y = 2\nb.v = 1\n",
+        ),
         // An array of tables, and a table, each with others inside.
         (
             "[[s]] # one\nn = 1\n[s.o]\np = 1\n[[s]]\nn = 2\n\n# T.\n[t]\nx = 1\n[t.u]\ny = 1\n[v]\n",
@@ -456,6 +462,41 @@ fn yaml_values_change_between_block_and_flow_only_where_they_must() {
         ),
     ] {
         assert_eq!(edited(Yaml, before, lines), after);
+    }
+}
+
+#[test]
+fn a_yaml_flow_list_that_wraps_after_its_first_item_goes_on_one_line() {
+    assert_eq!(
+        edited(
+            Yaml,
+            "v: {list: [one,\n    two]}\n",
+            r#"{ path = ["v", "list"], value = ["new", "other"] }"#
+        ),
+        "v: {list: [new, other]}\n"
+    );
+}
+
+#[test]
+fn replacing_a_yaml_value_that_ends_in_a_kept_block_scalar_leaves_a_line_ending() {
+    for newline in ["\n", "\r\n"] {
+        for (before, value, after) in [
+            (
+                "v:\n  old: |+\n    hello\nother: 2\n",
+                "1",
+                "v: 1\nother: 2\n",
+            ),
+            (
+                "v:\n  - |+\n    hello\n\nother: 2\n",
+                "[1]",
+                "v:\n  - 1\nother: 2\n",
+            ),
+            ("v:\n  old: |+\n    hello\n", "1", "v: 1\n"),
+        ] {
+            let lines = format!("{{ path = [\"v\"], value = {value} }}");
+            let written = |text: &str| text.replace('\n', newline);
+            assert_eq!(edited(Yaml, &written(before), &lines), written(after));
+        }
     }
 }
 

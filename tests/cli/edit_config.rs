@@ -480,6 +480,35 @@ fn a_dry_run_tells_an_edit_from_a_creation_a_match_and_an_error() {
 }
 
 #[test]
+fn a_toml_table_with_a_subtables_header_above_its_dotted_keys_is_edited() {
+    let tree = leaf(&edit(
+        "f.toml",
+        "",
+        &[r#"{ path = ["a", "b", "v"], value = 1 }"#],
+    ));
+    let original = "[a.b.c]\nx = 1\n[a]\nb.y = 2\n";
+    write(&tree, "f.toml", original);
+    let stderr = ok(&tree, &["sync", "--dry-run"]);
+    assert!(stderr.contains("would edit "), "{stderr}");
+    assert_eq!(read(&tree, "f.toml"), original);
+    ok(&tree, &["sync"]);
+    assert_eq!(read(&tree, "f.toml"), format!("{original}b.v = 1\n"));
+}
+
+#[test]
+fn an_expression_that_fails_is_quoted_as_written() {
+    let tree = leaf(&edit(
+        "f.json",
+        "",
+        &[r#"{ path = ["a"], expression = "[env.TOKEN, data.absent]" }"#],
+    ));
+    let assertion = tree.batfiles().env("TOKEN", SECRET).arg("sync").assert();
+    let stderr = stderr_of(&assertion.code(1));
+    assert!(stderr.contains("[env.TOKEN, data.absent]"), "{stderr}");
+    assert!(!stderr.contains(SECRET), "{stderr}");
+}
+
+#[test]
 fn a_format_is_named_by_the_extension_or_the_field() {
     let value = [r#"{ path = ["a"], value = 1 }"#];
     for (dest, fields, expected) in [

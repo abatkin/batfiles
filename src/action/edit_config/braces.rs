@@ -304,25 +304,26 @@ pub(super) fn unit_of<'a>(text: &'a str, node: &Node) -> Option<&'a str> {
 
 /// The shape of a collection that goes in place of `old`, the value of an entry whose key is at
 /// `key`: that of a filled collection it replaces, or else over several lines where the entry has
-/// a line of its own and `spread` allows it.
+/// a line of its own and `spread` allows it. Without a `unit` to fall back on, a collection whose
+/// own cannot be told goes on one line.
 pub(super) fn shape_replacing<'a>(
     text: &'a str,
     key: usize,
     old: &Node,
-    unit: &'a str,
+    unit: Option<&'a str>,
     spread: bool,
 ) -> Shape<'a> {
     let tall = match old.is_filled_collection() {
         true => text[old.span.clone()].contains('\n'),
         false => spread && starts_line(text, key),
     };
-    match tall {
-        true => Shape::Tall {
+    match unit_of(text, old).or(unit) {
+        Some(unit) if tall => Shape::Tall {
             indent: indentation(text, old.span.start),
-            unit: unit_of(text, old).unwrap_or(unit),
+            unit,
             newline: newline_near(text, old.span.start),
         },
-        false => Shape::Wide,
+        _ => Shape::Wide,
     }
 }
 

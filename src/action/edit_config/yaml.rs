@@ -241,7 +241,7 @@ fn replace(
             }
             edits.insert(old.span.start, format!(" {}", inline(value)));
         } else {
-            let shape = shape_replacing(text, entry.key_span.start, old, "", false);
+            let shape = shape_replacing(text, entry.key_span.start, old, None, false);
             let written = match shape {
                 Shape::Wide => inline(value),
                 Shape::Tall { .. } => FLOW.value(value, shape),
@@ -257,7 +257,11 @@ fn replace(
         if !starts_line(text, old.span.start) {
             return Err(refusal("the value there does not start on its own line"));
         }
-        let end = last_line_end(text, old).at;
+        let end = last_line_end(text, old);
+        let end = match end.starts_line {
+            true => without_line_ending(text, end.at),
+            false => end.at,
+        };
         if is_filled(value) {
             let mut column = column(text, old.span.start);
             if matches!(value, DataValue::Dictionary(_)) && column <= key_column {
@@ -348,6 +352,13 @@ fn last_line_end(text: &str, node: &Node) -> Below {
         at: line_end(text, scalar_end(text, node)),
         starts_line: false,
     }
+}
+
+/// Where the line that `at` follows ends, before its line ending.
+fn without_line_ending(text: &str, at: usize) -> usize {
+    let line = &text[..at];
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line).len()
 }
 
 /// Add entries below the last one of a block mapping.

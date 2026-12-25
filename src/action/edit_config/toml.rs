@@ -289,7 +289,7 @@ pub(super) fn edit(
             Layout::Section => replace_sections(&outline, replacement, edits)?,
             Layout::Inline | Layout::Block => {
                 let key = replacement.entry.key_span.start;
-                let shape = shape_replacing(text, key, old, UNIT, false);
+                let shape = shape_replacing(text, key, old, Some(UNIT), false);
                 edits.replace(old.span.clone(), NOTATION.value(replacement.value, shape));
             }
         }
@@ -365,10 +365,16 @@ fn insert_dotted(
 ) -> Result<(), EditError> {
     let Outline { text, blocks } = outline;
     let inside = |path: &[String]| path.starts_with(insertion.path);
-    let found = blocks.iter().find_map(|block| {
-        let entry = block.entries.iter().rfind(|(path, _)| inside(path))?;
-        Some((block, &entry.1))
-    });
+    // A table inside this one may have a header of its own, even above the dotted keys.
+    let around =
+        |path: &[String]| insertion.path.starts_with(path) && path.len() < insertion.path.len();
+    let found = blocks
+        .iter()
+        .filter(|block| around(&block.path))
+        .find_map(|block| {
+            let entry = block.entries.iter().rfind(|(path, _)| inside(path))?;
+            Some((block, &entry.1))
+        });
     let Some((block, last)) = found else {
         return Err(EditError::NotSeparable {
             path: insertion.first_path(),

@@ -105,8 +105,10 @@ to check that no other setting changed, before anything is written; the file is 
 replaced once. If any assignment fails, none is made. A
 [dry run](../cmdline.md#dry-run-behavior) does all of this but the writing.
 
-At `-v`, the paths assigned are listed. Batfiles never prints a value it assigns
-or anything the file holds, in reports, questions, or errors, at any verbosity.
+At `-v`, Batfiles lists the paths it assigns. Diagnostics may quote expressions
+as written in the manifest, so avoid putting secrets directly in expressions.
+Batfiles never prints evaluated assignment values, values an expression reads
+from the environment or data, or the contents of the destination file.
 
 ## What is preserved
 
