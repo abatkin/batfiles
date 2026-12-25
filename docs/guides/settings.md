@@ -76,12 +76,14 @@ second assigns it as a list, not as text.
 ## Preview and apply
 
 ```sh
+batfiles vars set MODEL_PROFILE best
 batfiles sync --dry-run -v
 batfiles sync
 batfiles sync
 ```
 
-The preview works out both files and compares them with what is there. Suppose
+The first command saves a choice of list on this machine, so that your results
+match these whatever its processor is. The preview works out both files and compares them with what is there. Suppose
 the agent has already written its settings. The part about these actions, with
 paths shortened:
 
@@ -124,15 +126,14 @@ action, as the sample does.
 ## Choose another list
 
 ```sh
-batfiles vars set MODEL_PROFILE worst
+batfiles sync --var MODEL_PROFILE=worst
 batfiles sync
-batfiles vars unset MODEL_PROFILE
 ```
 
-`vars set` saves the choice on this machine, and `vars unset` returns to the
-manifest's. For one run, use `batfiles sync --var MODEL_PROFILE=worst`, or set
-`BATFILES_VAR_MODEL_PROFILE`; either overrides the saved choice. See
-[variable precedence](../environment.md#variable-precedence).
+`--var` chooses a list for one run, so the first sync offers only `model-d`, and
+the second returns to `best`, which `vars set` saved. Setting
+`BATFILES_VAR_MODEL_PROFILE` overrides the saved choice too, for as long as it is
+set. See [variable precedence](../environment.md#variable-precedence).
 
 ## Replace the lists on one machine
 
@@ -143,15 +144,35 @@ models.best = ["model-a"]
 ```
 
 This replaces the **whole** `models` table on this machine, so `worst` no longer
-exists here. A profile it leaves out fails the sync:
+exists here. The first of these offers only `model-a`; the second fails:
+
+```sh
+batfiles sync
+batfiles sync --var MODEL_PROFILE=worst
+```
 
 ```text
 error: .../agent/models.conf.tmpl cannot be rendered at line 2, column 20: a dictionary has no entry for the key looked up in it
 ```
 
-Choose a profile that exists, add the missing list to `data.toml`, or remove
-`models` from it to return to the manifest's lists. See
-[data precedence](../environment.md#data-precedence).
+To recover, choose a profile that exists, add the missing list to `data.toml`, or
+remove `models` from it. See [data precedence](../environment.md#data-precedence).
+
+## Return to the manifest's choices
+
+First remove `models` from `data.toml`, or delete the file if that is all it
+holds. Then clear the saved profile:
+
+```sh
+batfiles vars unset MODEL_PROFILE
+batfiles sync
+```
+
+The processor picks the list again, from both of the manifest's. In the other
+order, a machine whose own choice is `worst` would fail until `data.toml` changed.
+
+When you have finished with the example, delete its actions and
+`~/.config/coding-agents-demo`, which also holds the backups.
 
 ## Know what an edit changes
 

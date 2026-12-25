@@ -110,6 +110,18 @@ dest = "~/.config/my-tool/api.conf"
 mode = "0600"
 ```
 
+**If the file already exists, secure it yourself before you sync.** On Unix:
+
+```sh
+chmod 600 ~/.config/my-tool/api.conf
+```
+
+By default the action keeps an existing file as it is, permissions included, so
+adding `mode` leaves a file that others can read readable. With another trigger,
+the sync sets the mode by replacing the file, and the backup it makes is still
+readable. `chmod` avoids both and keeps your edits. Check earlier backups too:
+each keeps the permissions the file had at the time.
+
 Use `"0755"` for a script. Without `mode`, a replaced file keeps its permissions,
 but a symlink in the way is replaced by a file with
 [a new file's](../actions/template.md#permissions). `mode` has no effect on
@@ -174,8 +186,12 @@ defines permitted entries.
 batfiles apply-action --id editor --refresh-content
 ```
 
-`apply-action` alone would keep an edited copy: it runs an action whatever its
-schedule says, but `missing` still installs only where nothing is.
+For the original `editor` action, with the default `missing` trigger,
+`apply-action` alone keeps an edited copy: it runs an action whatever its
+schedule says, but `missing` still installs only where nothing is. The version
+with `trigger = "always"` is compared, and replaced if it differs, without
+`--refresh-content`.
+
 `--refresh-content` rebuilds the seed and compares it with the installed
 content. If different, the normal conflict policy applies: back up and replace
 by default, ask with `--interactive`, or leave it with `--no-overwrite`. A
