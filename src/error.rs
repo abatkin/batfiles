@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::action::edit_config::EditError;
 use crate::commands::init;
 use crate::commands::update;
 use crate::filesystem::paths::ExistingNode;
@@ -333,6 +334,34 @@ pub(crate) enum Error {
     /// A `template` source that is not UTF-8, from the byte at `offset`, counted from 0.
     #[error("cannot render {}: it is not UTF-8 text, from byte offset {offset}", .path.display())]
     TemplateNotText { path: PathBuf, offset: usize },
+
+    /// A destination to edit that is a symlink, wherever it leads.
+    #[error(
+        "cannot edit {}: it is a symlink to {}; an edit replaces the file itself, so name the \
+         file the link leads to, or remove the link",
+        .path.display(),
+        .written.display()
+    )]
+    EditsSymlink { path: PathBuf, written: PathBuf },
+
+    /// A destination to edit that is not a regular file.
+    #[error("cannot edit {}: it is {found}, and only a regular file can be edited", .path.display())]
+    NotEditable { path: PathBuf, found: ExistingNode },
+
+    /// A destination whose values cannot be read or assigned. Nothing in the message shows what
+    /// the file holds.
+    #[error("cannot edit {}: {source}", .path.display())]
+    Edit {
+        path: PathBuf,
+        source: Box<EditError>,
+    },
+
+    /// A destination that another process wrote while its edit was being prepared or approved.
+    #[error(
+        "cannot edit {}: it changed after batfiles read it; run the command again",
+        .path.display()
+    )]
+    ChangedWhileEditing { path: PathBuf },
 
     /// A staging or download scratch path is already occupied.
     #[error(

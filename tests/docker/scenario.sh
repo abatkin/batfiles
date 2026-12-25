@@ -179,6 +179,8 @@ done
 
 contains "$HOME/.config/zsh/path.zsh" "path=(~/.local/bin" \
     "the template was not rendered from the manifest's data"
+contains "$HOME/.config/agent/settings.json" '"editor.formatOnSave": true' \
+    "the agent's settings were not assigned"
 
 step "the inclusion installed what a repository this machine never named declares"
 

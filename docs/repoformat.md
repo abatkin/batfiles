@@ -170,7 +170,7 @@ and malformed globs are load errors. Patterns matching nothing are not errors;
 ## Actions
 
 [symlink](actions/symlink.md#symlink) · [symlink-dir](actions/symlink-dir.md#symlink-dir) · [create-dir](actions/create-dir.md#create-dir) ·
-[copy](actions/copy.md#copy) · [copy-dir](actions/copy-dir.md#copy-dir) · [template](actions/template.md#template) · [fetch-file](actions/fetch-file.md#fetch-file) ·
+[copy](actions/copy.md#copy) · [copy-dir](actions/copy-dir.md#copy-dir) · [template](actions/template.md#template) · [edit-config](actions/edit-config.md#edit-config) · [fetch-file](actions/fetch-file.md#fetch-file) ·
 [fetch-archive](actions/fetch-archive.md#fetch-archive) · [git-clone](actions/git-clone.md#git-clone) ·
 [git-clone-list](actions/git-clone-list.md#git-clone-list) · [include-remote](actions/include-remote.md#include-remote) ·
 [run](actions/run.md#run)
@@ -180,7 +180,7 @@ required `type` field.
 
 | Field   | Type               | Required | Description                                                            |
 |---------|--------------------|:--------:|------------------------------------------------------------------------|
-| `type`  | action-type string |   yes    | Selects the action variant. `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `template`, `fetch-file`, `fetch-archive`, `git-clone`, `git-clone-list`, `include-remote`, and `run` are the ones that exist. |
+| `type`  | action-type string |   yes    | Selects the action variant. `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `template`, `edit-config`, `fetch-file`, `fetch-archive`, `git-clone`, `git-clone-list`, `include-remote`, and `run` are the ones that exist. |
 | `id`    | `ID`               |    no    | Makes the action addressable.                                          |
 | `group` | `ID`               |    no    | Places the action in one group. See [groups](#groups).                 |
 | `when`  | condition          |    no    | Runs the action only where the condition is true. See [conditions](variables.md#conditions). |
@@ -193,7 +193,8 @@ variant is an error when the manifest is read: for example, `symlink` takes
 
 `symlink` and `copy` install one file or directory at one destination.
 `symlink-dir` and `copy-dir` install each direct child into a destination
-directory. `template` renders one text file.
+directory. `template` renders one text file, and `edit-config` assigns values
+inside one.
 Choose the type explicitly; it is not inferred from the source's
 filesystem type. To download and unpack an archive, use
 [`fetch-archive`](actions/fetch-archive.md#fetch-archive); [`fetch-file`](actions/fetch-file.md#fetch-file) installs the
@@ -204,8 +205,8 @@ nothing of their own. An inclusion names a [remote](remotes.md#remotes) and take
 repository's manifest declares, at its position in this list; a `run` action
 runs a command, as often as its trigger says.
 
-`run`, `copy`, `copy-dir`, `template`, `fetch-file`, and `fetch-archive` share a `trigger`
-field, which says when the action does its work; see [triggers](triggers.md#triggers).
+`run`, `copy`, `copy-dir`, `template`, `edit-config`, `fetch-file`, and
+`fetch-archive` share a `trigger` field, which says when the action does its work; see [triggers](triggers.md#triggers).
 
 ### Groups
 

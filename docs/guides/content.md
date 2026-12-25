@@ -14,6 +14,7 @@ want to select them individually.
 | Install an editable starting file or tree | [copy](../actions/copy.md) | Keep an occupied destination |
 | Seed each direct child into a directory | [copy-dir](../actions/copy-dir.md) | Keep occupied child destinations |
 | Generate a text file from variables and data | [template](../actions/template.md) | Keep an occupied destination |
+| Assign some settings in a file a program also writes | [edit-config](../actions/edit-config.md) | Compare those settings, and edit any that differ |
 | Download one file | [fetch-file](../actions/fetch-file.md) | Keep an occupied destination |
 | Download and unpack a tree | [fetch-archive](../actions/fetch-archive.md) | Keep an occupied destination |
 | Maintain a Git checkout | [git-clone](../actions/git-clone.md) | Update conservatively |
@@ -98,7 +99,7 @@ The three refresh options affect different things:
 
 | Option | Refreshes |
 | --- | --- |
-| `--refresh-content` | Installed copies, generated files, and downloads |
+| `--refresh-content` | Installed copies, generated files, and downloads, and values assigned with `trigger = "missing"` |
 | `sync --refresh-remotes` | File and archive sources under `remotes/` |
 | `--refresh-vars` | Dynamic variables evaluated for that run |
 

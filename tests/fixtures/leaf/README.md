@@ -7,7 +7,8 @@ The manifest declares every action type that exists, over a tree shaped like one
 someone would keep: `shell/`, `git/`, `editor/`, and `bin/` are linked,
 `files/` is linked a child at a time, all but its own README, and `templates/` and `zsh-local/` are
 seeded, because what they hold is meant to be edited where it lands, except the
-one `.tmpl`, which is rendered from the manifest's `[data]` on every sync.
+one `.tmpl`, which is rendered from the manifest's `[data]` on every sync. The
+coding agent's settings file has no source here: two of its values are assigned.
 
 Two things about the manifest are load-bearing, and it says so at both. The
 actions that need no symlink are declared first, so a platform that cannot make

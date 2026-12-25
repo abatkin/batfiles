@@ -36,6 +36,7 @@
   - [copy](actions/copy.md)
   - [copy-dir](actions/copy-dir.md)
   - [template](actions/template.md)
+  - [edit-config](actions/edit-config.md)
   - [fetch-file](actions/fetch-file.md)
   - [fetch-archive](actions/fetch-archive.md)
   - [git-clone](actions/git-clone.md)

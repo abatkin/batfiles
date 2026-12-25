@@ -18,6 +18,8 @@ has_git = { command = ["git", "--version"], capture = "status" }
 # each entry.
 [data]
 path = ["~/.local/bin", "~/bin"]
+# What the coding agent may choose from, kept as the array its settings hold.
+models = ["model-b", "model-a"]
 
 # The shell writes its history here, and writing it is what fails if the
 # directory is missing — a directory nothing else in the manifest creates.
@@ -92,6 +94,21 @@ group = "shell"
 source = "templates/path.zsh.tmpl"
 dest = "~/.config/zsh/path.zsh"
 trigger = "always"
+
+# The agent writes its own settings here too, so this owns two of them and leaves
+# the rest of the file to it.
+[[actions]]
+type = "edit-config"
+id = "agent-settings"
+dest = "~/.config/agent/settings.json"
+
+[[actions.values]]
+path = ["provider", "availableModels"]
+expression = "data.models"
+
+[[actions.values]]
+path = ["editor.formatOnSave"]
+value = true
 
 [[actions]]
 type = "symlink"

@@ -1,5 +1,6 @@
-//! The `trigger` that `run`, copy, template, and fetch actions share, and a `run` action's
-//! `command`. See [triggers](../../docs/triggers.md) and [the `run` action](../../docs/actions/run.md).
+//! The `trigger` that `run`, copy, template, `edit-config`, and fetch actions share, and a `run`
+//! action's `command`. See [triggers](../../docs/triggers.md) and
+//! [the `run` action](../../docs/actions/run.md).
 
 use std::fmt;
 
@@ -115,12 +116,13 @@ impl TryFrom<String> for EnvName {
     }
 }
 
-/// When an action does its work: a `run` action its command, and a copy, template, or fetch
-/// action the check of its destinations.
+/// When an action does its work: a `run` action its command, and a copy, template, `edit-config`,
+/// or fetch action the check of its destinations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Trigger {
-    /// Every run that admits the action, but only where a destination is vacant. Never on a `run`
-    /// action: rejected as the manifest is validated.
+    /// Every run that admits the action, but only where a destination is vacant, or on an
+    /// `edit-config` action only where a path has no value. Never on a `run` action: rejected as
+    /// the manifest is validated.
     Missing,
     /// Every run that admits the action.
     Always,
@@ -136,7 +138,7 @@ pub(crate) enum Trigger {
 }
 
 impl Trigger {
-    /// The default for a `run` action.
+    /// The default for a `run` or `edit-config` action.
     pub fn always() -> Self {
         Self::Always
     }
@@ -152,7 +154,8 @@ impl Trigger {
     }
 
     /// Whether a copy, template, or fetch action that fires compares an occupied destination with
-    /// its source, rather than keeping it.
+    /// its source, rather than keeping it, and whether an `edit-config` action compares a value its
+    /// destination already holds.
     pub fn refreshes_content(&self) -> bool {
         !matches!(self, Self::Missing)
     }
@@ -180,8 +183,8 @@ impl<'de> Deserialize<'de> for Trigger {
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(
                     "`\"always\"`, `\"bootstrap\"`, `\"once\"`, `{ every = \"<duration>\" }`, \
-                     `{ after = <targets> }`, or on a copy, template, or fetch action \
-                     `\"missing\"`",
+                     `{ after = <targets> }`, or on a copy, template, edit-config, or fetch \
+                     action `\"missing\"`",
                 )
             }
 
@@ -194,7 +197,7 @@ impl<'de> Deserialize<'de> for Trigger {
                     other => Err(E::custom(format!(
                         "`{other}` is not a trigger; write `\"always\"`, `\"bootstrap\"`, \
                          `\"once\"`, `{{ every = \"24h\" }}`, `{{ after = \"<id>\" }}`, or on a \
-                         copy, template, or fetch action `\"missing\"`"
+                         copy, template, edit-config, or fetch action `\"missing\"`"
                     ))),
                 }
             }

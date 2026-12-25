@@ -86,8 +86,8 @@ only a caller that may replace a symlink uses `Occupancy::at`.
 
 **15. Install complete content.** Build seeds in staging and publish after
 completion; a refresh builds and compares complete content before it sets
-anything aside. A `template` renders and compares in memory, and stages only
-after the conflict policy, and any prompt, has approved the replacement. Create
+anything aside. A `template` or `edit-config` renders or edits and compares in
+memory, and stages only after the conflict policy, and any prompt, has approved the replacement. Create
 staging nodes privately and apply final permissions only when content is
 complete. Cleanup must not be required for correctness after interruption. Git
 clones use destination validation to reject incomplete checkouts on subsequent
@@ -171,8 +171,8 @@ is the source an expression comes from and what its value may be:
 | `manifest/template/file.rs` | A template file's body, with its blocks and loops, to text. |
 | `manifest/template/typed.rs` | One expression, to a `DataValue` that keeps its types. |
 
-The `template` action renders a template file. No action uses the last yet, so
-nothing it does is reachable from a manifest. A template file is held to 256
+The `template` action renders a template file, and `edit-config` evaluates typed
+expressions. A template file is held to 256
 nested blocks, and each render to 100,000 loop iterations and 16 MiB of text. An
 interpolation is rendered whole before its size is checked, so the last limit
 bounds the output, not what one interpolation allocates. A byte-order mark is
@@ -195,6 +195,20 @@ still stands alone.
   layers them by whole top-level key. An expression gets the library's own lists
   and dictionaries, so its methods and loops work on them; only `data` itself is
   a batfiles object, which is what lets `data.models` name a key.
+
+### Editing structured files
+
+`action/edit_config/` never serializes a file it has parsed. A format's module
+(`json.rs`, `toml.rs`, `yaml.rs`) uses a parser for structure and byte ranges
+only, and turns the text into the `Node` tree `document.rs` defines, refusing
+what the format forbids but the parser accepts. Changes become byte-range
+replacements and insertions against the original text. `Document::with` then
+parses the result again and compares the two trees: the assigned paths must hold
+their values and every other node must be the same, or the edit is refused. A value that parsers of a format read differently is `Opaque`:
+it equals no assigned value, and only itself when an edit is verified.
+
+`EditError` carries positions, declared paths, and fixed text. Never put a
+parser's message in it, since those quote the file.
 
 ### Execution
 
@@ -365,8 +379,9 @@ the 404 page, and preserving the release installers. See
 Every action inspects the real filesystem and performs or reports its work.
 Keep `RunMode` checks at write helpers, after the inspection needed to report
 intent. The builders that fill a staging node are never invoked in dry-run mode;
-Git is never launched. A `template` is rendered and compared before
-`filesystem/install.rs` reads the mode, so both modes make the same comparison.
+Git is never launched. A `template` is rendered, and an `edit-config` edit built
+and verified, before `filesystem/install.rs` reads the mode, so both modes make
+the same comparison.
 Actions must not implement an alternate dry-run path or simulate earlier writes.
 
 The user-visible contract, including source validation, shared destinations,

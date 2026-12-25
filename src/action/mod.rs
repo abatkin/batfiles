@@ -3,6 +3,7 @@
 mod children;
 mod copy;
 mod create_dir;
+pub(crate) mod edit_config;
 mod fetch_archive;
 mod fetch_file;
 mod git_clone;
@@ -34,7 +35,7 @@ pub(crate) enum PreparedAction<'a> {
 /// What a dispatched action did.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Applied {
-    /// Whether it changed something: it installed or replaced a node, created its directory,
+    /// Whether it changed something: it installed, replaced, or edited a node, created its directory,
     /// cloned or moved a checkout, or ran its command successfully.
     pub changed: bool,
     /// Whether an action with a trigger did all of its work: its command succeeded, or each of its
@@ -63,8 +64,8 @@ impl From<SeedOutcome> for Applied {
 
 /// Execute a prepared action, whose trigger, if it has one, has fired.
 ///
-/// `tree` is the tree the record came from. Symlink, copy, and template actions resolve sources against
-/// it, and a `run` action's command runs in its root; clone lists are already prepared. Each
+/// `tree` is the tree the record came from. Symlink, copy, and template actions resolve sources
+/// against it, and a `run` action's command runs in its root; clone lists are already prepared. Each
 /// action resolves its template fields with `fields` once, before it does anything else.
 pub(crate) fn dispatch(
     prepared: &PreparedAction<'_>,
@@ -90,6 +91,9 @@ pub(crate) fn dispatch(
         Action::CopyDir(action) => copy::copy_dir(action, tree, fields, context),
         Action::Template(action) => {
             template::template(action, tree, fields, context).map(Applied::from)
+        }
+        Action::EditConfig(action) => {
+            edit_config::edit_config(action, fields, context).map(Applied::from)
         }
         Action::FetchFile(action) => {
             fetch_file::fetch_file(action, fields, context).map(Applied::from)

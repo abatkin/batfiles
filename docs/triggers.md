@@ -4,6 +4,7 @@ An action's `trigger` says when it does its work. [`run`](actions/run.md#run)
 takes one for its command; [`copy`](actions/copy.md#copy),
 [`copy-dir`](actions/copy-dir.md#copy-dir),
 [`template`](actions/template.md#template),
+[`edit-config`](actions/edit-config.md#edit-config),
 [`fetch-file`](actions/fetch-file.md#fetch-file), and
 [`fetch-archive`](actions/fetch-archive.md#fetch-archive), the file actions
 below, take one for checking their destinations.
@@ -22,8 +23,8 @@ its trigger decides whether it is due:
 
 | `trigger` | The action is due when | Needs `id` |
 | --- | --- | :---: |
-| `"missing"` | Every run that admits it, for vacant destinations only. The default for file actions, and a load error on `run`. | no |
-| `"always"` | Every run that admits it. The default for `run`. | no |
+| `"missing"` | Every run that admits it, for vacant destinations only. The default for file actions but `edit-config`, and a load error on `run`. | no |
+| `"always"` | Every run that admits it. The default for `run` and `edit-config`. | no |
 | `"bootstrap"` | The run is [`clone`](commands/clone.md#clone) or [`sync --bootstrap`](commands/sync.md#sync) | no |
 | `"once"` | It has never [succeeded](#success) | yes |
 | `{ every = "24h" }` | It has never succeeded, or its last success is at least that old | yes |
@@ -65,6 +66,10 @@ occupied one:
   [conflict policy](safety.md#conflicts-and-backups). Content that matches is
   left alone, with no backup.
 
+[`edit-config`](actions/edit-config.md#when-a-value-is-assigned) applies the
+same rule to each path it assigns: `missing` assigns the paths an existing file
+does not have, and any other trigger every path that differs.
+
 So `trigger = "always"` keeps a generated file current on every sync, and
 `trigger = "once"` installs a file that is not put back after you delete it.
 
@@ -87,6 +92,7 @@ usual. It waives the schedule, not the
 | --- | --- |
 | `run` | Its command exits 0 |
 | `copy`, `template`, `fetch-file`, `fetch-archive` | It installed or replaced its destination, or compared the destination and found a match |
+| `edit-config` | It created or edited the file, or read it and found nothing to assign |
 | `copy-dir` | Every selected child was installed, replaced, or matched. Adding a child to the source later does not make `once` due again. |
 
 A failure, a dry run, a [skipped conflict](safety.md#conflicts-and-backups), or
@@ -114,6 +120,7 @@ something:
 | Target | Changed when |
 | --- | --- |
 | Seed and link actions | It installed or replaced at least one node, or created the directory a directory-wide action installs into |
+| `edit-config` | It created or edited the file |
 | `create-dir` | It created the directory. An existing usable directory is unchanged. |
 | `git-clone`, `git-clone-list` | It cloned, or an update moved a checkout to a different commit |
 | `run` | Its command ran and succeeded |

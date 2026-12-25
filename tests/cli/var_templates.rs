@@ -796,7 +796,9 @@ fn a_remotes_template_reads_env_only_with_permission() {
     let stderr = stderr_of(&assertion);
     assert!(!tree.home("team").exists(), "{stderr}");
     assert!(
-        stderr.contains("`team` has no value (reads `env`, which a template in an included"),
+        stderr.contains(
+            "`team` has no value (reads `env`, which a template or expression in an included"
+        ),
         "{stderr}"
     );
 

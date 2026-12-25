@@ -202,46 +202,11 @@ pub(crate) fn seed_text(
         None if directory::create_parents(dest, resolver)? => None,
         None => return Ok(SeedOutcome::Kept),
     };
-    if mode.writes() {
-        let permissions = permissions
-            .and_then(permissions_of)
-            .or_else(|| replaced.map(|replaced| ordinary_permissions(&replaced)));
-        let make = |staging: &Path| {
-            let permissions = match permissions {
-                Some(permissions) => Some(permissions),
-                None => new_file_permissions(staging)?,
-            };
-            Ok((create_private_file(staging)?, permissions))
-        };
-        let installed = with_staging(
-            dest,
-            ContentKind::File,
-            reporter,
-            make,
-            |(mut file, permissions), staging| {
-                file.write_all(text.as_bytes())
-                    .and_then(|()| match permissions {
-                        Some(permissions) => file.set_permissions(permissions),
-                        None => Ok(()),
-                    })
-                    .map_err(Error::writing(staging))?;
-                drop(file);
-                match replacing {
-                    Some(keep) => resolver
-                        .replace(dest, keep, || {
-                            publish_vacated(staging, ContentKind::File, dest)
-                        })
-                        .map(|()| true),
-                    None => publish(staging, ContentKind::File, dest),
-                }
-            },
-        )?;
-        if !installed {
-            report_kept(dest, mode, reporter);
-            return Ok(SeedOutcome::Kept);
-        }
-    } else if let Some(keep) = replacing {
-        resolver.replace(dest, keep, || Ok(()))?;
+    let permissions = permissions
+        .and_then(permissions_of)
+        .or_else(|| replaced.map(|replaced| ordinary_permissions(&replaced)));
+    if !install_text(dest, &text, permissions, replacing, resolver, || Ok(()))? {
+        return Ok(SeedOutcome::Kept);
     }
     reporter.info(&format!(
         "{} {} from {}",
@@ -250,6 +215,134 @@ pub(crate) fn seed_text(
         seed.origin
     ));
     Ok(SeedOutcome::Installed)
+}
+
+/// Edit the regular file at `dest`, or create it. `edit` receives the file's bytes, or `None`
+/// where nothing is there, and returns its new text, or `None` if there is nothing to change. It
+/// is called in both run modes, before anything is created, moved, or asked about, but not where
+/// the conflict policy keeps every occupied destination.
+///
+/// An edited file keeps its permission bits, though never setuid, setgid, or sticky, and a
+/// created one gets those the umask gives a new file. A symlink, directory, or other node at
+/// `dest` is an error, and so is a file that changed after `edit` read it; both are left alone.
+pub(crate) fn edit_text(
+    dest: &Path,
+    seeding: &Seeding<'_>,
+    edit: impl FnOnce(Option<&[u8]>) -> Result<Option<String>, Error>,
+) -> Result<SeedOutcome, Error> {
+    let resolver = &seeding.resolver;
+    let (mode, reporter) = (resolver.mode(), resolver.reporter());
+    let occupancy = Occupancy::at(dest, seeding.repository)?;
+    if !matches!(occupancy, Occupancy::Vacant) && resolver.conflicts().skips() {
+        report_kept(dest, mode, reporter);
+        return Ok(SeedOutcome::Kept);
+    }
+    let path = dest.to_path_buf();
+    let occupied = match occupancy {
+        Occupancy::Vacant => false,
+        Occupancy::Unmanaged(ExistingNode::File) => true,
+        Occupancy::Unmanaged(ExistingNode::Link { written, .. })
+        | Occupancy::Replaceable { written, .. } => {
+            return Err(Error::EditsSymlink { path, written });
+        }
+        Occupancy::Unmanaged(found) => return Err(Error::NotEditable { path, found }),
+    };
+    let read = || fs::read(dest).map_err(Error::reading(dest));
+    let original = match occupied {
+        true => {
+            let permissions = fs::symlink_metadata(dest)
+                .map(|existing| ordinary_permissions(&existing))
+                .map_err(Error::reading(dest))?;
+            Some((read()?, permissions))
+        }
+        false => None,
+    };
+
+    let Some(text) = edit(original.as_ref().map(|(bytes, _)| bytes.as_slice()))? else {
+        reporter.detail(1, &format!("unchanged {}", dest.display()));
+        return Ok(SeedOutcome::Matched);
+    };
+
+    let found = OccupiedDestination::Unmanaged(ExistingNode::File);
+    let replacing = match occupied {
+        true => match approve(dest, found, resolver)? {
+            Some(keep) => Some(keep),
+            None => return Ok(SeedOutcome::Kept),
+        },
+        false if directory::create_parents(dest, resolver)? => None,
+        false => return Ok(SeedOutcome::Kept),
+    };
+    let (bytes, permissions) = original.unzip();
+    let unchanged = || match bytes {
+        Some(bytes) if read()? != bytes => Err(Error::ChangedWhileEditing { path }),
+        _ => Ok(()),
+    };
+    if !install_text(dest, &text, permissions, replacing, resolver, unchanged)? {
+        return Ok(SeedOutcome::Kept);
+    }
+    let verb = match replacing {
+        Some(_) => Verb::Edit,
+        None => Verb::Create,
+    };
+    reporter.info(&format!("{} {}", verb.for_mode(mode), dest.display()));
+    Ok(SeedOutcome::Installed)
+}
+
+/// Stage `text` privately and publish it at `dest`, in place of what is there where the conflict
+/// policy settled on `replacing` it. Without `permissions`, the file gets those the umask gives a
+/// new one. `ready` runs once the file is staged, and its error leaves `dest` alone. Returns
+/// false, already reported, if a node appeared at a vacant `dest`. A dry run writes nothing and
+/// reports the replacement.
+fn install_text(
+    dest: &Path,
+    text: &str,
+    permissions: Option<fs::Permissions>,
+    replacing: Option<ExistingContent>,
+    resolver: &ConflictResolver<'_>,
+    ready: impl FnOnce() -> Result<(), Error>,
+) -> Result<bool, Error> {
+    let (mode, reporter) = (resolver.mode(), resolver.reporter());
+    if !mode.writes() {
+        if let Some(keep) = replacing {
+            resolver.replace(dest, keep, || Ok(()))?;
+        }
+        return Ok(true);
+    }
+    let make = |staging: &Path| {
+        let permissions = match permissions {
+            Some(permissions) => Some(permissions),
+            None => new_file_permissions(staging)?,
+        };
+        Ok((create_private_file(staging)?, permissions))
+    };
+    let installed = with_staging(
+        dest,
+        ContentKind::File,
+        reporter,
+        make,
+        |(mut file, permissions), staging| {
+            file.write_all(text.as_bytes())
+                .and_then(|()| match permissions {
+                    Some(permissions) => file.set_permissions(permissions),
+                    None => Ok(()),
+                })
+                .map_err(Error::writing(staging))?;
+            drop(file);
+            ready()?;
+            match replacing {
+                Some(keep) => resolver
+                    .replace(dest, keep, || {
+                        publish_vacated(staging, ContentKind::File, dest)
+                    })
+                    .map(|()| true),
+                None => publish(staging, ContentKind::File, dest),
+            }
+        },
+    )?;
+    if !installed {
+        report_kept(dest, mode, reporter);
+    }
+    Ok(installed)
 }
 
 /// The permissions these Unix bits name.

@@ -41,7 +41,8 @@ impl DataValue {
         }
     }
 
-    /// Convert a TOML value written at `path`, refusing what data does not hold.
+    /// Convert a TOML value written at `path`, refusing what data does not hold. `path` completes
+    /// "... holds".
     fn from_toml(value: toml::Value, path: &str) -> Result<Self, Unsupported> {
         let unsupported = |what| Unsupported {
             path: path.to_owned(),
@@ -79,12 +80,26 @@ fn shown(key: &str) -> impl fmt::Display {
     key.escape_debug()
 }
 
+/// A literal value on its own, such as an assignment's `value`. What it does not hold is refused
+/// at any depth, naming the key or index that holds it and never the value.
+impl<'de> Deserialize<'de> for DataValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        Self::from_toml(value, "value").map_err(|unsupported| {
+            de::Error::custom(format!(
+                "`{}` holds {}; {ACCEPTED}",
+                unsupported.path, unsupported.what
+            ))
+        })
+    }
+}
+
+/// What a value may be.
+const ACCEPTED: &str = "data holds strings, booleans, integers, finite floats, arrays, and tables";
+
 /// A TOML value that data does not hold, and where in the data it is. The value is not kept.
 #[derive(Debug, thiserror::Error)]
-#[error(
-    "data key `{path}` holds {what}; data holds strings, booleans, integers, finite floats, \
-     arrays, and tables"
-)]
+#[error("data key `{path}` holds {what}; {ACCEPTED}")]
 struct Unsupported {
     path: String,
     what: &'static str,
