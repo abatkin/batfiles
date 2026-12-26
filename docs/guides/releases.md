@@ -183,57 +183,6 @@ batfiles a token, store it in a helper for the origin's host, as
 anonymous, which serves public repositories; a private one fails, saying that
 Git had no credential.
 
-## Migrating from `github-release` variables
-
-> **Breaking change:** the `github-release` dynamic variable, with its
-> `github-url` and `timeout` fields, is gone, from `[vars]` and from `cases`
-> alike. A manifest that writes one fails to load with an unknown-field error.
-> Replace it with a `release` source.
-
-Before, a variable held the latest tag, and a template built the URL from it:
-
-```toml
-[vars.fzf_tag]
-github-release = "junegunn/fzf"
-cache = "1d"
-
-[remotes.fzf]
-type = "archive"
-url = "https://github.com/junegunn/fzf/releases/download/${fzf_tag}/fzf-${fzf_tag.substring(1)}-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz"
-```
-
-After, the remote names the release, and a glob stands for the version in the
-asset's name:
-
-```toml
-[remotes.fzf]
-type = "archive"
-release = { repo = "junegunn/fzf", asset = "fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz" }
-```
-
-Delete the variable along with the URL. The rest maps across as follows:
-
-- **The tag itself.** No variable holds the tag any longer, so a template that
-  read it elsewhere, such as in a `run` command, a condition, or a
-  `fetch-file` URL, has no replacement. A [`command`
-  variable](../variables.md#command-declarations) can ask for it, such as with
-  the GitHub CLI.
-- **`cache`.** A release is resolved again after a day; see
-  [resolving a release](../remotes.md#resolving-a-release). To check sooner,
-  use `sync --refresh-remotes`, not `--refresh-vars`.
-- **A pin on one machine.** `vars set fzf_tag v0.65.2` used to pin one machine
-  while the others followed the latest. A `tag` pins every machine that reads
-  it, so pin in the manifest, or keep the pinned remote behind a
-  [condition](../remotes.md#a-remotes-condition).
-- **`github-url`.** Declare the GitHub Enterprise Server host as a
-  [forge](#private-repositories-and-other-forges). Private repositories now
-  work, through Git's credential helpers.
-- **Verification.** The asset is now checked against GitHub's digest; a
-  `sha256` that matched one release still works beside a `tag`.
-
-Tags the variables captured stay in `dynamic-vars.toml`, where nothing reads
-them; delete them or leave them.
-
 ## Caveats
 
 - "Latest" skips drafts and prereleases, and nothing yet follows a prerelease.

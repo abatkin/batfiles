@@ -100,3 +100,71 @@ An inclusion can pass static values through `vars = { profile = "work" }`.
 Included dynamic commands are disabled unless the leaf explicitly sets
 `allow-dynamic-vars = true` on the Git remote. See
 [inclusion variables](../actions/include-remote.md#variables-for-one-inclusion).
+
+## Hand data to an inclusion
+
+An included manifest uses its own [`[data]`](../variables.md#data), as it does
+when it is synced alone. Replace whole top-level keys of it with values written
+in the inclusion, under `data`, or with your leaf's own, named in `pass-data`:
+
+```toml
+[data]
+models = { best = ["model-a"], worst = ["model-d"] }
+
+[remotes.shared]
+type = "git"
+url = "https://git.example.com/team/dotfiles.git"
+
+[[actions]]
+type = "include-remote"
+id = "team"
+remote = "shared"
+pass-data = ["models"]
+data = { packages = ["git", "curl"] }
+```
+
+A passed key has the value your leaf reads, so a machine that replaces `models`
+in its `data.toml` passes its replacement. Nothing else in `data.toml` reaches
+the inclusion. A key in `pass-data` that your leaf does not have is an error, and
+so is one named in both fields. See
+[data for one inclusion](../actions/include-remote.md#data-for-one-inclusion).
+
+**Your leaf's variables are not held back like this.** Every inclusion can read
+all of them. A variable built from something private, such as
+`token = "${env.API_TOKEN}"` or `path = "${data.private['path']}"`, gives that
+text to each repository you include, which can
+[send it elsewhere](../actions/include-remote.md#templates-and-the-host-environment).
+
+The [coding-agents sample](https://github.com/batfiles-samples/coding-agents#include-it-from-another-repository)
+includes one repository with its own data, with literal data, and with passed
+data, so you can compare the results.
+
+## Use a remote's template
+
+A `template` action in your leaf can render a file from a remote:
+
+```toml
+[remotes.shared]
+type = "git"
+url = "https://git.example.com/team/dotfiles.git"
+ref = "main"
+
+[[actions]]
+type = "template"
+id = "team-shell"
+source = "@shared/templates/shell.tmpl"
+dest = "~/.config/team/shell.conf"
+```
+
+What the template can read depends on which manifest declares the *action*, not
+on where the file is from:
+
+| Action declared in | The template reads |
+| --- | --- |
+| Your leaf, as here | Everything your leaf can: its variables, all its data with this machine's `data.toml`, and the environment |
+| The included manifest | The inclusion's variables, your leaf's among them, and the inclusion's data. The environment only if you set `allow-env-templates = true` on the remote. |
+
+So use a remote's file this way only if you trust the repository. A later update
+of the remote can change what the template reads and writes into the file; set
+`ref` to a commit to review updates before you take them. See
+[what a template can read](../actions/template.md#what-a-template-can-read).

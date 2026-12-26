@@ -96,10 +96,7 @@ again; it takes the next number.
 
 ### A stable release
 
-1. Remove each `**Unreleased:**` label from the published documentation, as
-   [authoring](../docs/contributing/authoring.md#links-and-examples) describes;
-   `dist:tag` refuses a stable tag while any remain. Merge the work, with
-   `Cargo.toml` at `X.Y.Z`, into `main`.
+1. Merge the work, with `Cargo.toml` at `X.Y.Z`, into `main`.
 2. Tag the merged commit and push the tag:
 
    ```sh

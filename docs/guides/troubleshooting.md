@@ -61,6 +61,60 @@ move the chosen backup back to its original name. Disable or change the action
 first if the next synchronization would otherwise replace it again. Batfiles
 never automatically deletes backups.
 
+## An edit to an installed file was undone
+
+The file's action has a [trigger](content.md#choose-when-a-file-is-checked) other
+than `missing`, or is an `edit-config` that assigns the setting you changed. Your
+version is in the backup beside the file. To keep local edits, change the value
+in the repository, or use `trigger = "missing"`.
+
+Actions with `once`, `every`, and `after` triggers also run again if
+[`runs.toml`](../state.md#runstoml-action-history) was deleted.
+
+## A settings file was not edited
+
+[`edit-config`](../actions/edit-config.md#formats) changes nothing when it cannot
+be sure of the result. The error names the line or setting:
+
+| Problem | What to do |
+| --- | --- |
+| A `.json` file has comments or trailing commas | Set `format = "jsonc"` on the action |
+| The file is malformed or empty | Correct it, or restore a backup. An empty JSON file needs at least `{}`. |
+| The destination is a symlink | Name the file it leads to in `dest`, or remove the link |
+| Something on the way to the setting is not an object, such as `null` | Remove or correct it in the file |
+| TOML dotted keys, such as `server.port = 1`, write a table you assign whole | Assign the keys inside it by their own paths, or give the table a `[server]` header |
+| YAML has an anchor, alias, tag, or merge key | Write the values out, or manage that file whole |
+| The file changed while batfiles was working | Close the program that writes it, and sync again |
+
+## A template or expression has no entry for a key
+
+```text
+a dictionary has no entry for the key looked up in it
+```
+
+An expression such as `data.models[MODEL_PROFILE]` chose a key the table does not
+have. Check the variable, and then whether this machine's `data.toml` replaces
+the table: it replaces whole top-level keys, so entries it leaves out are gone.
+
+```sh
+batfiles vars list
+batfiles vars eval '${data.models[MODEL_PROFILE].length}'
+```
+
+The first shows the variable's value and where it came from. The second prints
+how many entries the chosen list has, or the same error.
+
+`--var` lasts for one command, so neither shows a value the failing command was
+given that way. Repeat the option to look up the same key:
+
+```sh
+batfiles vars eval '${data.models[MODEL_PROFILE].length}' --var MODEL_PROFILE=worst
+```
+
+`vars list` does not take `--var`.
+
+See [replace the lists on one machine](settings.md#replace-the-lists-on-one-machine).
+
 ## The preview says its plan is partial
 
 An included remote has not been materialized, so its actions cannot be read.

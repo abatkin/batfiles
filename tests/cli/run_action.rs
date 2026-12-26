@@ -454,50 +454,6 @@ dest-dir = "~/.plugins"
     assert_eq!(count(&tree, "ran"), 2);
 }
 
-#[test]
-fn an_earlier_runs_toml_keeps_its_successes_and_its_pending_firings() {
-    let tree = leaf(&format!(
-        "{}\n{}\n{}",
-        one_run(
-            "pending",
-            r#""echo pending >> ran""#,
-            r#"{ every = "24h" }"#
-        ),
-        one_run("settled", r#""echo settled >> ran""#, r#""once""#),
-        one_run(
-            "waiting",
-            r#""echo waiting >> ran""#,
-            r#"{ after = "settled" }"#
-        ),
-    ));
-    let now = Timestamp::now();
-    write_runs(
-        &tree,
-        &format!(
-            "[pending]\nlast-success = \"{now}\"\npending = true\n\n\
-             [settled]\nlast-success = \"{now}\"\n\n\
-             [waiting]\nlast-success = \"{now}\"\npending = true\n"
-        ),
-    );
-    ok(&tree, &["sync"]);
-    assert_eq!(
-        fs::read_to_string(tree.path("repo/ran")).expect("the marker"),
-        "waiting\n",
-        "only the pending `after` command ran"
-    );
-    let document = runs_document(&tree);
-    assert!(
-        document.starts_with("generation = 1\n")
-            && document.contains(&format!(
-                "[actions.settled]\nlast-success = \"{now}\"\nsuccess-generation = 0\n"
-            ))
-            && !document.contains("pending = "),
-        "{document}"
-    );
-    ok(&tree, &["sync"]);
-    assert_eq!(count(&tree, "ran"), 1);
-}
-
 /// A remote holding `manifest`, declared with `fields` and included as `corp`, ahead of the
 /// leaf's `actions`.
 fn including(manifest: &str, fields: &str, actions: &str) -> (BareRepo, Tree) {
@@ -847,10 +803,7 @@ fn templates_resolve_only_when_the_command_runs() {
         ),
         one_run("done", r#""echo ${missing}""#, r#""once""#),
     ));
-    write_runs(
-        &tree,
-        &format!("[done]\nlast-success = \"{}\"\n", Timestamp::now()),
-    );
+    write_runs(&tree, &succeeded(&["done"], Timestamp::now()));
     ok(&tree, &["sync"]);
     assert_eq!(
         fs::read_to_string(tree.path("repo/ran")).expect("ran"),

@@ -312,9 +312,6 @@ entries.
 
 ## Data
 
-**Unreleased:** `[data]`, `data.toml`, and an inclusion's `data` and `pass-data`
-require a build newer than 0.2.0.
-
 `[data]` holds structured values: lists, tables, numbers, and booleans, where a
 [variable](#variables) holds one string. Every [expression](#the-expression)
 reads them under the name `data`:
@@ -525,8 +522,6 @@ No other field is a template. The file a `template` action's `source` names is a
 `${...}` around it, which may also give a list or dictionary.
 
 ### Template files
-
-**Unreleased:** template files require a build newer than 0.2.0.
 
 The file a [`template`](actions/template.md#template) action renders takes the
 same `${...}` as a field, in the same scope, and these besides:

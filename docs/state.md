@@ -9,7 +9,7 @@ and defaults are defined by [location precedence](environment.md#location-select
 | [`disabled.toml`](#disabledtoml-disabled-actions-and-groups) | Config | Persistent action/group choices | Clears choices |
 | [`vars.toml`](#varstoml-machine-local-variables) | Config | Machine variable values | Clears values |
 | [`data.toml`](#datatoml-machine-local-data) | Config | Machine data values | Clears values |
-| [`dynamic-vars.toml`](#dynamic-varstoml-dynamic-variable-cache) | Cache | Captured command results and release tags | Yes; regenerated |
+| [`dynamic-vars.toml`](#dynamic-varstoml-dynamic-variable-cache) | Cache | Captured command results | Yes; regenerated |
 | [`releases.toml`](#releasestoml-release-cache) | Cache | Saved release resolutions | Yes; resolved again |
 | [`run.lock`](#run-lock) | Cache | Empty advisory-lock file | Only while no run is active |
 | [`runs.toml`](#runstoml-action-history) | State | When actions and remotes last changed, and when each action with a stateful [trigger](triggers.md#triggers) last succeeded | Yes; those actions are due again and `every` intervals restart |
@@ -336,11 +336,9 @@ not be asked.
 ### Lifecycle
 
 A missing file is an empty cache. A run that resolves no release remotes
-leaves the file untouched. Batfiles writes the file when a forge answers
-or when it reads a legacy `download` string on a payload or checksum
-asset. It ignores the string and drops all such fields on save, even when
-reusing a fresh entry. The [release resolution rules](remotes.md#resolving-a-release)
-determine when a dry run updates an entry or keeps its original `resolved-at`.
+leaves the file untouched. Batfiles writes the file when a forge answers.
+The [release resolution rules](remotes.md#resolving-a-release) determine when a
+dry run updates an entry or keeps its original `resolved-at`.
 
 A remote whose materialization fails keeps the entries it had before the run,
 so a later run does not fall back on the failed replacement. Only writing the
@@ -390,11 +388,11 @@ last-changed = 12
 | Record field | Type | Meaning |
 | --- | --- | --- |
 | `last-changed` | non-negative integer | The generation of the last run in which the action or remote changed. Absent means never. |
-| `last-success` | RFC 3339 string or offset datetime | Actions only: when the action last succeeded. Absent means never. |
+| `last-success` | RFC 3339 timestamp string | Actions only: when the action last succeeded. Absent means never. |
 | `success-generation` | non-negative integer | Actions only: the generation of that success. Absent means `after` treats the action as never having succeeded. |
 
 Every record field is optional. Unknown fields, keys that are not addresses or
-IDs, and datetimes without an offset are invalid.
+IDs, and times written as anything but such a string are invalid.
 
 Only an action or remote with an ID gets a record. A child an inclusion
 contributes is recorded under its qualified address, and its change is also
@@ -423,25 +421,6 @@ its inclusion's.
   triggers are due again, since none has succeeded, and `every` intervals
   restart. A file action among them then compares its destination, so it can
   back up and replace local edits.
-
-### The earlier layout
-
-A document without a top-level `generation` value is read in the earlier
-layout, which keyed `run` actions directly by address:
-
-```toml
-[mise-install]
-last-success = "2026-06-19T12:00:00Z"
-
-["corp.rebuild-cache"]
-last-success = "2026-06-18T08:00:00Z"
-pending = true
-```
-
-It is read as generation 0. Its successes keep their times, and count as
-generation 0 for `after`, which has no change older than them. An entry with
-`pending = true` keeps its time but no generation, so an `after` command runs
-once more. The next save writes the current layout.
 
 ## Materialization stamps
 

@@ -1,7 +1,5 @@
 # `edit-config`
 
-**Unreleased:** `edit-config` actions require a build newer than 0.2.0.
-
 Declares the values of chosen settings in one JSON, JSONC, TOML, or YAML file,
 and leaves the rest of the file to you and the programs that write it.
 
