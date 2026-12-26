@@ -62,7 +62,7 @@ pub(crate) struct GlobalOptions {
     #[arg(long, global = true, value_name = "PATH")]
     pub home_dir: Option<PathBuf>,
 
-    /// Select the directory holding vars.toml and disabled.toml [default: XDG config]
+    /// Select the directory holding vars.toml, data.toml, and disabled.toml [default: XDG config]
     #[arg(long, global = true, value_name = "PATH")]
     pub config_dir: Option<PathBuf>,
 

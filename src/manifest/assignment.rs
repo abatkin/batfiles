@@ -1,0 +1,91 @@
+//! What an [`edit-config`](../../docs/actions/edit-config.md) action declares: the format of the
+//! file it edits, and the values it assigns there.
+
+use std::fmt;
+use std::path::Path;
+
+use serde::Deserialize;
+
+use crate::manifest::data::DataValue;
+use crate::manifest::template::typed::TypedExpression;
+use crate::output::quoted_value;
+
+/// A structured file format whose values can be assigned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ConfigFormat {
+    Json,
+    /// JSON with `//` and `/* */` comments and trailing commas.
+    Jsonc,
+    Toml,
+    Yaml,
+}
+
+impl ConfigFormat {
+    /// The format `path`'s extension names, in any case.
+    pub fn of(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        match extension.as_str() {
+            "json" => Some(Self::Json),
+            "jsonc" => Some(Self::Jsonc),
+            "toml" => Some(Self::Toml),
+            "yaml" | "yml" => Some(Self::Yaml),
+            _ => None,
+        }
+    }
+}
+
+/// The format's name, as a message writes it.
+impl fmt::Display for ConfigFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Json => "JSON",
+            Self::Jsonc => "JSONC",
+            Self::Toml => "TOML",
+            Self::Yaml => "YAML",
+        })
+    }
+}
+
+/// One entry of `[[actions.values]]`. A validated one has a nonempty path and writes exactly one
+/// of `value` and `expression`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) struct Assignment {
+    /// The object keys that lead from the top of the file to the value, each one literal.
+    pub path: ConfigPath,
+    /// The value itself. `${...}` in a string is not a template.
+    pub value: Option<DataValue>,
+    /// An expression for the value, evaluated only when the value is needed.
+    pub expression: Option<TypedExpression>,
+}
+
+/// Object keys leading to a value. Displays as an array, so that a key holding a `.` is not
+/// mistaken for two.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct ConfigPath(Vec<String>);
+
+impl ConfigPath {
+    pub fn keys(&self) -> &[String] {
+        &self.0
+    }
+
+    /// Whether this path names `other`'s value or an object that holds it.
+    pub fn leads_to(&self, other: &Self) -> bool {
+        other.0.starts_with(&self.0)
+    }
+}
+
+impl From<&[String]> for ConfigPath {
+    fn from(keys: &[String]) -> Self {
+        Self(keys.to_vec())
+    }
+}
+
+impl fmt::Display for ConfigPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys: Vec<String> = self.0.iter().map(|key| quoted_value(key)).collect();
+        write!(f, "[{}]", keys.join(", "))
+    }
+}

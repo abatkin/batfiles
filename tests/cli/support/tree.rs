@@ -151,6 +151,11 @@ impl Tree {
         fs::write(self.machine_vars(), document).expect("a vars document");
     }
 
+    /// Put a machine-local `data.toml` in place verbatim.
+    pub(crate) fn write_machine_data(&self, document: &str) {
+        fs::write(self.path("config").join("data.toml"), document).expect("a data document");
+    }
+
     /// The names in the cache root, sorted.
     #[cfg(unix)]
     pub(crate) fn cache_entries(&self) -> Vec<String> {

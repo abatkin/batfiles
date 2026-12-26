@@ -5,7 +5,7 @@ to insert values into [manifest fields](#template-fields). For a worked
 example, see [Configure a machine](guides/machines.md).
 
 [Variables](#variables) · [Dynamic variables](#dynamic-variables) ·
-[Cases](#variables-chosen-by-case) · [Conditions](#conditions) ·
+[Cases](#variables-chosen-by-case) · [Data](#data) · [Conditions](#conditions) ·
 [Expressions](#the-expression) · [Identifiers](#identifiers) · [Templates](#templates)
 
 ## Variables
@@ -310,6 +310,80 @@ captures again even after another case captured the same command.
 [`vars refresh <name>`](commands/vars.md#vars-refresh) marks every case's
 entries.
 
+## Data
+
+`[data]` holds structured values: lists, tables, numbers, and booleans, where a
+[variable](#variables) holds one string. Every [expression](#the-expression)
+reads them under the name `data`:
+
+```toml
+[data]
+models = ["model-a", "model-b"]
+debug = false
+timeout = 30
+
+[[data.providers]]
+name = "local"
+enabled = true
+models = ["model-a"]
+
+[[actions]]
+type = "create-dir"
+dest = "~/.cache/${data.providers[0]['name']}"
+when = "data.models.contains('model-a')"
+```
+
+A value is a string, a boolean, a signed 64-bit integer, a finite float, or an
+array or table of these, nested to any depth TOML allows. Empty arrays and
+tables are kept. A date, a time, `nan`, or `inf` anywhere in it is a load error
+naming its key. Data is literal: `"${env.TOKEN}"` in it is that text, not a
+[template](#templates), and it takes no commands or cases.
+
+This machine's `data.toml` and an inclusion can replace a top-level key; see
+[data precedence](environment.md#data-precedence).
+
+### Reading data
+
+| Expression | Reads |
+| --- | --- |
+| `data.models`, `data["models"]`, `data[name]` | A top-level key: by name, quoted, or as the string an expression gives |
+| `data.models[0]` | An array's item, counted from 0 |
+| `data.providers[0]["name"]` | A nested table's entry, always by a key in brackets |
+| `data.models.length`, `data.models.contains("model-a")` | A property or method of an array |
+
+After the first name, `.` reaches an array's or a table's own properties and
+methods, so `data.providers[0].name` fails evaluation and
+`data.providers[0]["name"]` reads the entry. The methods are
+[Simple Expressions'](https://github.com/abatkin/expressions-rs).
+
+A key that is missing fails evaluation where it is read; there is no reading it
+as empty, as `vars.<name>` does. A `[data]` key is never a variable: `models`
+alone is the variable of that name. An array, a table, or `data` itself has no
+[truth value](#truthiness) and cannot be written into a template's text.
+
+### Choosing data with a variable
+
+A variable can choose between entries, and is then overridden like any other:
+
+```toml
+[vars.MODEL_PROFILE]
+cases = [
+  { when = "facts.arch == 'aarch64'", value = "lightweight" },
+  { value = "standard" },
+]
+
+[data.models]
+lightweight = ["model-a", "model-b"]
+standard = ["model-a", "model-b", "model-c"]
+experimental = ["model-d", "model-e"]
+```
+
+`data.models[MODEL_PROFILE]` is the chosen list. `batfiles vars set
+MODEL_PROFILE experimental`, `BATFILES_VAR_MODEL_PROFILE`, or
+`--var MODEL_PROFILE=experimental` chooses another. Only `MODEL_PROFILE` is a
+variable here, so only it affects
+[the order values are evaluated in](#when-a-template-is-evaluated).
+
 ## Conditions
 
 Actions, clone-list entries, remotes, and default-disabled candidates may carry
@@ -342,7 +416,8 @@ in the expression.
 User variables are string-valued bare identifiers. Reserved namespaces
 [`facts`](environment.md#host-facts),
 [`env`](environment.md#host-environment), and `vars` also return
-strings. Use member syntax for identifier-compatible keys (`facts.os`) or
+strings, while [`data`](#data) returns values of any type it holds. Use member
+syntax for identifier-compatible keys (`facts.os`) or
 index syntax for any key (`env["XDG_CURRENT_DESKTOP"]`). `vars` is always
 followed by a name; see [identifiers](#identifiers).
 
@@ -353,6 +428,7 @@ followed by a name; see [identifiers](#identifiers).
 | Bare user variable | Its string value, including empty | Evaluation error | Evaluation error |
 | `vars.<name>` | Same user value | Empty string | Empty string |
 | `facts.<key>`, `env.<key>` | Host value | | Empty string |
+| [`data.<key>`](#reading-data) | Its value, of any type | | Evaluation error |
 
 Use a bare identifier to catch undeclared names, or `vars` for optional ones:
 
@@ -375,8 +451,8 @@ among variables, name each candidate in a dictionary:
 pick = "${ {'a': vars.opt_a, 'b': vars.opt_b}[which] }"
 ```
 
-`env` and `facts` accept any index that evaluates to a string, including a
-computed one (`env[name]`); an integer index fails evaluation.
+`env`, `facts`, and `data` accept any index that evaluates to a string,
+including a computed one (`env[name]`); an integer index fails evaluation.
 [Precedence](environment.md#variable-precedence) chooses each user value.
 
 ### Truthiness
@@ -432,7 +508,7 @@ decompress = true
 | [`file`](remotes.md#file) and [`archive`](remotes.md#archive) remotes | `url`, `sha256`; a `release` table's `repo`, `tag`, `asset`, `libc`, `glibc-min`, and `checksums` |
 | [`fetch-file`](actions/fetch-file.md#fetch-file), [`fetch-archive`](actions/fetch-archive.md#fetch-archive) | `source`, `dest`, `sha256` |
 | [`git-clone`](actions/git-clone.md#git-clone) | `source`, `dest`, `ref` |
-| [`symlink`](actions/symlink.md#symlink), [`copy`](actions/copy.md#copy), [`create-dir`](actions/create-dir.md#create-dir) | `dest` |
+| [`symlink`](actions/symlink.md#symlink), [`copy`](actions/copy.md#copy), [`template`](actions/template.md#template), [`edit-config`](actions/edit-config.md#edit-config), [`create-dir`](actions/create-dir.md#create-dir) | `dest` |
 | [`symlink-dir`](actions/symlink-dir.md#symlink-dir), [`copy-dir`](actions/copy-dir.md#copy-dir), [`git-clone-list`](actions/git-clone-list.md#git-clone-list) | `dest-dir` |
 | [`run`](actions/run.md#run) | `command`: the shell string, or each list element; `cwd`; each `env` value |
 | [`[vars]`](#variables) | Every string value |
@@ -440,7 +516,50 @@ decompress = true
 | [Dynamic variable](#templated-fields) | `command`: the shell string, or each list element |
 | [Case](#variables-chosen-by-case) | `value`; a `command` case's `command`, as for a dynamic variable |
 
-No other field is a template.
+No other field is a template. The file a `template` action's `source` names is a
+[template file](#template-files), which can do more. An `edit-config` assignment's
+[`expression`](actions/edit-config.md#assignments) is an expression without
+`${...}` around it, which may also give a list or dictionary.
+
+### Template files
+
+The file a [`template`](actions/template.md#template) action renders takes the
+same `${...}` as a field, in the same scope, and these besides:
+
+| Syntax | Meaning |
+| --- | --- |
+| `{% if x %}`, `{% elif y %}`, `{% else %}`, `{% endif %}` | Write the first branch whose expression is [true](#truthiness), as a condition would read it |
+| `{% for item in list %}`, `{% endfor %}` | Write the body once for each item of a list |
+| `{% for i, item in list %}` | The same, with the item's position, counted from 0 |
+| `{% for key, value in table %}` | Write the body once for each entry of a table, in key order |
+| `{# ... #}` | A comment, which may span lines |
+| `$${`, `{%%`, `{##` | A literal `${`, `{%`, `{#` |
+
+```text
+{% if work %}
+proxy = ${data.proxies["work"]}
+{% endif %}
+{% for name, port in data.ports %}
+${name} = ${port}
+{% endfor %}
+```
+
+- A directive or comment alone on its line, apart from spaces and tabs, removes
+  the whole line. All other text is written as it is: line endings, a missing
+  final newline, and a byte-order mark at the start included. Nothing is added,
+  and a file that renders to nothing is empty.
+- A loop's names hide variables and namespaces of the same name inside its body
+  only.
+- A branch that is not taken, and a loop over nothing, read nothing.
+- A value that is written is never read as a template again.
+
+Blocks may nest 256 deep, and one file may run 100,000 loop iterations and
+produce 16 MiB of text. The last limit covers the result only: it bounds neither
+the size of the template file nor the memory one `${...}` uses while it is
+evaluated. None of these can be changed.
+
+An error names the file, line, and column, and shows no other part of the file;
+see [what errors show](#when-a-template-cannot-be-used).
 
 ### When a template is evaluated
 
@@ -448,8 +567,9 @@ A template reads what a [condition](#identifiers) on the same record reads.
 Remotes and leaf actions use the leaf's variables; an
 [inclusion's](actions/include-remote.md#variables-for-one-inclusion) actions use
 the inclusion's. A template in an included manifest, including a `[vars]` value
-it declares, reads `env` only with its remote's
-[permission](actions/include-remote.md#templates-and-the-host-environment).
+it declares and an `edit-config` expression, reads `env` only with its remote's
+[permission](actions/include-remote.md#templates-and-the-host-environment),
+however the lookup is reached; one in an operand that `&&` or `||` skips is not made.
 Each `${...}` must give a string, number, or boolean.
 
 Templates are parsed when the manifest loads, so a syntax error is a load error
@@ -469,12 +589,18 @@ Each is evaluated once, including in dry runs:
   when the scope of the manifest declaring it is built, as a `[vars]` value is;
 - a remote's when `sync` or `clone` [materializes](remotes.md#materialization) it;
 - an action's when the action is dispatched, including by
-  [`apply-action`](commands/apply-action.md#apply-action); a `run` action's only
-  when its [trigger](actions/run.md#triggers) fires.
+  [`apply-action`](commands/apply-action.md#apply-action); one with a
+  [trigger](triggers.md#triggers) only when that fires. A
+  [template file](#template-files) is parsed and evaluated then too, and only
+  [where its destination may change](actions/template.md#when-the-file-is-rendered),
+  and an `edit-config` expression only
+  [where its path may be assigned](actions/edit-config.md#when-a-value-is-assigned).
 
-Output shows resolved values, except a `run` action's command, which is shown
-as written. A literal value is checked when the manifest
-loads; a templated one is checked by the same rule once it resolves.
+Output shows resolved values, except a `run` action's command, which is shown as
+written, and a template file's text and an `edit-config` assignment's value,
+which are never shown. A literal value is
+checked when the manifest loads; a templated one is checked by the same rule
+once it resolves.
 
 Building a scope works out every variable in it, templates and
 [dynamic declarations](#dynamic-variables) alike, whether or not anything reads
@@ -551,4 +677,6 @@ error: create-dir action 2: dest "~/${nope}" cannot be evaluated at character 5:
 ```
 
 Errors never show a variable's value or anything computed from it, including
-an invalid resolved value.
+an invalid resolved value. A syntax error may quote the part of the expression
+or template it is about, as written: it can name `env.TOKEN` but never shows
+what `TOKEN` holds.

@@ -1,5 +1,5 @@
-//! Whether a `run` action's trigger fires, and the changes and successes `runs.toml` keeps for
-//! it. See [triggers](../../docs/actions/run.md#triggers).
+//! Whether an action's trigger fires, and the changes and successes `runs.toml` keeps for it. See
+//! [triggers](../../docs/triggers.md).
 
 use std::path::Path;
 use std::time::Duration;
@@ -10,7 +10,6 @@ use super::history::{ActionEntry, Generation, RecordedRuns};
 use super::record::RunRecord;
 use crate::error::Error;
 use crate::filesystem::mode::RunMode;
-use crate::manifest::actions::RunAction;
 use crate::manifest::item::{ItemAddress, ItemId};
 use crate::manifest::trigger::{AfterTarget, Trigger};
 use crate::output::Reporter;
@@ -28,9 +27,9 @@ pub(super) struct Triggers<'a> {
 /// What a trigger decided.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Verdict {
-    /// Run the command.
+    /// Dispatch the action.
     Run,
-    /// Leave the command alone, for this reason.
+    /// Pass over the action, for this reason.
     Skip(String),
     /// A dry run's `after` action that nothing has made due: it runs if one of these changes.
     IfChanged(String),
@@ -61,8 +60,8 @@ impl<'a> Triggers<'a> {
         self.history.record_action_change(address);
     }
 
-    /// Decide whether `record`, the `run` action `action`, runs its command now.
-    pub fn decide(&self, record: &RunRecord, action: &RunAction, mode: RunMode) -> Verdict {
+    /// Decide whether `record`, whose trigger is `trigger`, does its work now.
+    pub fn decide(&self, record: &RunRecord, trigger: &Trigger, mode: RunMode) -> Verdict {
         let address = record.address.as_ref();
         if self.waived.is_some() && self.waived == address {
             return Verdict::Run;
@@ -70,19 +69,19 @@ impl<'a> Triggers<'a> {
         let (entry, latest_change) = match address {
             Some(address) => (
                 self.history.action(address),
-                self.latest_change(address, &action.trigger),
+                self.latest_change(address, trigger),
             ),
             None => (ActionEntry::default(), None),
         };
         match (
             fire(
-                &action.trigger,
+                trigger,
                 &entry,
                 latest_change,
                 self.bootstrap,
                 Timestamp::now(),
             ),
-            &action.trigger,
+            trigger,
         ) {
             (Fires::Yes, _) => Verdict::Run,
             (Fires::No(_), Trigger::After(targets)) if !mode.writes() => {
@@ -109,9 +108,9 @@ impl<'a> Triggers<'a> {
             .max()
     }
 
-    /// Record that `record`'s command succeeded, if its trigger keeps state.
-    pub fn succeeded(&mut self, record: &RunRecord, action: &RunAction) {
-        if let (Some(address), true) = (record.address.as_ref(), action.trigger.keeps_state()) {
+    /// Record that `record`, whose trigger is `trigger`, succeeded, if the trigger keeps state.
+    pub fn succeeded(&mut self, record: &RunRecord, trigger: &Trigger) {
+        if let (Some(address), true) = (record.address.as_ref(), trigger.keeps_state()) {
             self.history.record_success(address, Timestamp::now());
         }
     }
@@ -142,7 +141,8 @@ fn fire(
 ) -> Fires {
     let ran = |since: Duration| Fires::No(format!("ran {}", ago(since)));
     match trigger {
-        Trigger::Always => Fires::Yes,
+        // An action that fires on `missing` keeps what occupies its destinations itself.
+        Trigger::Missing | Trigger::Always => Fires::Yes,
         Trigger::Bootstrap if bootstrap => Fires::Yes,
         Trigger::Bootstrap => Fires::No("not a bootstrap run".to_owned()),
         Trigger::Once => match entry.last_success {

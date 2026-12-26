@@ -47,7 +47,8 @@ Updates happen only when requested. See [`update`](docs/commands/update.md#updat
 
 Start with `batfiles init` in an empty directory, or explore
 [the sample repository](https://github.com/batfiles-samples/simple-dotfiles).
-A minimal repository needs a `batfiles.toml` and the files it references:
+[Another](https://github.com/batfiles-samples/coding-agents) generates one file
+and manages a single setting in a second. A minimal repository needs a `batfiles.toml` and the files it references:
 
 ```text
 dotfiles/
@@ -111,29 +112,32 @@ tested example, see [the acceptance fixture](tests/fixtures/leaf).
 
 ## Supported features
 
-Supported actions: `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `fetch-file`, `fetch-archive`, `git-clone`, `git-clone-list`, `include-remote`, `run`.
+Supported actions: `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `template`, `edit-config`, `fetch-file`, `fetch-archive`, `git-clone`, `git-clone-list`, `include-remote`, `run`.
 
 | Need | Feature |
 | --- | --- |
 | Link files or directories | `symlink`; `symlink-dir` links direct children |
 | Seed editable content | `copy`, `copy-dir`; `--refresh-content` rebuilds seeds |
+| Generate a file from variables and data | [`template`](docs/actions/template.md), with conditionals and loops |
+| Manage some settings in a file another program also writes | [`edit-config`](docs/actions/edit-config.md), for JSON, JSONC, TOML, and YAML |
+| Keep a copy, generated file, or download current, or check it once, on a schedule, or after something changes | A [`trigger`](docs/triggers.md) on `copy`, `copy-dir`, `template`, `edit-config`, `fetch-file`, or `fetch-archive` |
 | Create a directory | `create-dir` |
 | Download content | `fetch-file`, `fetch-archive`, with optional SHA-256 verification |
 | Manage repositories or plugin lists | `git-clone`, `git-clone-list` |
 | Compose repositories | `[remotes]` supplies content; `include-remote` includes actions |
-| Run a command once, on a schedule, or after something changes | `run`, with its success recorded in [`runs.toml`](docs/state.md#runstoml-run-action-history) |
+| Run a command once, on a schedule, or after something changes | `run`, with its success recorded in [`runs.toml`](docs/state.md#runstoml-action-history) |
 | Choose content per machine | Groups, persistent disables, run-only skips, variables and conditions |
 | Vary paths and URLs per machine | [Templates](docs/variables.md#templates) such as `dest = "~/.cache/${facts.os}"` |
 | Build one value from others | [`[vars]` values](docs/variables.md#variables) are templates too, such as `email = "me@${profile}.example.com"` |
 | Choose a value by condition | A variable's [`cases`](docs/variables.md#variables-chosen-by-case) take the first whose `when` holds: a string or a command |
+| Hold lists and tables, not only strings | [`[data]`](docs/variables.md#data), with whole values replaced per machine in `data.toml` and handed to an inclusion by name |
 | Check a value before relying on it | [`vars eval`](docs/commands/vars.md#vars-eval) evaluates a template against this machine; [`facts list`](docs/commands/facts.md#facts-list) prints its host facts |
 | Discover machine values | Cached [dynamic variables](docs/variables.md#dynamic-variables) |
 | Follow a project's GitHub releases | A file or archive remote's [`release`](docs/remotes.md#release-sources) installs the latest or a tagged release's asset, verified against its digest, from a public repository or, with a token from Git, a private one; see [the guide](docs/guides/releases.md) |
 
 See the [action reference](docs/repoformat.md#actions) for fields, filters, and
 examples. **Symlink actions require Unix**; executing them on Windows fails.
-Directory, copy, download, Git, and `run` actions support Windows. CI tests Linux,
-macOS, and Windows.
+All other actions support Windows. CI tests Linux, macOS, and Windows.
 
 ## Product principles
 

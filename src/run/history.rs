@@ -1,6 +1,6 @@
 //! `runs.toml`: the generation of each writing run, when each action and remote last changed,
-//! and when each stateful `run` action last succeeded.
-//! See [`docs/state.md`](../../docs/state.md#runstoml-run-action-history).
+//! and when each action whose trigger keeps state last succeeded.
+//! See [`docs/state.md`](../../docs/state.md#runstoml-action-history).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -37,10 +37,10 @@ pub(crate) struct RunHistory {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) struct ActionEntry {
-    /// When the command last exited 0. `None` means never.
+    /// When the action last succeeded. `None` means never.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_success: Option<Timestamp>,
-    /// The generation of the command's last success. `None` means `after` treats it as never
+    /// The generation of the action's last success. `None` means `after` treats it as never
     /// having succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub success_generation: Option<Generation>,
@@ -59,7 +59,7 @@ struct RemoteEntry {
 }
 
 impl ActionEntry {
-    /// How long ago the command last succeeded, as of `now`, or `None` if it never has. A success
+    /// How long ago the action last succeeded, as of `now`, or `None` if it never has. A success
     /// recorded in the future is age zero.
     pub fn age(&self, now: Timestamp) -> Option<Duration> {
         self.last_success
@@ -67,70 +67,17 @@ impl ActionEntry {
     }
 }
 
-/// The document as read: the current layout, or the earlier one, which keyed `run` actions
-/// directly by address.
-#[derive(Default, Deserialize)]
-#[serde(try_from = "toml::Table")]
-struct Stored(RunHistory);
-
-/// One action in the earlier layout.
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct EarlierEntry {
-    #[serde(default)]
-    last_success: Option<Timestamp>,
-    #[serde(default)]
-    pending: bool,
-}
-
-impl TryFrom<toml::Table> for Stored {
-    type Error = toml::de::Error;
-
-    /// Read the current layout when `generation` is a top-level value. The earlier layout holds
-    /// only tables, so a document without one is read as that.
-    fn try_from(table: toml::Table) -> Result<Self, Self::Error> {
-        let current = table
-            .get("generation")
-            .is_some_and(|value| !value.is_table());
-        let document = toml::Value::Table(table);
-        if current {
-            return document.try_into().map(Self);
-        }
-        let earlier: BTreeMap<ItemAddress, EarlierEntry> = document.try_into()?;
-        Ok(Self(RunHistory {
-            generation: 0,
-            actions: earlier
-                .into_iter()
-                .map(|(address, entry)| (address, entry.into()))
-                .collect(),
-            remotes: BTreeMap::new(),
-        }))
-    }
-}
-
-impl From<EarlierEntry> for ActionEntry {
-    /// An earlier success counts as generation 0, before any change this layout records. An
-    /// earlier pending firing keeps no generation, so `after` runs the command once more.
-    fn from(earlier: EarlierEntry) -> Self {
-        Self {
-            last_success: earlier.last_success,
-            success_generation: earlier.last_success.filter(|_| !earlier.pending).map(|_| 0),
-            last_changed: None,
-        }
-    }
-}
-
 impl RunHistory {
     /// The document's file name; the state root decides its directory.
     pub const FILE_NAME: &'static str = "runs.toml";
 
-    /// Load the document in either layout, treating a missing file as an empty one. A malformed
-    /// one fails and is left alone.
+    /// Load the document, treating a missing file as an empty one. A malformed one fails and is
+    /// left alone.
     pub fn load(path: &Path) -> Result<Self, Error> {
-        tomlfile::read_or_default::<Stored>(path).map(|stored| stored.0)
+        tomlfile::read_or_default(path)
     }
 
-    /// Rewrite the document in the current layout.
+    /// Rewrite the document.
     pub fn save(&self, path: &Path) -> Result<(), Error> {
         tomlfile::write(path, self)
     }
@@ -248,7 +195,7 @@ impl RecordedRuns {
         match self.history.save(&self.path) {
             Ok(()) => self.dirty = false,
             Err(error) => reporter.warn(&format!(
-                "{error}; this run's changes and successes are not recorded, so commands \
+                "{error}; this run's changes and successes are not recorded, so actions \
                  waiting on them may not run, and others may run again"
             )),
         }

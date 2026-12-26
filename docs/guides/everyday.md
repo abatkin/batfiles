@@ -18,9 +18,11 @@ It does not pull your own dotfiles checkout; update that with Git separately.
 Correct destinations are quiet. `-v` explains unchanged and skipped actions;
 `-vv` also shows effective variables.
 
-Symlinked files already reflect repository edits. Copied and downloaded files
-are seeds: an ordinary run keeps existing destinations. Use a deliberate
-[content refresh](../getting-started.md#change-the-starting-content) when needed.
+Symlinked files already reflect repository edits. Copied, generated, and
+downloaded files are seeds: an ordinary run keeps existing destinations, unless
+the action's [trigger](../triggers.md#what-a-due-file-action-does) says
+otherwise. Use a deliberate [content
+refresh](../getting-started.md#change-the-starting-content) when needed.
 
 Changes and diagnostics go to standard error. Data requested by commands such
 as `vars get` goes to standard output. See [output](../cmdline.md#output-streams).
@@ -72,10 +74,16 @@ what was already installed for it. To remove an action's content:
    still use it.
 2. Delete what it installed yourself. For a link, remove the link, not its
    target: `rm ~/.zshrc`, with no trailing slash for a link to a directory.
-   Check a Git checkout for unpushed work before deleting it. A copy or
-   download keeps whatever was already at its destination, so make sure the
-   file there is one batfiles installed.
-   - An action with `dest` installed exactly that path.
+   Check a Git checkout for unpushed work before deleting it. A copy,
+   generated file, or download keeps whatever was already at its destination, so
+   make sure the file there is one batfiles installed.
+   - An `edit-config` action changed some settings in a file that may hold
+     others. Remove or change those settings, and **keep the file**.
+   - A `create-dir` action may have found its directory already there, and other
+     tools may keep files in it. **Leave the directory alone** unless you know
+     batfiles created it and it is still empty; then `rmdir` removes it, and
+     refuses if anything is inside.
+   - Any other action with `dest` installed exactly that path.
    - An action with `dest-dir` (`symlink-dir`, `copy-dir`, or `git-clone-list`)
      installed separate children inside it. **Delete those children and keep
      `dest-dir` itself**: other files share it, and it can be your home
@@ -92,7 +100,8 @@ what was already installed for it. To remove an action's content:
    `<path>.batfiles-backup-<time>`, once you no longer need them.
 
 To stop using batfiles on a machine, also delete its machine state: by default
-`~/.config/batfiles` and `~/.cache/batfiles`. See [state files](../state.md).
+`~/.config/batfiles`, `~/.cache/batfiles`, and `~/.local/state/batfiles`. See
+[state files](../state.md).
 
 ## Handle existing content
 
@@ -111,7 +120,10 @@ batfiles sync --interactive
 
 The prompt offers backup and replacement, overwrite, or skip. Backups remain
 until you remove them yourself. Seeds normally keep occupied destinations;
-refreshing them opts into conflict handling. See [safety](../safety.md).
+refreshing them, or giving them another
+[trigger](content.md#choose-when-a-file-is-checked), opts into conflict handling.
+So does an `edit-config` action with a setting to change: it backs up the whole
+file. See [safety](../safety.md).
 
 A failed run may have completed earlier actions. Fix the reported cause and
 rerun; see [failure behavior](../cmdline.md#execution-failures) before assuming

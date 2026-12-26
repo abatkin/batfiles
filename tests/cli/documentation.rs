@@ -4,7 +4,7 @@ use std::fs;
 
 #[cfg(unix)]
 use super::support::{ForgeAsset, ForgeRelease, ForgeServer, Member, tarball};
-use super::support::{Tree, backup_of, stderr_of, stdout_of};
+use super::support::{Tree, backup_of, runs_toml, snapshot, stderr_of, stdout_of};
 
 /// The document's TOML examples, in order. Tests select them by position, so a guide gaining or
 /// losing an example fails here until its test is reviewed.
@@ -176,12 +176,19 @@ fn the_machine_guide_chooses_an_email_by_case_and_stops_when_work_is_undeclared(
     );
 }
 
+/// Seed, synchronized copy, private file, download, per-machine download, checkout, and a command.
+fn content_guide() -> [&'static str; 7] {
+    toml_blocks(include_str!("../../docs/guides/content.md"), 7)
+        .try_into()
+        .expect("the content guide's examples")
+}
+
 #[test]
 fn the_content_guide_examples_preview_without_network_access() {
-    let guide = toml_blocks(include_str!("../../docs/guides/content.md"), 5);
-    for example in guide {
+    for example in content_guide() {
         let tree = Tree::new();
         tree.repo_file("files/editor.toml", "theme = \"dark\"\n");
+        tree.repo_file("files/api.conf.tmpl", "os = ${facts.os}\n");
         tree.write_manifest(example);
         tree.batfiles()
             .args(["sync", "--dry-run"])
@@ -190,26 +197,334 @@ fn the_content_guide_examples_preview_without_network_access() {
     }
 }
 
+/// The content guide's table of what each trigger does to an existing file, a later edit, and a
+/// later deletion, and its two warnings: a match satisfies `once` without a change to follow, and
+/// deleting `runs.toml` makes the action due again.
+#[test]
+fn the_content_guide_says_what_each_trigger_does_to_a_local_change() {
+    let [seed, synchronized, ..] = content_guide();
+    let (source, edit) = ("theme = \"dark\"\n", "theme = \"mine\"\n");
+    let once = format!("{seed}trigger = \"once\"\n");
+    let every = format!("{seed}trigger = {{ every = \"24h\" }}\n");
+    // Whether an existing file is kept, a later edit is kept, and a deleted file stays deleted.
+    for (manifest, keeps_existing, keeps_edit, stays_deleted) in [
+        (seed, true, true, false),
+        (synchronized, false, false, false),
+        (&once, false, true, true),
+        (&every, false, true, true),
+    ] {
+        let tree = Tree::new();
+        tree.repo_file("files/editor.toml", source);
+        tree.write_manifest(manifest);
+        let dest = tree.home(".config/my-editor/settings.toml");
+        fs::create_dir_all(dest.parent().expect("a parent")).expect("a directory");
+        let after_sync = || {
+            tree.batfiles().arg("sync").assert().success();
+            fs::read_to_string(&dest).ok()
+        };
+        let kept = |keeps: bool| Some(if keeps { edit } else { source }.to_owned());
+
+        fs::write(&dest, edit).expect("an existing file");
+        assert_eq!(after_sync(), kept(keeps_existing), "{manifest}");
+        fs::write(&dest, edit).expect("a later edit");
+        assert_eq!(after_sync(), kept(keeps_edit), "{manifest}");
+        fs::write(&dest, edit).expect("an edit");
+        tree.batfiles()
+            .args(["apply-action", "--id", "editor"])
+            .assert()
+            .success();
+        let applied = fs::read_to_string(&dest).ok();
+        assert_eq!(applied, kept(keeps_existing), "{manifest}");
+        fs::remove_file(&dest).expect("a deletion");
+        let expected = (!stays_deleted).then(|| source.to_owned());
+        assert_eq!(after_sync(), expected, "{manifest}");
+    }
+
+    let tree = Tree::new();
+    let dest = tree.home(".config/my-editor/settings.toml");
+    tree.repo_file("files/editor.toml", source);
+    tree.write_manifest(&format!(
+        "{once}\n[[actions]]\ntype = \"run\"\nid = \"reload\"\ncommand = \"echo reloaded\"\n\
+         trigger = {{ after = \"editor\" }}\n"
+    ));
+    fs::create_dir_all(dest.parent().expect("a parent")).expect("a directory");
+    fs::write(&dest, source).expect("a match");
+    let sync = || stdout_of(&tree.batfiles().arg("sync").assert().success());
+    assert!(sync().contains("reloaded"), "its first success is owed");
+    fs::write(&dest, edit).expect("a local edit");
+    assert_eq!(sync(), "");
+    assert_eq!(fs::read_to_string(&dest).expect("the edit"), edit);
+    fs::remove_file(runs_toml(&tree)).expect("the action history");
+    assert!(sync().contains("reloaded"));
+    assert_eq!(fs::read_to_string(&dest).expect("the file"), source);
+    assert_eq!(fs::read_to_string(backup_of(&dest)).expect("backup"), edit);
+}
+
+/// The content guide's private files: a rendered one gets its mode, an existing one is secured
+/// only by the guide's `chmod`, and one created first keeps its own when `edit-config` edits it.
+#[cfg(unix)]
+#[test]
+fn the_content_guide_keeps_private_files_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let [_, _, private, ..] = content_guide();
+    let guide = include_str!("../../docs/guides/content.md");
+    let command = |holding: &str| {
+        guide
+            .split("```sh\n")
+            .filter_map(|rest| rest.split("```").next())
+            .find(|block| block.contains(holding))
+            .expect("the guide's command")
+    };
+    let tree = Tree::new();
+    tree.repo_file("files/api.conf.tmpl", "token = ${env.API_TOKEN}\n");
+    tree.write_manifest(&format!(
+        "{private}\n[[actions]]\ntype = \"edit-config\"\ndest = \"~/.config/my-agent/settings.json\"\n\
+         values = [{{ path = [\"theme\"], value = \"dark\" }}]\n"
+    ));
+    let succeeds = |command: &str| {
+        std::process::Command::new("sh")
+            .args(["-c", command])
+            .env("HOME", tree.path("home"))
+            .output()
+            .expect("sh")
+            .status
+            .success()
+    };
+    let mode = |path: &str| {
+        let metadata = tree.home(path).metadata().expect("an installed file");
+        metadata.permissions().mode() & 0o777
+    };
+
+    let sync = || {
+        tree.batfiles()
+            .env("API_TOKEN", "placeholder")
+            .arg("sync")
+            .assert()
+            .success();
+    };
+
+    let create = command("umask 077");
+    assert!(succeeds(create));
+    sync();
+    let api = ".config/my-tool/api.conf";
+    assert_eq!(mode(api), 0o600);
+    fs::write(tree.home(api), "token = edited\n").expect("a local edit");
+    fs::set_permissions(tree.home(api), fs::Permissions::from_mode(0o644)).expect("a mode");
+    sync();
+    assert_eq!(mode(api), 0o644, "`mode` changed a file the action keeps");
+    assert!(succeeds(command("chmod 600")));
+    sync();
+    assert_eq!(mode(api), 0o600);
+    assert_eq!(
+        fs::read_to_string(tree.home(api)).expect("the edit"),
+        "token = edited\n"
+    );
+
+    // With `always`, `chmod` protects the backup but does not keep the edit in place.
+    let manifest = tree.path("repo/batfiles.toml");
+    let kept = fs::read_to_string(&manifest).expect("the manifest");
+    let always = kept.replacen(
+        "mode = \"0600\"",
+        "mode = \"0600\"\ntrigger = \"always\"",
+        1,
+    );
+    assert_ne!(always, kept);
+    fs::write(&manifest, always).expect("the manifest");
+    sync();
+    let backup = backup_of(&tree.home(api));
+    let rendered = fs::read_to_string(tree.home(api)).expect("the rendered file");
+    assert_eq!(rendered, "token = placeholder\n");
+    assert_eq!(
+        fs::read_to_string(&backup).expect("the backup"),
+        "token = edited\n"
+    );
+    let metadata = backup.metadata().expect("the backup");
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+
+    let settings = tree.home(".config/my-agent/settings.json");
+    assert_eq!(mode(".config/my-agent/settings.json"), 0o600);
+    let edited = fs::read_to_string(&settings).expect("the settings");
+    assert!(edited.contains("\"theme\": \"dark\""), "{edited}");
+    assert!(!succeeds(create), "the command replaced an existing file");
+    assert_eq!(fs::read_to_string(&settings).expect("settings"), edited);
+}
+
+/// The settings guide's own commands, in its order, with its manifest, template, diff, and error,
+/// whichever list the machine's processor would pick.
+#[test]
+fn the_settings_guide_keeps_one_list_in_two_files() {
+    let document = include_str!("../../docs/guides/settings.md");
+    let [declarations, actions, machine_data] = toml_blocks(document, 3)
+        .try_into()
+        .expect("the settings guide's examples");
+    let blocks = |language: &str| -> Vec<&str> {
+        document
+            .split(&format!("```{language}\n"))
+            .skip(1)
+            .map(|rest| rest.split("```").next().expect("the block's contents"))
+            .collect()
+    };
+    let template = blocks("text")[0];
+    // The guide's diff is both files: what the agent had written, and what `sync` leaves.
+    let side = |dropped: char| {
+        let lines = blocks("diff")[0]
+            .lines()
+            .filter(|line| !line.starts_with(dropped));
+        lines.fold(String::new(), |text, line| text + &line[1..] + "\n")
+    };
+    let (before, after) = (side('+'), side('-'));
+    let documented_error = document
+        .lines()
+        .find_map(|line| line.strip_prefix("error: .../agent/models.conf.tmpl "))
+        .expect("the guide's error");
+    let [apply, choose, replace, restore] = blocks("sh")
+        .try_into()
+        .expect("the settings guide's commands");
+    let commands = |block: &'static str| -> Vec<Vec<&'static str>> {
+        block
+            .lines()
+            .map(|line| {
+                let mut words = line.split_whitespace();
+                assert_eq!(words.next(), Some("batfiles"), "{line}");
+                words.collect()
+            })
+            .collect()
+    };
+
+    let condition = "facts.arch == 'aarch64'";
+    assert!(declarations.contains(condition), "{declarations}");
+    let best = "profile = best\nmodel.0 = model-a\nmodel.1 = model-b\nmodel.2 = model-c\n";
+    let worst = "profile = worst\nmodel.0 = model-d\n";
+    for (is_arm, default) in [("true", worst), ("false", best)] {
+        let tree = Tree::new();
+        tree.repo_file("agent/models.conf.tmpl", template);
+        tree.write_manifest(&format!(
+            "{}\n{actions}\n[[actions]]\ntype = \"run\"\nid = \"reload\"\n\
+             command = \"echo reloaded\"\n\
+             trigger = {{ after = [\"agent-models\", \"agent-settings\"] }}\n",
+            declarations.replace(condition, is_arm)
+        ));
+        let models = tree.home(".config/coding-agents-demo/models.conf");
+        let settings = tree.home(".config/coding-agents-demo/settings.json");
+        fs::create_dir_all(settings.parent().expect("a parent")).expect("a directory");
+        fs::write(&settings, &before).expect("the agent's settings");
+        let read = |path: &std::path::Path| fs::read_to_string(path).expect("an installed file");
+        let batfiles = |args: &[&str]| tree.batfiles().args(args).assert().success();
+        let reloads = |args: &[&str]| {
+            assert!(stdout_of(&batfiles(args)).contains("reloaded"), "{args:?}");
+        };
+
+        let [choice, preview, first, repeat] = commands(apply).try_into().expect("four commands");
+        batfiles(&choice);
+        let preview = stderr_of(&batfiles(&preview));
+        for line in [
+            "would render ",
+            "would back up ",
+            "would edit ",
+            "would assign [\"provider\", \"availableModels\"]",
+        ] {
+            assert!(preview.contains(line), "{preview}");
+        }
+        assert!(!preview.contains("model-"), "{preview}");
+        assert!(!models.exists());
+        assert_eq!(read(&settings), before);
+
+        reloads(&first);
+        assert_eq!(read(&models), best);
+        assert_eq!(read(&settings), after);
+        assert_eq!(read(&backup_of(&settings)), before);
+
+        // The agent moves to another model, which no assignment names.
+        let after = after.replace("\"model-b\",\n  \"trusted", "\"model-c\",\n  \"trusted");
+        assert!(after.contains("\"lastUsedModel\": \"model-c\""), "{after}");
+        fs::write(&settings, &after).expect("the agent's settings");
+        let installed = snapshot(&tree.path("home"));
+        let modified = |path: &std::path::Path| {
+            let metadata = path.metadata().expect("an installed file");
+            metadata.modified().expect("a modification time")
+        };
+        let times = (modified(&models), modified(&settings));
+        let repeated = batfiles(&repeat);
+        assert_eq!(stdout_of(&repeated) + &stderr_of(&repeated), "");
+        assert_eq!(snapshot(&tree.path("home")), installed);
+        assert_eq!((modified(&models), modified(&settings)), times);
+
+        let [once, saved] = commands(choose).try_into().expect("two commands");
+        reloads(&once);
+        assert_eq!(read(&models), worst);
+        assert_eq!(
+            read(&settings),
+            after.replace("[\"model-a\", \"model-b\", \"model-c\"]", "[\"model-d\"]")
+        );
+        reloads(&saved);
+        assert_eq!(read(&models), best);
+        assert_eq!(read(&settings), after);
+
+        tree.write_machine_data(machine_data);
+        let [replaced, missing] = commands(replace).try_into().expect("two commands");
+        reloads(&replaced);
+        assert_eq!(read(&models), "profile = best\nmodel.0 = model-a\n");
+        let settled = snapshot(&tree.path("home"));
+        let failure = stderr_of(&tree.batfiles().args(&missing).assert().failure());
+        assert!(failure.contains(documented_error), "{failure}");
+        assert_eq!(snapshot(&tree.path("home")), settled);
+
+        // Troubleshooting that failure: only the repeated `--var` looks up the same key.
+        let [saved, repeated] = include_str!("../../docs/guides/troubleshooting.md")
+            .lines()
+            .filter_map(|line| line.strip_prefix("batfiles vars eval "))
+            .map(|args| args.replace('\'', ""))
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("the troubleshooting guide's two lookups");
+        let eval = |args: &str| {
+            let mut command = tree.batfiles();
+            command.args(["vars", "eval"]).args(args.split(' '));
+            command.assert()
+        };
+        assert_eq!(stdout_of(&eval(&saved).success()), "1\n");
+        let failure = stderr_of(&eval(&repeated).failure());
+        assert!(
+            failure.contains("a dictionary has no entry for the key looked up in it"),
+            "{failure}"
+        );
+
+        fs::remove_file(tree.path("config/data.toml")).expect("the machine's data");
+        for command in commands(restore) {
+            batfiles(&command);
+        }
+        assert_eq!(read(&models), default);
+    }
+}
+
+/// Remote sources, an inclusion, a gated remote, data for an inclusion, and a remote's template.
+fn composition_guide() -> [&'static str; 6] {
+    toml_blocks(include_str!("../../docs/guides/composition.md"), 6)
+        .try_into()
+        .expect("the composition guide's examples")
+}
+
 #[test]
 fn the_composition_guide_uses_remote_sources_and_reports_missing_inclusions() {
-    let guide = toml_blocks(include_str!("../../docs/guides/composition.md"), 4);
+    let [remote, copy, inclusion, gated, ..] = composition_guide();
     let tree = Tree::new();
     tree.repo_file("remotes/shared/files/editor.toml", "theme = \"dark\"\n");
-    tree.write_manifest(&format!("{}\n{}", guide[0], guide[1]));
+    tree.write_manifest(&format!("{remote}\n{copy}"));
     tree.batfiles()
         .args(["sync", "--dry-run"])
         .assert()
         .success();
 
     let tree = Tree::new();
-    tree.write_manifest(&format!("{}\n{}", guide[0], guide[2]));
+    tree.write_manifest(&format!("{remote}\n{inclusion}"));
     let partial = tree
         .batfiles()
         .args(["sync", "--dry-run"])
         .assert()
         .success();
     assert!(stderr_of(&partial).contains("not materialized"));
-    tree.write_manifest(guide[3]);
+    tree.write_manifest(gated);
     let gated = tree
         .batfiles()
         .args(["sync", "--dry-run"])
@@ -218,9 +533,54 @@ fn the_composition_guide_uses_remote_sources_and_reports_missing_inclusions() {
     assert!(!stderr_of(&gated).contains("not materialized"));
 }
 
-/// Installation, override, pin, fork, private forge, and the migration's before and after.
-fn releases_guide() -> [&'static str; 7] {
-    toml_blocks(include_str!("../../docs/guides/releases.md"), 7)
+/// The composition guide's inclusion gets its literal and passed data, with this machine's
+/// replacement, and its leaf action's template reads the leaf's data and environment. The remote
+/// is already materialized, so nothing is fetched.
+#[test]
+fn the_composition_guide_hands_data_to_an_inclusion_and_a_scope_to_a_template() {
+    let [_, _, _, _, inclusion, template] = composition_guide();
+    let tree = Tree::new();
+    tree.repo_file(
+        "remotes/shared/batfiles.toml",
+        "[data]\nmodels = { best = [\"own\"] }\npackages = []\n\n[[actions]]\ntype = \"template\"\n\
+         id = \"report\"\nsource = \"report.tmpl\"\ndest = \"~/report\"\ntrigger = \"always\"\n",
+    );
+    tree.repo_file(
+        "remotes/shared/report.tmpl",
+        "${data.models[\"best\"][0]} ${data.packages.length}\n",
+    );
+    let report = || {
+        tree.batfiles()
+            .args(["apply-action", "--id", "team.report"])
+            .assert()
+            .success();
+        fs::read_to_string(tree.home("report")).expect("the included template's file")
+    };
+    tree.write_manifest(inclusion);
+    assert_eq!(report(), "model-a 2\n");
+    tree.write_machine_data("models.best = [\"machine\"]\npackages = []\n");
+    assert_eq!(report(), "machine 2\n");
+
+    tree.repo_file(
+        "remotes/shared/templates/shell.tmpl",
+        "${data.models[\"best\"][0]} ${env.TEAM_SHELL}\n",
+    );
+    tree.write_manifest(template);
+    tree.batfiles()
+        .env("TEAM_SHELL", "zsh")
+        .args(["apply-action", "--id", "team-shell"])
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(tree.home(".config/team/shell.conf")).expect("the rendered file"),
+        "machine zsh\n"
+    );
+}
+
+/// Installation, override, pin, fork, and private forge.
+#[cfg(unix)]
+fn releases_guide() -> [&'static str; 5] {
+    toml_blocks(include_str!("../../docs/guides/releases.md"), 5)
         .try_into()
         .expect("the releases guide's examples")
 }
@@ -363,7 +723,7 @@ fn the_releases_guide_installs_a_tool_and_follows_its_releases() {
     );
 }
 
-/// Replace only the introductory remote, first with the migration's Linux pattern, then a pin.
+/// Replace only the introductory remote, first with the explicit Linux pattern, then a pin.
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[test]
 fn the_releases_guide_selects_a_linux_archive_and_pins_a_tag() {
@@ -481,23 +841,4 @@ fn the_releases_guide_installs_a_private_release_with_a_token_from_git() {
     for asked in forge.asked() {
         assert_eq!(asked.authorization.as_deref(), Some(&*bearer), "{asked:?}");
     }
-}
-
-/// The releases guide's migration: the `github-release` variable it replaces is refused by name,
-/// and the remote that replaces it is the guide's own example.
-#[test]
-fn the_releases_guide_migrates_a_release_variable_to_a_release_source() {
-    let [_, pattern, _, _, _, before, after] = releases_guide();
-    assert_eq!(after, pattern);
-
-    let tree = Tree::new();
-    tree.write_manifest(before);
-    let refused = tree.batfiles().args(["vars", "list"]).assert().failure();
-    assert!(
-        stderr_of(&refused).contains("unknown field `github-release`"),
-        "{}",
-        stderr_of(&refused)
-    );
-    tree.write_manifest(after);
-    tree.batfiles().args(["vars", "list"]).assert().success();
 }

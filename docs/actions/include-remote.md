@@ -20,6 +20,8 @@ exclude-actions = ["p10k"]
 | `exclude-actions` | ID or list of IDs     |    no    | Leave out the actions named.                            |
 | `exclude-groups`  | ID or list of IDs     |    no    | Leave out the actions naming these groups.              |
 | `vars`            | map of name to string |    no    | [Values](#variables-for-one-inclusion) for what it takes. |
+| `data`            | table                 |    no    | [Data](#data-for-one-inclusion) for what it takes.      |
+| `pass-data`       | list of keys          |    no    | Leaf [data](#data-for-one-inclusion) to hand it.        |
 
 `remote` must name a Git remote in the same manifest; undeclared, file, or
 archive remotes are load errors. Multiple inclusions of one remote share its
@@ -105,6 +107,41 @@ keeps them. With leaf `email = "me@${profile}"` and `profile = "personal"`,
 overriding `profile = "work"` leaves `email` as `me@personal` in the inclusion.
 Override `email` too to change it there.
 
+## Data for one inclusion
+
+An inclusion reads its own manifest's [`[data]`](../variables.md#data). The leaf
+can replace whole top-level keys of it, with values written here and with values
+of its own:
+
+```toml
+[[actions]]
+type = "include-remote"
+id = "corp"
+remote = "corporate"
+pass-data = ["models"]
+
+[actions.data]
+packages = ["git", "curl", "jq"]
+```
+
+`data` holds literal values, under the [rules for `[data]`](../variables.md#data).
+`pass-data` names top-level keys of the leaf's data, each handed over under the
+same name with the value the leaf reads, this machine's
+[`data.toml`](../state.md#datatoml-machine-local-data) included. A name is one exact
+key: not a path into a table, a pattern, or a template.
+
+A key named twice in `pass-data`, or in both fields, is a load error. A key the
+leaf's data does not have fails the command when the inclusion opens; an
+inclusion that stays closed looks nothing up.
+
+The inclusion sees no other leaf data; see
+[data precedence](../environment.md#data-precedence). It does see the leaf's
+[variables](#variables-for-one-inclusion), so a leaf
+`token_path = "${data.private['path']}"` hands that text to every inclusion,
+whatever `pass-data` names. A remote can
+[send what it reads](#templates-and-the-host-environment) to a host it chooses,
+so keep such values out of leaf variables an untrusted remote can see.
+
 ## Variables an included remote declares
 
 An included manifest may declare its own static or dynamic `[vars]`, using the
@@ -147,14 +184,16 @@ url = "git@git.example.com:it/dotfiles.git"
 allow-env-templates = true
 ```
 
-Without it, a lookup in `env` fails the record. The remote's `[vars]` values
-are templates under the same permission: without it, one reading `env` has
-[no value](../variables.md#variables-with-no-value), so that `${x}` in a URL
+Without it, a lookup in `env` fails the record, in a [template
+file](../variables.md#template-files) or an
+[`edit-config`](edit-config.md#assignments) expression as in a field. The remote's `[vars]`
+values are templates under the same permission: without it, one reading `env`
+has [no value](../variables.md#variables-with-no-value), so that `${x}` in a URL
 cannot carry what `x = "${env.TOKEN}"` read. A dynamic declaration's
 [fields](../variables.md#templated-fields) are templates too: without the
 permission, a `command` reading `env` leaves the variable with no value, and
-nothing runs, with no warning until something reads it by its bare name; a
-field that reads no `env` works either way.
+nothing runs, with no warning until something reads it by its bare name; a field
+that reads no `env` works either way.
 
 A remote's templates can read every leaf value its inclusion keeps, and a
 download needs no permission, so a remote can write a visible leaf variable
@@ -191,14 +230,17 @@ The permission applies only to a checkout of the repository
 the remote's `url` names; see
 [permissions follow the origin](../safety.md#permissions-follow-the-origin).
 
-## Commands
+## Commands and triggers
 
 A contributed [`run`](run.md#in-an-included-manifest) action runs its command
 only if the leaf sets [`allow-commands`](../remotes.md#git) on the remote.
 Without it, the action is excluded with a warning naming the remote and the
-field, and `apply-action` naming it fails. A contributed `run` action whose
-trigger keeps state needs this inclusion to have an `id`, which its address in
-`runs.toml` begins with. An included `run` action cannot follow a remote.
+field, and `apply-action` naming it fails. Copy, template,
+`edit-config`, and fetch actions need no permission.
+
+A contributed action of any type whose [trigger](../triggers.md#triggers) keeps
+state needs this inclusion to have an `id`, which its address in `runs.toml`
+begins with. An included action cannot follow a remote.
 
 ## What an included action may not write
 

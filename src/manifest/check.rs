@@ -2,22 +2,24 @@
 //! [`Manifest::validate`](super::Manifest::validate) applies cross-record rules. See [manifest
 //! validation](../../docs/repoformat.md#reading-the-manifest).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 use thiserror::Error;
 
 use super::DeclarationName;
 use super::ReadAs;
-use super::actions::{IncludeRemoteAction, RunAction};
+use super::actions::{EditConfigAction, IncludeRemoteAction, RunAction};
 use super::remote::Remote;
 use super::trigger::{AfterTarget, Trigger};
+use crate::manifest::assignment::{ConfigFormat, ConfigPath};
 use crate::manifest::condition::{Condition, SyntaxError};
 use crate::manifest::entry_filter::{GlobFilter, Pattern};
 use crate::manifest::item::ItemId;
 use crate::manifest::repo_path::{REMOTE_PREFIX, RepoPath};
 use crate::manifest::template::TemplateString;
 use crate::manifest::vars::{CasePayload, DynamicVarSpec, VarSpec};
+use crate::output::quoted_value;
 use crate::source::fetch::{FileUrlError, file_url_path};
 use crate::vars::name::VarName;
 
@@ -226,9 +228,65 @@ pub(crate) enum ManifestError {
         value: String,
     },
 
-    /// A `run` action whose trigger keeps state, without the `id` that state is kept under.
+    /// An `edit-config` action that assigns nothing.
+    #[error("{record}: `values` is empty; an `edit-config` action assigns at least one value")]
+    NothingAssigned { record: DeclarationName },
+
+    /// An assignment to the whole of a file rather than to a value in it.
+    #[error("{record}: the `path` of value {number} is empty; a path names at least one key")]
+    AssignmentPathEmpty {
+        record: DeclarationName,
+        number: usize,
+    },
+
+    /// An assignment with both of its two forms, or neither.
     #[error(
-        "{record}: a `{trigger}` trigger records when the command last succeeded under the \
+        "{record}: the assignment to `{path}` writes {} `value` {} `expression`; it takes its \
+         value from one of them",
+        if *.both { "both" } else { "neither" },
+        if *.both { "and" } else { "nor" }
+    )]
+    AssignmentSource {
+        record: DeclarationName,
+        path: ConfigPath,
+        both: bool,
+    },
+
+    /// Two assignments to one path.
+    #[error("{record}: assigns `{path}` more than once")]
+    AssignmentRepeated {
+        record: DeclarationName,
+        path: ConfigPath,
+    },
+
+    /// An assignment to a value and another to something inside it.
+    #[error("{record}: assigns both `{outer}` and `{inner}`, which is inside it")]
+    AssignmentsOverlap {
+        record: DeclarationName,
+        outer: ConfigPath,
+        inner: ConfigPath,
+    },
+
+    /// A destination whose extension names no format, on an action that does not name one.
+    #[error(
+        "{record}: dest `{dest}` does not end in `.json`, `.jsonc`, `.toml`, `.yaml`, or `.yml`; \
+         name the file's format with `format`"
+    )]
+    FormatUnknown {
+        record: DeclarationName,
+        dest: String,
+    },
+
+    /// A `run` action triggered by a missing destination, which it does not have.
+    #[error(
+        "{record}: a `run` action has no destination that could be missing, so its trigger cannot \
+         be `missing`"
+    )]
+    MissingTriggerOnRun { record: DeclarationName },
+
+    /// An action whose trigger keeps state, without the `id` that state is kept under.
+    #[error(
+        "{record}: a `{trigger}` trigger records when the action last succeeded under the \
          action's address, so the action needs an `id`"
     )]
     StatefulTriggerWithoutId {
@@ -274,7 +332,7 @@ pub(crate) enum ManifestError {
         remote: ItemId,
     },
 
-    /// An included `run` action following a remote.
+    /// An included action following a remote.
     #[error(
         "{record}: `after` names `@{remote}`, which an included action may not do; remote \
          references belong to the leaf repository"
@@ -290,6 +348,23 @@ pub(crate) enum ManifestError {
         record: DeclarationName,
         name: VarName,
         source: Box<SyntaxError>,
+    },
+
+    /// A `pass-data` key written twice.
+    #[error("{record}: `pass-data` names {} more than once", quoted_value(.key))]
+    PassDataRepeated {
+        record: DeclarationName,
+        key: String,
+    },
+
+    /// A key an inclusion both passes from the leaf and writes itself.
+    #[error(
+        "{record}: `pass-data` names {}, which `data` also writes; an inclusion takes each key \
+         from one of them", quoted_value(.key)
+    )]
+    PassDataOverlaps {
+        record: DeclarationName,
+        key: String,
     },
 
     /// A file or archive remote that names both of its two sources, or neither.
@@ -543,16 +618,72 @@ pub(super) fn check_template(
     }
 }
 
-/// Check a `run` action: its command parses, a stateful trigger has an `id` to keep state under,
-/// and each `after` target is an action declared earlier, at `positions`, or a remote in
-/// `remotes` that a [`ReadAs::Leaf`] manifest declares.
-pub(super) fn check_run(
-    action: &RunAction,
+/// Check an `edit-config` action's format and values: each path is written once, holds no other,
+/// and has one source, whose expression parses. The format of a templated destination is known
+/// only when the action runs.
+pub(super) fn check_edit(
+    action: &EditConfigAction,
     record: &DeclarationName,
-    positions: &BTreeMap<&ItemId, usize>,
-    remotes: &BTreeMap<ItemId, Remote>,
-    read_as: ReadAs,
 ) -> Result<(), ManifestError> {
+    if let (None, Some(dest)) = (action.format, action.dest.literal())
+        && ConfigFormat::of(Path::new(dest)).is_none()
+    {
+        return Err(ManifestError::FormatUnknown {
+            record: record.clone(),
+            dest: action.dest.source().to_owned(),
+        });
+    }
+    if action.values.is_empty() {
+        return Err(ManifestError::NothingAssigned {
+            record: record.clone(),
+        });
+    }
+    for (index, assignment) in action.values.iter().enumerate() {
+        let path = &assignment.path;
+        if path.keys().is_empty() {
+            return Err(ManifestError::AssignmentPathEmpty {
+                record: record.clone(),
+                number: index + 1,
+            });
+        }
+        if assignment.value.is_some() == assignment.expression.is_some() {
+            return Err(ManifestError::AssignmentSource {
+                record: record.clone(),
+                path: path.clone(),
+                both: assignment.value.is_some(),
+            });
+        }
+        if let Some(expression) = &assignment.expression {
+            expression
+                .syntax()
+                .map_err(|error| syntax_error(record, "expression", error))?;
+        }
+        for earlier in &action.values[..index] {
+            let (outer, inner) = match earlier.path.leads_to(path) {
+                true => (&earlier.path, path),
+                false if path.leads_to(&earlier.path) => (path, &earlier.path),
+                false => continue,
+            };
+            return Err(if outer == inner {
+                ManifestError::AssignmentRepeated {
+                    record: record.clone(),
+                    path: path.clone(),
+                }
+            } else {
+                ManifestError::AssignmentsOverlap {
+                    record: record.clone(),
+                    outer: outer.clone(),
+                    inner: inner.clone(),
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Check a `run` action: its command, directory, and environment parse, and its trigger is not
+/// `missing`.
+pub(super) fn check_run(action: &RunAction, record: &DeclarationName) -> Result<(), ManifestError> {
     for part in action.command.parts() {
         check_template(part, "command", ValueRule::Text, record)?;
     }
@@ -560,18 +691,37 @@ pub(super) fn check_run(
     for value in action.env.values() {
         check_template(value, "env", ValueRule::Text, record)?;
     }
-    if action.trigger.keeps_state() && action.id.is_none() {
-        return Err(ManifestError::StatefulTriggerWithoutId {
+    if let Trigger::Missing = action.trigger {
+        return Err(ManifestError::MissingTriggerOnRun {
             record: record.clone(),
-            trigger: action.trigger.kind(),
         });
     }
-    let Trigger::After(targets) = &action.trigger else {
+    Ok(())
+}
+
+/// Check the `trigger` of the action `id`: a stateful one has an `id` to keep state under, and
+/// each `after` target is an action declared earlier, at `positions`, or a remote in `remotes`
+/// that a [`ReadAs::Leaf`] manifest declares.
+pub(super) fn check_trigger(
+    trigger: &Trigger,
+    id: Option<&ItemId>,
+    record: &DeclarationName,
+    positions: &BTreeMap<&ItemId, usize>,
+    remotes: &BTreeMap<ItemId, Remote>,
+    read_as: ReadAs,
+) -> Result<(), ManifestError> {
+    if trigger.keeps_state() && id.is_none() {
+        return Err(ManifestError::StatefulTriggerWithoutId {
+            record: record.clone(),
+            trigger: trigger.kind(),
+        });
+    }
+    let Trigger::After(targets) = trigger else {
         return Ok(());
     };
     for target in targets {
         match target {
-            AfterTarget::Action(target) if action.id.as_ref() == Some(target) => {
+            AfterTarget::Action(target) if id == Some(target) => {
                 return Err(ManifestError::AfterTargetSelf {
                     record: record.clone(),
                     target: target.clone(),
@@ -763,6 +913,30 @@ pub(super) fn check_inclusion_vars(
                 name: name.clone(),
                 source: Box::new(error.clone()),
             })?;
+    }
+    Ok(())
+}
+
+/// Check that an inclusion's `pass-data` names each key once, and none its `data` writes.
+/// Whether the leaf has the keys is decided when the inclusion opens.
+pub(super) fn check_inclusion_data(
+    action: &IncludeRemoteAction,
+    record: &DeclarationName,
+) -> Result<(), ManifestError> {
+    let mut seen = BTreeSet::new();
+    for key in &action.pass_data {
+        if !seen.insert(key) {
+            return Err(ManifestError::PassDataRepeated {
+                record: record.clone(),
+                key: key.clone(),
+            });
+        }
+        if action.data.contains(key) {
+            return Err(ManifestError::PassDataOverlaps {
+                record: record.clone(),
+                key: key.clone(),
+            });
+        }
     }
     Ok(())
 }

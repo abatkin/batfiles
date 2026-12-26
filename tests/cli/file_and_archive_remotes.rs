@@ -254,6 +254,48 @@ fn refresh_remotes_fetches_every_file_and_archive_remote_again() {
     }
 }
 
+/// The replaced archive's read-only directory must not leave it in the next replacement's way.
+#[cfg(unix)]
+#[test]
+fn an_archive_with_a_read_only_directory_can_be_replaced_repeatedly() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let server = Server::new(&[(
+        "/plugins.tar.gz",
+        Reply::Bytes(tarball(&[
+            Member::Directory("locked", 0o555),
+            Member::File("locked/plugin", 0o644, "plugin\n"),
+        ])),
+    )]);
+    let tree = Tree::new();
+    tree.write_manifest(&format!(
+        "[remotes.plugins]\ntype = \"archive\"\nurl = \"{}/plugins.tar.gz\"\n",
+        server.address()
+    ));
+    let locked = materialization(&tree, "plugins").join("locked");
+
+    tree.batfiles().arg("sync").assert().success();
+    for _ in 0..2 {
+        let assertion = tree
+            .batfiles()
+            .args(["sync", "--refresh-remotes"])
+            .assert()
+            .success();
+        let stderr = stderr_of(&assertion);
+        assert!(!stderr.contains("could not remove"), "{stderr}");
+        assert!(
+            !tree.path("repo/remotes/plugins.batfiles-old").exists(),
+            "what was replaced was left behind"
+        );
+        let mode = fs::metadata(&locked).expect("the directory").permissions();
+        assert_eq!(mode.mode() & 0o777, 0o555);
+    }
+    assert_eq!(server.requests(), 3, "not every refresh fetched");
+
+    // Restore permissions for temporary-directory cleanup.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("writable again");
+}
+
 #[test]
 fn refresh_remotes_still_refuses_what_batfiles_did_not_fetch() {
     let server = server();

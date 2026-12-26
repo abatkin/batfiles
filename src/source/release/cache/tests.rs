@@ -510,7 +510,7 @@ fn a_malformed_cache_is_refused() {
     let entry = "from = \"0000000000000000000000000000000000000000000000000000000000000000\"\n\
                  resolved-at = \"2026-12-07T12:00:00Z\"\napi = \"a\"\n\
                  repository-id = 1\nrepository = \"o/r\"\nrelease-id = 2\ntag = \"v1\"\n\
-                 payload = { id = 3, name = \"n\", size = 4, download = \"https://example.invalid/?sig=LEGACY_SECRET\" }\n";
+                 payload = { id = 3, name = \"n\", size = 4 }\n";
     for (document, expected) in [
         (
             format!("[[\"not an id\"]]\n{entry}"),
@@ -523,7 +523,10 @@ fn a_malformed_cache_is_refused() {
         (
             format!(
                 "[[tool]]\n{}",
-                entry.replace("download", "link = 1, download")
+                entry.replace(
+                    "size = 4",
+                    "size = 4, link = \"https://example.invalid/?sig=SECRET\""
+                )
             ),
             "unknown field `link`",
         ),
@@ -545,7 +548,7 @@ fn a_malformed_cache_is_refused() {
             .expect_err("the cache is refused")
             .to_string();
         assert!(message.contains(expected), "{expected}: {message}");
-        assert!(!message.contains("LEGACY_SECRET"));
+        assert!(!message.contains("SECRET"));
     }
 }
 

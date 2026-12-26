@@ -14,6 +14,13 @@ work = "false"
 profile = "personal"
 has_git = { command = ["git", "--version"], capture = "status" }
 
+# A list, which a variable cannot hold. The one template below writes a line for
+# each entry.
+[data]
+path = ["~/.local/bin", "~/bin"]
+# What the coding agent may choose from, kept as the array its settings hold.
+models = ["model-b", "model-a"]
+
 # The shell writes its history here, and writing it is what fails if the
 # directory is missing — a directory nothing else in the manifest creates.
 [[actions]]
@@ -77,6 +84,31 @@ id = "zsh-local"
 group = "shell"
 source-dir = "zsh-local"
 dest-dir = "~/.config/zsh/local"
+
+# Generated rather than seeded: the list above is the thing to edit, and every
+# sync brings the file back in line with it.
+[[actions]]
+type = "template"
+id = "zsh-path"
+group = "shell"
+source = "templates/path.zsh.tmpl"
+dest = "~/.config/zsh/path.zsh"
+trigger = "always"
+
+# The agent writes its own settings here too, so this owns two of them and leaves
+# the rest of the file to it.
+[[actions]]
+type = "edit-config"
+id = "agent-settings"
+dest = "~/.config/agent/settings.json"
+
+[[actions.values]]
+path = ["provider", "availableModels"]
+expression = "data.models"
+
+[[actions.values]]
+path = ["editor.formatOnSave"]
+value = true
 
 [[actions]]
 type = "symlink"

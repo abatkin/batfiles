@@ -3,13 +3,12 @@
 use std::borrow::Borrow;
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use thiserror::Error;
 
 /// A user-variable name matching `[A-Za-z_][A-Za-z0-9_]*`, excluding [`RESERVED`] identifiers.
 /// Deserialization validates the name; serialization writes its string value.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(try_from = "String")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub(crate) struct VarName(String);
 
 /// Why a candidate user-variable name was rejected.
@@ -21,12 +20,15 @@ pub(crate) enum VarNameError {
     )]
     Invalid,
 
-    #[error("`facts`, `env`, `vars`, `true`, and `false` are reserved by the expression language")]
+    #[error(
+        "`facts`, `env`, `vars`, `data`, `true`, and `false` are reserved by the expression \
+         language"
+    )]
     Reserved,
 }
 
 /// Reserved namespace names and boolean literals that cannot be user-variable names.
-const RESERVED: [&str; 5] = ["facts", "env", "vars", "true", "false"];
+const RESERVED: [&str; 6] = ["facts", "env", "vars", "data", "true", "false"];
 
 /// Validate variable-name syntax and reject reserved identifiers.
 fn validate(name: &str) -> Result<(), VarNameError> {
@@ -64,6 +66,16 @@ impl TryFrom<String> for VarName {
     fn try_from(name: String) -> Result<Self, Self::Error> {
         validate(&name)?;
         Ok(Self(name))
+    }
+}
+
+/// The error names the rejected name, which a document's own errors do not quote.
+impl<'de> Deserialize<'de> for VarName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        let shown = name.escape_debug().to_string();
+        Self::try_from(name)
+            .map_err(|error| de::Error::custom(format!("invalid variable name `{shown}`: {error}")))
     }
 }
 
@@ -106,7 +118,7 @@ mod tests {
     #[test]
     fn the_expression_keywords_are_reserved() {
         // Keep expected names independent of `RESERVED` to detect accidental removals.
-        for reserved in ["facts", "env", "vars", "true", "false"] {
+        for reserved in ["facts", "env", "vars", "data", "true", "false"] {
             assert_eq!(
                 checked(reserved),
                 Err(VarNameError::Reserved),
