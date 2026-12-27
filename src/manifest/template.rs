@@ -1,6 +1,9 @@
-//! Parse and evaluate [template strings](../../docs/repoformat.md#templates): manifest values
+//! Parse and evaluate [template strings](../../docs/variables.md#templates): manifest values
 //! with `${...}` expressions in them. A template is parsed when its manifest loads and evaluated
 //! against the same [`Bindings`] a condition on its record uses, only when its value is needed.
+
+pub(crate) mod file;
+pub(crate) mod typed;
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -10,16 +13,20 @@ use std::rc::Rc;
 
 use serde::Deserialize;
 use simple_expressions::evaluator::VariableResolver;
-use simple_expressions::template::{Segment, Template};
-use simple_expressions::types::error::{Error as ExpressionError, Result as ExpressionResult};
-use simple_expressions::types::expression::Expr;
+use simple_expressions::template::Template;
+use simple_expressions::types::error::{
+    Error as ExpressionError, ErrorKind, Result as ExpressionResult,
+};
 use simple_expressions::types::object::Object;
 use simple_expressions::types::value::Value;
 
 use crate::error::Error;
 use crate::manifest::check::{ValueError, ValueRule};
-use crate::manifest::condition::{Bindings, COERCIONS, EvalError, Position, SyntaxError};
+use crate::manifest::condition::{self, Bindings, COERCIONS, EvalError, Position, SyntaxError};
+use crate::manifest::data::DataValue;
 use crate::manifest::item::ItemId;
+use crate::manifest::template::file::FileTemplate;
+use crate::manifest::template::typed::TypedExpression;
 
 /// The reserved namespace of host environment variables.
 const ENV: &str = "env";
@@ -50,18 +57,15 @@ impl TemplateString {
         self.parsed.as_ref().ok().and_then(Template::as_literal)
     }
 
-    /// The root names the value's expressions read, such as `env` in `${env.HOME}`, sorted.
-    /// None if it does not parse.
-    pub fn roots(&self) -> BTreeSet<&str> {
-        let mut roots = BTreeSet::new();
-        if let Ok(template) = &self.parsed {
-            for segment in template.segments() {
-                if let Segment::Expression { expr, .. } = segment {
-                    collect_roots(expr, &mut roots);
-                }
-            }
-        }
-        roots
+    /// The variables the value's expressions read by name, such as `profile` in `${profile}`
+    /// and `x` in `${vars.x}`, sorted. `env`, `facts`, and `data` are not variables. None if it
+    /// does not parse.
+    pub fn variables(&self) -> BTreeSet<&str> {
+        self.parsed
+            .iter()
+            .flat_map(Template::references)
+            .filter_map(|reference| condition::variable(&reference))
+            .collect()
     }
 
     /// The value, evaluated against `bindings` with `env` as `env` permits, and checked
@@ -92,7 +96,7 @@ impl TemplateString {
         }
         let text = template
             .evaluate_rendered(scope, &COERCIONS, render)
-            .map_err(|error| TemplateError::from_expression(&error))?;
+            .map_err(|error| TemplateError::from_expression(&error, scope.bindings))?;
         rule.check(&text).map_err(TemplateError::Invalid)?;
         Ok(Cow::Owned(text))
     }
@@ -100,8 +104,12 @@ impl TemplateString {
 
 impl From<String> for TemplateString {
     fn from(source: String) -> Self {
-        let parsed =
-            Template::parse(&source).map_err(|error| SyntaxError::new("template", &source, &error));
+        let parsed = Template::parse(&source)
+            .map_err(|error| SyntaxError::new("template", &source, &error))
+            .and_then(|template| {
+                condition::check_vars("template", &source, template.references())?;
+                Ok(template)
+            });
         Self { source, parsed }
     }
 }
@@ -124,48 +132,12 @@ impl fmt::Debug for TemplateString {
     }
 }
 
-/// Add every variable `expr` reads to `roots`. A member name is not a variable.
-fn collect_roots<'e>(expr: &'e Expr, roots: &mut BTreeSet<&'e str>) {
-    match expr {
-        Expr::Literal(_) => {}
-        Expr::Var(name) => {
-            roots.insert(name);
-        }
-        Expr::ListLiteral(items) => items.iter().for_each(|item| collect_roots(item, roots)),
-        Expr::DictLiteral(pairs) => {
-            for (key, value) in pairs {
-                collect_roots(key, roots);
-                collect_roots(value, roots);
-            }
-        }
-        Expr::Member { object, .. } => collect_roots(object, roots),
-        Expr::Index { object, index } => {
-            collect_roots(object, roots);
-            collect_roots(index, roots);
-        }
-        Expr::Call { callee, args } => {
-            collect_roots(callee, roots);
-            args.iter().for_each(|arg| collect_roots(arg, roots));
-        }
-        Expr::Unary { expr, .. } => collect_roots(expr, roots),
-        Expr::Binary { first, rest } => {
-            collect_roots(first, roots);
-            rest.iter()
-                .for_each(|(_, operand)| collect_roots(operand, roots));
-        }
-        Expr::Power { bases, exponent } => {
-            bases.iter().for_each(|base| collect_roots(base, roots));
-            collect_roots(exponent, roots);
-        }
-    }
-}
-
 /// Render one expression's value: a string, number, or boolean. Never include a refused
 /// value, which may contain secrets.
 fn render(value: &Value) -> Result<String, ExpressionError> {
     match value {
         Value::Primitive(primitive) => Ok(primitive.as_str_lossy()),
-        Value::Object(_) => Err(ExpressionError::EvaluationFailed(NOT_SCALAR.to_owned())),
+        Value::Object(_) => Err(ErrorKind::Custom(NOT_SCALAR.to_owned()).into()),
     }
 }
 
@@ -222,11 +194,12 @@ struct DeniedEnv {
 
 impl DeniedEnv {
     fn refusal(&self) -> ExpressionError {
-        ExpressionError::EvaluationFailed(format!(
-            "reads `env`, which a template in an included manifest may do only if the leaf's \
-             `[remotes.{}]` sets `allow-env-templates = true`",
+        ErrorKind::Custom(format!(
+            "reads `env`, which a template or expression in an included manifest may do only if \
+             the leaf's `[remotes.{}]` sets `allow-env-templates = true`",
             self.remote
         ))
+        .into()
     }
 }
 
@@ -256,7 +229,8 @@ impl Object for DeniedEnv {
     }
 }
 
-/// Resolves one record's template fields, naming the record as `record` in failures.
+/// Resolves one record's template fields and expressions, naming the record as `record` in
+/// failures, and renders a template file it names in the same scope.
 pub(crate) struct Resolver<'a, 'b> {
     record: &'a str,
     scope: TemplateScope<'a, 'b>,
@@ -306,6 +280,29 @@ impl<'a, 'b> Resolver<'a, 'b> {
             .map(|value| self.field(field, value, rule))
             .transpose()
     }
+
+    /// The value of `expression`, written in `field`, reading what the record's template fields
+    /// read. Failures are [`Error::Template`].
+    pub fn value(
+        &self,
+        field: &'static str,
+        expression: &TypedExpression,
+    ) -> Result<DataValue, Error> {
+        expression
+            .evaluate(&self.scope)
+            .map_err(|source| Error::Template {
+                record: self.record.to_owned(),
+                field,
+                template: expression.source().to_owned(),
+                source: Box::new(source),
+            })
+    }
+
+    /// The text `body` renders to, reading what the record's fields read, `env` included. Fails
+    /// with [`Error::TemplateFile`], producing no text.
+    pub fn file(&self, body: &FileTemplate) -> Result<String, Error> {
+        body.render(&self.scope)
+    }
 }
 
 /// Why a template field has no usable value. Messages follow the field and its template.
@@ -324,24 +321,12 @@ pub(crate) enum TemplateError {
 }
 
 impl TemplateError {
-    fn from_expression(error: &ExpressionError) -> Self {
-        match error {
-            ExpressionError::InterpolationFailed {
-                line,
-                column,
-                error,
-                ..
-            } => Self::Evaluation {
-                position: Some(Position {
-                    line: *line,
-                    column: *column,
-                }),
-                error: EvalError::from_expression(error),
-            },
-            other => Self::Evaluation {
-                position: None,
-                error: EvalError::from_expression(other),
-            },
+    /// Classify an evaluator error raised against `bindings`, at the failing subexpression or,
+    /// for a value [`render`] refuses, its whole `${...}`.
+    fn from_expression(error: &ExpressionError, bindings: &Bindings<'_>) -> Self {
+        Self::Evaluation {
+            position: error.location().map(Position::from),
+            error: bindings.eval_error(error),
         }
     }
 }

@@ -1,9 +1,9 @@
 use super::*;
 use crate::manifest::condition::HostNamespaces;
 use crate::output::Verbosity;
+use crate::vars::data::ScopeData;
 use crate::vars::scope::VarScope;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 /// Create a reporter that suppresses informational output.
 fn quiet() -> Reporter {
@@ -96,13 +96,16 @@ fn adopt_in(
             )
         })
         .collect();
-    let variables = Rc::new(VarScope::stack(
+    let host = HostNamespaces::capture(&env([]));
+    let variables = VarScope::layered(
         values,
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
-    ));
-    let host = HostNamespaces::capture(&env([]));
+        ScopeData::default(),
+        &host,
+    )
+    .expect("literal values prime");
     let roots = machine(dir);
     let adopted = bootstrap
         .adopt(
@@ -190,7 +193,7 @@ fn a_fresh_machine_takes_the_candidates_the_repository_declared() {
         &read([], []),
         &candidates(
             "[[default-disabled.actions]]\nid = \"p10k\"\n\n\
-                 [[default-disabled.groups]]\ngroup = \"gui\"\n",
+                 [[default-disabled.groups]]\nid = \"gui\"\n",
         ),
         &[],
         &dir,

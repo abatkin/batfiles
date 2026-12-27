@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::action::edit_config::EditError;
 use crate::commands::init;
 use crate::commands::update;
-use crate::commands::vars::refresh;
 use crate::filesystem::paths::ExistingNode;
 use crate::manifest;
 use crate::manifest::clone_list;
@@ -17,7 +17,9 @@ use crate::output::quoted_value;
 use crate::release;
 use crate::source::archive;
 use crate::source::fetch;
+use crate::source::forge;
 use crate::source::git;
+use crate::source::release::{Mismatch, checksums, resolve};
 use crate::source::remotes;
 use crate::vars::name::{VarName, VarNameError};
 
@@ -60,11 +62,45 @@ pub(crate) enum Error {
         source: toml::de::Error,
     },
 
+    /// A TOML error with a position and no source excerpt.
+    #[error("invalid TOML in {} at line {line}, column {column}:\n{source}", .path.display())]
+    ParseAt {
+        path: PathBuf,
+        line: usize,
+        column: usize,
+        source: Box<toml::de::Error>,
+    },
+
     /// A document could not be serialized to TOML.
     #[error("could not serialize {}: {source}", .path.display())]
     Serialize {
         path: PathBuf,
         source: toml::ser::Error,
+    },
+
+    /// Variables whose values read each other. `chain` names them in the order the dependency
+    /// search reached them, ending with the first repeated, joined by ` -> `. `inclusion` labels
+    /// the inclusion whose scope holds the cycle, if it is not the leaf's.
+    #[error(
+        "{}variables refer to each other in a cycle: {chain}; a variable's value cannot read \
+         itself, directly or through other variables, even in an operand that && or || would \
+         skip",
+        .inclusion.as_deref().map(|label| format!("{label}: ")).unwrap_or_default()
+    )]
+    VariableCycle {
+        chain: String,
+        inclusion: Option<String>,
+    },
+
+    /// A template file that does not parse or cannot be rendered. The message of a syntax error
+    /// may quote the file; none shows a value the file read.
+    #[error("{} {problem} at line {line}, column {column}: {message}", .path.display())]
+    TemplateFile {
+        path: PathBuf,
+        problem: &'static str,
+        line: usize,
+        column: usize,
+        message: String,
     },
 
     /// A template field of a record that has no usable value.
@@ -184,16 +220,20 @@ pub(crate) enum Error {
         found: remotes::FilesystemEntryKind,
     },
 
-    /// A remote was fetched, but its ownership stamp could not be saved.
+    /// A remote was fetched and published, but its ownership stamp could not be saved, which
+    /// leaves the materialization unstamped.
     #[error(
-        "remote `{remote}` was fetched to {}, but the stamp recording it could not be \
-         written: {source}; delete {} and run sync again",
+        "remote `{remote}` was fetched to {}, but its stamp {} could not be written: {source}; \
+         sync refuses the unstamped materialization until you fix the cause, move {} aside, \
+         and run sync again",
         .path.display(),
+        .stamp.display(),
         .path.display()
     )]
     StampNotWritten {
         remote: ItemId,
         path: PathBuf,
+        stamp: PathBuf,
         source: Box<Error>,
     },
 
@@ -225,13 +265,21 @@ pub(crate) enum Error {
     )]
     CommandsNotAllowed { record: String, remote: ItemId },
 
-    /// A contributed `run` action whose trigger keeps state, from an inclusion without the `id`
+    /// A contributed action whose trigger keeps state, from an inclusion without the `id`
     /// its address needs.
     #[error(
         "{record}: its trigger records state under the action's address, which needs an `id` on \
          {inclusion}"
     )]
-    StatefulRunInUnnamedInclusion { record: String, inclusion: String },
+    StatefulTriggerInUnnamedInclusion { record: String, inclusion: String },
+
+    /// An opened inclusion passing a data key the leaf does not have.
+    #[error(
+        "{inclusion}: `pass-data` names {}, which the leaf's data does not have; add it to \
+         [data] in batfiles.toml or to data.toml",
+        quoted_value(.key)
+    )]
+    PassedDataMissing { inclusion: String, key: String },
 
     /// An included remote's materialization has no manifest.
     #[error(
@@ -269,6 +317,51 @@ pub(crate) enum Error {
         .installed.display()
     )]
     SourceInsideDestination { installed: PathBuf, dest: PathBuf },
+
+    /// A destination is the very file it would be rendered from.
+    #[error(
+        "cannot render {} into {}: they are the same file, directly or through a link; choose \
+         another `dest`, or remove the link",
+        .installed.display(),
+        .dest.display()
+    )]
+    DestinationIsSource { installed: PathBuf, dest: PathBuf },
+
+    /// A `template` source that is not a regular file.
+    #[error("cannot render {}: it is not a regular file", .path.display())]
+    TemplateNotAFile { path: PathBuf },
+
+    /// A `template` source that is not UTF-8, from the byte at `offset`, counted from 0.
+    #[error("cannot render {}: it is not UTF-8 text, from byte offset {offset}", .path.display())]
+    TemplateNotText { path: PathBuf, offset: usize },
+
+    /// A destination to edit that is a symlink, wherever it leads.
+    #[error(
+        "cannot edit {}: it is a symlink to {}; an edit replaces the file itself, so name the \
+         file the link leads to, or remove the link",
+        .path.display(),
+        .written.display()
+    )]
+    EditsSymlink { path: PathBuf, written: PathBuf },
+
+    /// A destination to edit that is not a regular file.
+    #[error("cannot edit {}: it is {found}, and only a regular file can be edited", .path.display())]
+    NotEditable { path: PathBuf, found: ExistingNode },
+
+    /// A destination whose values cannot be read or assigned. Nothing in the message shows what
+    /// the file holds.
+    #[error("cannot edit {}: {source}", .path.display())]
+    Edit {
+        path: PathBuf,
+        source: Box<EditError>,
+    },
+
+    /// A destination that another process wrote while its edit was being prepared or approved.
+    #[error(
+        "cannot edit {}: it changed after batfiles read it; run the command again",
+        .path.display()
+    )]
+    ChangedWhileEditing { path: PathBuf },
 
     /// A staging or download scratch path is already occupied.
     #[error(
@@ -363,6 +456,43 @@ pub(crate) enum Error {
         actual: String,
     },
 
+    /// A request to a forge's release API failed.
+    #[error(transparent)]
+    Forge(#[from] forge::ForgeError),
+
+    /// A forge's release, or the asset chosen from it, could not be resolved.
+    #[error(transparent)]
+    ReleaseResolve(#[from] resolve::ResolveError),
+
+    /// A release cache entry a remote's lookup reused lacks the checksum file its source names.
+    #[error(
+        "remote `{remote}`: the release cache {} resolves it without the checksum file \
+         `{checksums}` its release names; delete {} and run sync again",
+        .path.display(),
+        .path.display()
+    )]
+    ReleaseCacheIncomplete {
+        remote: ItemId,
+        path: PathBuf,
+        checksums: String,
+    },
+
+    /// A release's checksum file could not be read for its entry.
+    #[error("checksum file `{file}` of release `{tag}`: {source}")]
+    Checksums {
+        file: String,
+        tag: String,
+        source: checksums::ChecksumError,
+    },
+
+    /// A release asset is not what its evidence says.
+    #[error("asset `{asset}` of release `{tag}`: {source}")]
+    ReleaseVerify {
+        asset: String,
+        tag: String,
+        source: Mismatch,
+    },
+
     /// A Git operation failed.
     #[error(transparent)]
     Git(#[from] git::GitError),
@@ -380,11 +510,6 @@ pub(crate) enum Error {
         url: String,
         source: archive::DecompressError,
     },
-
-    // Refreshing dynamic variables.
-    /// Requested dynamic variables could not be refreshed.
-    #[error(transparent)]
-    Refresh(#[from] refresh::RefreshError),
 
     // Laying out a new repository.
     /// Initialization refused the directory or failed to initialize Git.

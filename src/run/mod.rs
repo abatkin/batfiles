@@ -30,6 +30,7 @@ use crate::manifest::actions::Action;
 use crate::manifest::condition::{Bindings, Exclusion, HostNamespaces};
 use crate::manifest::disabled::DisabledItems;
 use crate::manifest::item::{ItemAddress, ItemId};
+use crate::manifest::release::Forge;
 use crate::manifest::remote::{Remote, Tree};
 use crate::manifest::template::{EnvAccess, Resolver};
 use crate::output::Reporter;
@@ -38,7 +39,8 @@ use crate::run::clone_list::PreparedList;
 use crate::run::context::{DestinationOptions, RunContext};
 use crate::run::selection::{Disposition, Selection, Target};
 use crate::run::triggers::{Triggers, Verdict};
-use crate::source::remotes;
+use crate::source::release::cache::ReleaseCache;
+use crate::source::remotes::{self, Releases};
 use crate::vars::dynamic::{CachePolicy, DynamicVarResolver};
 use crate::vars::name::VarName;
 use crate::vars::scope::VarScope;
@@ -134,7 +136,7 @@ impl RunKind<'_> {
         }
     }
 
-    /// The address whose `run` trigger the command waives, if any.
+    /// The address whose trigger the command waives, if any.
     fn waived(&self) -> Option<&ItemAddress> {
         match self {
             Self::Apply { waived } => *waived,
@@ -341,15 +343,15 @@ fn entry_addresses<'a>(plan: &'a [PlannedRecord<'_>]) -> Vec<&'a ItemAddress> {
 /// What carrying out one step came to.
 #[derive(Default)]
 struct Outcome {
-    /// Whether the record was dispatched, including a `run` action its trigger passed over.
+    /// Whether the record was dispatched, including an action its trigger passed over.
     dispatched: bool,
     /// Whether the record changed something.
     changed: bool,
 }
 
 /// Carry out one step, whose record is read from `tree` and whose templates resolve against
-/// `bindings`, reading `env` as `env` allows. A `run` action runs only if `triggers` says so.
-/// A change, and a `run` action's success, is recorded there.
+/// `bindings`, reading `env` as `env` allows. An action with a trigger is dispatched only if
+/// `triggers` says so. A change, and such an action's success, is recorded there.
 fn execute(
     step: &Step<'_>,
     tree: Tree<&ItemId>,
@@ -371,12 +373,9 @@ fn execute(
                 dispatched: true,
                 changed: false,
             };
-            let run = match &record.action {
-                Action::Run(run) => Some(run),
-                _ => None,
-            };
-            if let Some(run) = run {
-                match triggers.decide(record, run, context.mode()) {
+            let trigger = record.action.trigger();
+            if let Some(trigger) = trigger {
+                match triggers.decide(record, trigger, context.mode()) {
                     Verdict::Run => {}
                     Verdict::Skip(reason) => {
                         reporter.detail(1, &format!("not run: {reason}"));
@@ -389,18 +388,16 @@ fn execute(
                 }
             }
             let fields = Resolver::new(&record.heading, bindings, env);
-            let changed = action::dispatch(prepared, tree, &fields, context)?;
-            if changed {
-                if let Some(run) = run {
-                    triggers.succeeded(record, run);
-                }
-                if let Some(address) = &record.address {
-                    triggers.changed(address);
-                }
+            let applied = action::dispatch(prepared, tree, &fields, context)?;
+            if let Some(trigger) = trigger.filter(|_| applied.succeeded) {
+                triggers.succeeded(record, trigger);
+            }
+            if let Some(address) = record.address.as_ref().filter(|_| applied.changed) {
+                triggers.changed(address);
             }
             Ok(Outcome {
                 dispatched: true,
-                changed,
+                changed: applied.changed,
             })
         }
     }
@@ -428,22 +425,26 @@ fn run_pipeline(
         CachePolicy::Auto
     };
     let host = HostNamespaces::capture(invocation.env);
-    let mut dynamic = DynamicVarResolver::for_run(
+    let dynamic = DynamicVarResolver::new(
         &invocation.roots.machine,
         policy,
         &manifest.remotes,
-        &host,
         reporter,
     );
-    let scope = Rc::new(VarScope::resolve(
+    let leaf = dynamic.layer(
         &manifest.vars,
-        &invocation.roots.batfiles_repo,
+        Tree::Leaf,
+        invocation.roots.batfiles_repo.clone(),
+    );
+    let scope = VarScope::resolve(
+        leaf,
+        &manifest.data,
         &invocation.roots.machine,
         invocation.env,
         invocation.vars,
-        &mut dynamic,
+        &host,
         reporter,
-    )?);
+    )?;
     // Save leaf captures even if a later phase fails.
     dynamic.save();
     scope.report(reporter);
@@ -490,12 +491,13 @@ fn run_pipeline(
         kind: &kind,
         invocation,
         remotes: &manifest.remotes,
+        forges: &manifest.forges,
         selection: &selection,
         context: &context,
         scope: &scope,
         host: &host,
     };
-    let result = loaded.run(manifest.actions, &mut dynamic, &mut triggers);
+    let result = loaded.run(manifest.actions, &dynamic, &mut triggers);
     triggers.save(reporter);
     result
 }
@@ -506,9 +508,11 @@ struct Loaded<'a> {
     invocation: &'a Invocation<'a>,
     /// The leaf's remote declarations.
     remotes: &'a BTreeMap<ItemId, Remote>,
+    /// The leaf's `[forges]`, which its release remotes may name.
+    forges: &'a BTreeMap<ItemId, Forge>,
     selection: &'a Selection<'a>,
     context: &'a RunContext<'a>,
-    /// The leaf's variables.
+    /// The leaf's variables and data.
     scope: &'a Rc<VarScope>,
     host: &'a HostNamespaces,
 }
@@ -520,13 +524,14 @@ impl Loaded<'_> {
     fn run(
         &self,
         actions: Vec<Action>,
-        dynamic: &mut DynamicVarResolver<'_>,
+        dynamic: &Rc<DynamicVarResolver>,
         triggers: &mut Triggers<'_>,
     ) -> Result<usize, Error> {
         let Self {
             kind,
             invocation,
             remotes,
+            forges,
             selection,
             context,
             scope,
@@ -537,9 +542,22 @@ impl Loaded<'_> {
 
         // Materializations must exist before opening inclusions and preparing clone lists.
         if kind.materializes() {
-            context.materialize(remotes, &bindings, kind.refreshes_remotes(), |remote| {
-                triggers.remote_changed(remote);
-            })?;
+            let mut releases = Releases::new(
+                forges,
+                host.facts(),
+                invocation
+                    .roots
+                    .machine
+                    .cache_dir
+                    .join(ReleaseCache::FILE_NAME),
+            );
+            context.materialize(
+                remotes,
+                &bindings,
+                &mut releases,
+                kind.refreshes_remotes(),
+                |remote| triggers.remote_changed(remote),
+            )?;
         }
 
         let run_list = assemble(actions, remotes, selection, context, scope, host, dynamic);

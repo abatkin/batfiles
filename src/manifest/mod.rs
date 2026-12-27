@@ -1,16 +1,20 @@
 //! Parse and validate `batfiles.toml` manifests, and the declarations they are
-//! made of: item names, conditions, templates, repository paths, entry filters, clone
+//! made of: item names, conditions, templates, literal data, repository paths, entry filters, clone
 //! lists, and the `disabled.toml` that switches items off on this machine.
 
 pub(crate) mod actions;
+pub(crate) mod assignment;
 pub(crate) mod check;
 pub(crate) mod clone_list;
 pub(crate) mod condition;
+pub(crate) mod data;
 pub(crate) mod default_disabled;
 pub(crate) mod disabled;
 pub(crate) mod duration;
 pub(crate) mod entry_filter;
+pub(crate) mod file_mode;
 pub(crate) mod item;
+pub(crate) mod release;
 pub(crate) mod remote;
 pub(crate) mod repo_path;
 pub(crate) mod template;
@@ -27,35 +31,47 @@ use crate::error::Error as CrateError;
 use crate::filesystem::tomlfile;
 use crate::manifest::actions::Action;
 use crate::manifest::check::{check_conditions, check_included_source, check_var};
+use crate::manifest::data::DataTable;
 use crate::manifest::default_disabled::DefaultDisabled;
-use crate::manifest::item::{ItemId, ItemKind};
+use crate::manifest::item::{ItemAddress, ItemId, ItemKind};
+use crate::manifest::release::Forge;
 use crate::manifest::remote::Remote;
 use crate::manifest::vars::VarSpec;
 use crate::vars::name::VarName;
 
 pub(crate) use crate::manifest::check::ManifestError;
 
-/// What a manifest declares, as validation errors name it: a one-based position for actions and
-/// bootstrap candidates, or a remote ID.
+/// What a manifest declares, as validation errors name it: a one-based position for actions, a
+/// bootstrap candidate's kind and address, a remote ID, or a variable name.
 #[derive(Debug, Clone)]
 pub(crate) enum DeclarationName {
     /// An action, by its one-based position in `[[actions]]`.
     Action(usize),
-    /// A `[default-disabled]` candidate, by its array and one-based position.
-    Candidate { kind: ItemKind, number: usize },
+    /// A `[default-disabled]` candidate, by its list and the address it names.
+    Candidate {
+        kind: ItemKind,
+        address: ItemAddress,
+    },
     /// A `[remotes]` entry, by the ID it was declared under.
     Remote(ItemId),
+    /// A `[forges]` entry, by the name it was declared under.
+    Forge(ItemId),
     /// A `[vars]` entry, by its name.
     Var(VarName),
+    /// One case of a `[vars]` entry, by the entry's name and the case's one-based position.
+    /// The name is boxed to keep this enum, and every error naming a record, small.
+    VarCase { name: Box<VarName>, case: usize },
 }
 
 impl fmt::Display for DeclarationName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Action(number) => write!(f, "action {number}"),
-            Self::Candidate { kind, number } => write!(f, "default-disabled {kind} {number}"),
+            Self::Candidate { kind, address } => write!(f, "default-disabled {kind} `{address}`"),
             Self::Remote(id) => write!(f, "remote `{id}`"),
+            Self::Forge(id) => write!(f, "forge `{id}`"),
             Self::Var(name) => write!(f, "variable `{name}`"),
+            Self::VarCase { name, case } => write!(f, "variable `{name}` case {case}"),
         }
     }
 }
@@ -81,6 +97,10 @@ pub(crate) struct Manifest {
     #[serde(default)]
     pub remotes: BTreeMap<ItemId, Remote>,
 
+    /// Forges a remote's `release` may name besides the built-in `github`.
+    #[serde(default)]
+    pub forges: BTreeMap<ItemId, Forge>,
+
     /// Actions in execution order.
     #[serde(default)]
     pub actions: Vec<Action>,
@@ -88,6 +108,10 @@ pub(crate) struct Manifest {
     /// Validated static values and dynamic declarations, keyed by variable name.
     #[serde(default)]
     pub vars: BTreeMap<VarName, VarSpec>,
+
+    /// Literal structured data, by top-level key.
+    #[serde(default)]
+    pub data: DataTable,
 
     /// Validated action and group candidates for bootstrap disabled state.
     #[serde(default)]
@@ -109,7 +133,7 @@ impl Manifest {
     }
 
     fn load_as(path: &Path, read_as: ReadAs) -> Result<Self, CrateError> {
-        let manifest: Self = tomlfile::read(path)?;
+        let manifest: Self = tomlfile::read_without_excerpt(path)?;
         manifest
             .validate(read_as)
             .map_err(|source| CrateError::InvalidManifest {
@@ -121,12 +145,15 @@ impl Manifest {
 
     /// Apply per-record and cross-record validation for the manifest context.
     fn validate(&self, read_as: ReadAs) -> Result<(), ManifestError> {
-        // Ignore included remotes. Leaf remote IDs become directory names and must be unique
-        // ignoring ASCII case.
+        // Ignore included remotes and forges. Leaf remote IDs become directory names and must be
+        // unique ignoring ASCII case.
         if let ReadAs::Leaf = read_as {
+            for (id, forge) in &self.forges {
+                forge.validate(id)?;
+            }
             let mut directories: BTreeMap<String, &ItemId> = BTreeMap::new();
             for (id, remote) in &self.remotes {
-                remote.validate(id)?;
+                remote.validate(id, &self.forges)?;
                 if let Some(one) = directories.insert(id.as_str().to_ascii_lowercase(), id) {
                     return Err(ManifestError::RemotesShareOneDirectory {
                         one: one.clone(),
@@ -171,7 +198,7 @@ impl Manifest {
             action.validate(&record, &positions, &self.remotes, read_as)?;
         }
         for (name, spec) in &self.vars {
-            check_var(spec, &DeclarationName::Var(name.clone()))?;
+            check_var(spec, name)?;
         }
         self.default_disabled.validate()
     }

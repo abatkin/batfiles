@@ -28,7 +28,26 @@ fn a_run_action_runs_always_unless_it_says_otherwise() {
 }
 
 #[test]
+fn a_copy_or_fetch_action_seeds_missing_content_unless_it_says_otherwise() {
+    for record in [
+        "type = \"copy\"\nsource = \"a\"\ndest = \"~/b\"\n",
+        "type = \"copy-dir\"\nsource-dir = \"a\"\ndest-dir = \"~/b\"\n",
+        "type = \"fetch-file\"\nsource = \"https://e.example/a\"\ndest = \"~/b\"\n",
+        "type = \"fetch-archive\"\nsource = \"https://e.example/a.tar\"\ndest = \"~/b\"\n",
+    ] {
+        let read = |record: &str| {
+            let action: Action = toml::from_str(record).expect("parse");
+            action.trigger().cloned()
+        };
+        assert_eq!(read(record), Some(Trigger::Missing), "{record}");
+        let written = format!("{record}trigger = \"always\"\n");
+        assert_eq!(read(&written), Some(Trigger::Always), "{record}");
+    }
+}
+
+#[test]
 fn every_trigger_kind_is_read() {
+    assert_eq!(trigger("\"missing\""), Ok(Trigger::Missing));
     assert_eq!(trigger("\"always\""), Ok(Trigger::Always));
     assert_eq!(trigger("\"bootstrap\""), Ok(Trigger::Bootstrap));
     assert_eq!(trigger("\"once\""), Ok(Trigger::Once));
@@ -75,7 +94,8 @@ fn malformed_triggers_are_refused() {
 }
 
 #[test]
-fn only_always_and_bootstrap_keep_no_state() {
+fn missing_always_and_bootstrap_keep_no_state() {
+    assert!(!Trigger::Missing.keeps_state());
     assert!(!Trigger::Always.keeps_state());
     assert!(!Trigger::Bootstrap.keeps_state());
     assert!(Trigger::Once.keeps_state());

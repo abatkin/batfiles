@@ -147,17 +147,12 @@ fn a_checkout_of_a_repository_the_leaf_no_longer_names_is_refused_before_it_is_u
         run(&tree, &["sync"]).success();
 
         declare(&tree, &display(&b.origin()), permission.field());
-        let mut commands = vec![
+        for args in [
             vec!["sync"],
             vec!["sync", "--dry-run"],
             vec!["apply-action", "--id", "corp.used"],
             vec!["apply-action", "--id", "corp.used", "--dry-run"],
-            vec!["vars", "refresh"],
-        ];
-        if let Permission::DynamicVars = permission {
-            commands.push(vec!["vars", "refresh", "corporate.team"]);
-        }
-        for args in commands {
+        ] {
             permission.forget(&tree);
             let stderr = refused(&tree, &args, "its origin is a different repository");
             assert!(
@@ -176,6 +171,37 @@ fn a_checkout_of_a_repository_the_leaf_no_longer_names_is_refused_before_it_is_u
             );
         }
     }
+}
+
+/// `vars refresh` reads only the cache, so it marks a remote's entry whatever its checkout holds;
+/// the run that would capture again still checks the origin.
+#[test]
+fn refresh_marks_an_entry_after_an_origin_change_and_the_run_still_refuses() {
+    let permission = Permission::DynamicVars;
+    let (a, b) = (permission.remote(), permission.remote());
+    let tree = Tree::new();
+    declare(&tree, &display(&a.origin()), permission.field());
+    run(&tree, &["sync"]).success();
+    let cache = tree.path("cache/dynamic-vars.toml");
+    assert!(
+        fs::read_to_string(&cache)
+            .expect("a cache")
+            .contains("remote:corporate.team")
+    );
+
+    declare(&tree, &display(&b.origin()), permission.field());
+    let _ = fs::remove_file(tree.path("repo/runs"));
+    let assertion = run(&tree, &["vars", "refresh", "corporate.team"]).success();
+    assert_eq!(stderr_of(&assertion), "marked `corporate.team` stale\n");
+    assert!(!permission.used(&tree), "refresh ran the remote's command");
+
+    refused(&tree, &["sync"], "its origin is a different repository");
+    assert!(!permission.used(&tree), "the checkout was used");
+    assert!(
+        fs::read_to_string(&cache)
+            .expect("a cache")
+            .contains("stale = true")
+    );
 }
 
 #[test]

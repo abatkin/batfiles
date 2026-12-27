@@ -7,16 +7,16 @@ content, and updates Git checkouts.
 
 Batfiles protects what is already at a destination; it is not a security
 boundary. It runs with the invoking user's permissions, and a [dynamic
-variable](repoformat.md#dynamic-variables)'s command is an arbitrary program run
+variable](variables.md#dynamic-variables)'s command is an arbitrary program run
 as that user, with no sandbox, in dry runs as well as real ones. A leaf
 repository's commands always run; an included remote's run only where the leaf
-sets [`allow-dynamic-vars`](repoformat.md#git) on it. What such a command does
+sets [`allow-dynamic-vars`](remotes.md#git) on it. What such a command does
 besides printing its value is outside every rule below.
 
 A [`run` action's](actions/run.md#run) command is likewise an arbitrary program
 run as the invoking user, with no sandbox, though never in a dry run. A leaf's
 always runs when its trigger fires; an included remote's only where the leaf
-sets [`allow-commands`](repoformat.md#git) on it. Nothing a command does is
+sets [`allow-commands`](remotes.md#git) on it. Nothing a command does is
 covered by the rules below.
 
 Batfiles assumes the user trusts the leaf repository and deliberately selected
@@ -24,23 +24,31 @@ its included repositories. Those repositories can name destinations outside the
 home directory and contribute installation actions. Git and filesystem access
 are not sandboxed, and batfiles does not elevate privileges.
 
-A [template](repoformat.md#templates) can send what it reads to the server in a
+A [template](variables.md#templates) can send what it reads to the server in a
 URL, so one in an included manifest reads the host environment only with
-[`allow-env-templates`](repoformat.md#git) on its remote.
+[`allow-env-templates`](remotes.md#git) on its remote.
 
-A configured SHA-256 digest verifies downloaded bytes. Without one, content
-identity and authenticity depend on the transport and source the user selected.
-A download whose URL is built from a
-[`github-release`](repoformat.md#github-release-declarations) tag can still have
-one, but a fixed digest matches one release: when a new release is published,
-the download fails until the digest is updated, rather than accepting bytes no
-one has checked. A [templated](repoformat.md#templates) `sha256` can select a
-known digest for each tag, failing for a tag it does not know. A download given
-no digest, so that it follows every new release unattended, is vouched for by
-the transport alone.
+A [`template`](actions/template.md#what-a-template-can-read) action in the leaf
+lets the file it names read everything the leaf can, the environment included,
+even where the file comes from a remote.
+
+A configured SHA-256 digest verifies downloaded bytes. Without one, a URL's
+content identity and authenticity depend on the transport and source the user
+selected. A [release source](remotes.md#release-sources) is never fetched
+without a claim to [verify](remotes.md#verifying-a-release-asset) its bytes
+against, such as the digest its forge publishes, so it can follow every new
+release unattended. That digest comes from the same forge as the bytes: it
+catches a corrupted or substituted transfer, not a compromised release. A
+fixed `sha256` matches one asset, so on a remote that follows the latest
+release the download fails once a new release is published, until the digest
+is updated, rather than accepting bytes no one has checked.
 Batfiles does not require signed Git commits or make branches immutable; pin a
 commit or otherwise control the source when upstream changes are unacceptable.
 Updating a remote can change both files and included actions on the next run.
+
+A forge may include temporary credentials in an asset's `browser_download_url`.
+Batfiles ignores that field, requests payloads and checksum files by API
+asset ID, and reports release assets as `OWNER/REPO@TAG/NAME`.
 
 Archive paths and entry types are validated under the [extraction
 rules](#archive-extraction), but extraction and compressed-file expansion have
@@ -75,15 +83,19 @@ an already-correct link unchanged. A seed checks containment when its individual
 destination is vacant or is being [refreshed](#refreshing-seeds); a
 directory-wide copy also checks its container before enumerating children.
 
-The reverse is refused too wherever a destination would be set aside: a
-symlink or copy whose source is at or inside the node in its way. Setting that
-node aside would take the source with it, so the action fails naming both
-before anything is asked or moved. The source counts as inside when resolving
-its path, one component at a time and following each link as the operating
-system does, passes through the destination node — located by its resolved
-parent and its own name, so a destination that is a link is that link. That
-covers a source reached through a repository alias as well as one written
-under the destination.
+The reverse is refused too wherever a destination would be set aside: a symlink,
+copy, or template whose source is at or inside the node in its way. Setting that
+node aside would take the source with it, so the action fails naming both before
+anything is asked or moved. The source counts as inside when resolving its path,
+one component at a time and following each link as the operating system does,
+passes through the destination node — located by its resolved parent and its own
+name, so a destination that is a link is that link. That covers a source reached
+through a repository alias as well as one written under the destination.
+
+When a destination is eligible for replacement, `template` refuses it if it is
+the source itself, a hard link to it, or a symlink reaching it. Remove such a
+link to render in its place. A destination that is
+[kept](#seeds-do-not-replace-and-so-do-not-refuse) is not checked.
 
 ## Replacing what is already there
 
@@ -111,8 +123,8 @@ reported at normal verbosity; unchanged nodes at `-v`.
 
 An unmanaged node in a destination's way — one the table above calls a
 conflict, a non-directory where a [container](#directory-containers) must be,
-or a seed being [refreshed](#refreshing-seeds) to different content — is settled
-by the run's conflict policy:
+a seed being [refreshed](#refreshing-seeds) to different content, or a file
+[`edit-config`](actions/edit-config.md#what-is-preserved) would change — is settled by the run's conflict policy:
 
 | Policy | Selected by | What happens at each conflict |
 | --- | --- | --- |
@@ -130,8 +142,8 @@ Batfiles never removes a backup.
 
 Overwriting, which only `--interactive` offers, is a waiver for that one
 conflict: the node is renamed to `<name>.batfiles-old`, which must be vacant,
-and removed once the replacement is in place. A removal that fails warns and
-leaves the path.
+and removed, [read-only directories included](#staging-and-publication), once the
+replacement is in place. A removal that fails warns and leaves the path.
 
 Setting a node aside is reported at normal verbosity, before the action
 installs: `backed up <dest> to <backup>`, or `discarded <dest>`. If the install
@@ -170,24 +182,34 @@ destination. Batfiles does not create the target of a broken link.
 
 ### Seeds do not replace, and so do not refuse
 
-`copy`, `copy-dir`, `fetch-file`, and `fetch-archive` install only at vacant
-individual destinations, unless the run [refreshes content](#refreshing-seeds).
+With the default `missing` [trigger](triggers.md#triggers), `copy`, `copy-dir`,
+`template`, `fetch-file`, and `fetch-archive` install only at vacant individual
+destinations, unless the run [refreshes content](#refreshing-seeds).
 Any existing node, including a broken symlink, is kept and reported at `-v`.
 They do not inspect or merge existing directory contents. `copy-dir` applies
 this rule separately to each direct child.
 
-Local source validation still happens before destination occupancy is checked.
+When the action is due, local source validation still happens before
+destination occupancy is checked.
 The directory container and containment rules also apply, so an occupied child
 does not waive errors in its source or parent setup.
+
+[`edit-config`](actions/edit-config.md#when-a-value-is-assigned) is not a seed:
+its trigger defaults to `always`, and `missing` applies to each path it assigns
+rather than to the file.
 
 A fetched archive is one seed directory. Declaring `create-dir` for that same
 path makes it occupied and prevents extraction.
 
 ### Refreshing seeds
 
-`--refresh-content` installs every seed again over what is at its destination.
-The complete content is built at the staging path first, exactly as a new seed
-is, and compared with what is there:
+A seed action that is due under any [trigger](triggers.md#what-a-due-file-action-does)
+but `missing` refreshes what is at its destination, and `--refresh-content`
+makes `missing` seeds do so too. The complete content is built at the staging
+path first, exactly as a new seed is, and compared with what is there. A
+`template` is rendered and compared in memory, and staged only once its
+replacement is settled, so nothing it rendered is on disk while
+`--interactive` waits for an answer:
 
 - Content that matches — the same node types, bytes, permissions, and link
   targets, and for a directory the same children throughout — is left alone
@@ -200,13 +222,24 @@ is, and compared with what is there:
 A directory seed is replaced whole: files only the destination held go with the
 backup rather than staying in the refreshed tree. Refresh is not a merge.
 
-A dry run builds and fetches nothing, so it cannot compare; it reports the
-replacement a difference would make. Under `--no-overwrite` an occupied seed is
+A dry run renders and compares a `template`. It builds and fetches nothing else,
+so for other seeds it cannot compare; it reports the replacement a difference
+would make. Under `--no-overwrite` an occupied seed is
 kept without being built, since nothing there could be replaced.
+
+### Editing a file
+
+[`edit-config`](actions/edit-config.md#what-is-preserved) builds and checks the
+whole edited text in memory, and stages it only once any
+[conflict](#conflicts-and-backups) is settled, so no copy of a file's secrets is
+on disk while `--interactive` waits. The file is then renamed aside and the
+staged one published, like a refreshed seed. It edits only a regular file: a
+symlink, even one batfiles made, a directory, or any other node at the
+destination is an error, except under `--no-overwrite`, which keeps it.
 
 ## Staging and publication
 
-Seeds and fetched [remote materializations](repoformat.md#materialization) are
+Seeds and fetched [remote materializations](remotes.md#materialization) are
 built at `<destination>.batfiles-incomplete`, beside their destination.
 [Backups](#conflicts-and-backups) and nodes waiting to be discarded sit beside
 it too.
@@ -216,14 +249,17 @@ decompression into the staging node. Downloads and extraction use the same open
 file.
 
 Temporary nodes are created exclusively. An occupied staging or download path
-fails and is left untouched. On Unix, staging roots are private while content is built;
-final permissions are applied after content is complete. A failed or interrupted
-build leaves the destination uninstalled, allowing a later run to retry.
+fails and is left untouched. On Unix, staging roots are private while content is
+built; final permissions are applied after content is complete. To learn what
+the umask gives a new `template` or `edit-config` file, an empty file is first created at the
+staging path and removed. A failed or interrupted build leaves the destination
+uninstalled, allowing a later run to retry.
 
 Cleanup removes only paths created by the current operation and is best-effort.
-A read-only copied tree, for example, may prevent cleanup. A surviving staging
-path blocks another attempt and is named in diagnostics. Inspect it before
-removing it manually; the filename alone does not establish ownership.
+On Unix, it restores the owner's access to read-only directories in the tree it
+is removing, following no symlink. A surviving staging path blocks another
+attempt and is named in diagnostics. Inspect it before removing it manually; the
+filename alone does not establish ownership.
 
 Completed files are published using a hard link where supported. A destination
 that appeared during the build is kept. Directory publication and the file
@@ -232,26 +268,34 @@ fallback check occupancy and then rename.
 ### Replacing a materialization
 
 A file or archive remote's materialization is tool-owned: batfiles
-[replaces one](repoformat.md#materialization) that its stamp says it fetched,
+[replaces one](remotes.md#materialization) that its stamp says it fetched,
 without a backup, and refuses one that no stamp claims. Replacement never
 exposes a partial materialization:
 
 1. The new content is built and verified at the staging path, as a seed is.
-2. The earlier materialization is renamed to `<destination>.batfiles-old`.
-3. The new content is renamed into place.
-4. The renamed-aside materialization is removed.
-5. The stamp is rewritten.
+2. The earlier stamp is removed.
+3. The earlier materialization is renamed to `<destination>.batfiles-old`.
+4. The new content is renamed into place.
+5. The renamed-aside materialization is removed.
+6. The new stamp is written.
 
 A failure before step 2 leaves the earlier materialization and its stamp in
-place. If step 3's rename fails, the earlier materialization is renamed back. An
-occupied `.batfiles-old` path fails before anything moves, as an occupied
-staging path does. Removal in step 4 is best-effort: one that fails warns and
-leaves the path, which then blocks the next replacement until it is removed.
+place. If step 4's rename fails, the earlier materialization is renamed back,
+and its stamp written again. If another writer has taken the destination by
+then, the earlier materialization stays at `.batfiles-old`, which the error
+names, and no stamp is written, so nothing claims the node that arrived. An
+occupied `.batfiles-old` path fails before
+anything moves, as an occupied staging path does. Removal in step 5 is
+best-effort and handles read-only directories as staging cleanup does. One that
+fails warns and leaves the path, which then blocks the next replacement until it
+is removed.
 
-The stamp is not written with the content, so a failure at step 5 leaves the new
-materialization in place with a stamp that describes an earlier fetch, or with
-none after a first fetch. The error names the materialization and says to delete
-it and run `sync` again, which fetches it afresh.
+No stamp describes content it was not written for. A failure at step 6, or a
+run stopped after step 4, leaves the new materialization in place without one,
+which `sync` then refuses as it refuses any unclaimed node. The error names the
+materialization and the stamp; fix the cause, move the materialization aside,
+and run `sync` again, as [recovering an unstamped
+materialization](state.md#recovering-an-unstamped-materialization) describes.
 
 ### Concurrent writers
 
@@ -262,7 +306,8 @@ run with a different cache directory. Several operations check and then act in
 separate steps, and another process can change the path between them: the
 publication fallback's occupancy check and rename; symlink inspection, removal,
 and creation; materialization replacement; the vacancy check before setting a
-node aside; and refresh's comparison before replacement. Do not run simultaneous
+node aside; refresh's comparison before replacement; and `edit-config`'s last
+check that the file is still the one it read. Do not run simultaneous
 installs against the same destinations through different cache directories, or
 alongside another program writing them.
 
@@ -277,6 +322,11 @@ separate [atomic rewrite policy](state.md#writing).
   are applied after their children are copied. Symlinks nested inside copied
   trees are refused. Ownership belongs to the user running batfiles. Parents
   created to reach a destination use platform defaults subject to the umask.
+- A rendered file gets its [`mode`](actions/template.md#permissions), or without
+  one keeps the permission bits `0777` of the file it replaces, or gets the
+  umask's.
+- An [edited](actions/edit-config.md#what-is-preserved) file keeps its
+  permission bits `0777`, and one `edit-config` creates gets the umask's.
 - On Unix, fetched files receive mode `0644`, or `0755` where declared
   `executable`; the process umask does not alter that final mode.
 - Archive entries keep permission bits `0777` only: setuid, setgid, and sticky
@@ -324,7 +374,7 @@ for digest verification.
 ## Git updates
 
 Both Git action types and a declared remote's
-[materialization](repoformat.md#materialization) use the same clone and update
+[materialization](remotes.md#materialization) use the same clone and update
 rules. Existing clones keep their configured remotes: changing a manifest's
 `source` or a remote's `url` does not repoint one, and a remote's
 [permissions stop applying](#permissions-follow-the-origin). Move the clone aside
@@ -355,7 +405,7 @@ A clone whose declared `ref` cannot be resolved stays at its destination in
 the checkout state reached before the failure; later runs retry the ref.
 Removing an action, list entry, or remote from the manifest does not remove its
 clone or materialization. Neither does a
-[remote's condition](repoformat.md#a-remotes-condition) that stops passing; the
+[remote's condition](remotes.md#a-remotes-condition) that stops passing; the
 materialization stays in place but is not read.
 
 ### Clone validation
@@ -385,13 +435,15 @@ update another checkout. Git inherits configuration and credentials subject to
 
 ### Permissions follow the origin
 
-[`allow-dynamic-vars`, `allow-env-templates`, and `allow-commands`](repoformat.md#git)
+[`allow-dynamic-vars`, `allow-env-templates`, and `allow-commands`](remotes.md#git)
 grant a permission to the repository a Git remote's `url` names, not to whatever is
 checked out at `remotes/<id>`. Before an inclusion of a remote granted any of them
 is used, batfiles compares the `origin` URL recorded in the checkout's own
-`.git` with `url` as it resolves now. `sync`, `clone`, apply commands, and
-`vars refresh` check, dry runs included: reading that configuration is the one
-Git command a dry run runs. A remote granted none of them is not checked.
+`.git` with `url` as it resolves now. `sync`, `clone`, and apply commands
+check, dry runs included: reading that configuration is the one Git command a
+dry run runs. [`vars refresh`](commands/vars.md#vars-refresh) reads only the
+cache, so it opens no checkout and needs no check; the run that captures a
+marked entry again checks as usual. A remote granted none of them is not checked.
 
 - A URL with a scheme, or a `host:path` address, must match exactly.
 - A local path matches once a relative one is resolved against the working

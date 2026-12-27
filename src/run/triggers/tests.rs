@@ -87,12 +87,12 @@ fn every_fires_once_its_interval_has_passed() {
 fn after_fires_until_it_succeeds_and_then_on_a_later_change() {
     let fires = |entry: &ActionEntry, change| fire(&after(), entry, change, false, at(NOW));
     assert_eq!(fires(&ActionEntry::default(), None), Fires::Yes);
-    // An earlier layout's pending firing has a time but no generation.
-    let pending = ActionEntry {
+    // A success recorded without a generation does not count for `after`.
+    let undated = ActionEntry {
         success_generation: None,
         ..succeeded(NOW)
     };
-    assert_eq!(fires(&pending, Some(1)), Fires::Yes);
+    assert_eq!(fires(&undated, Some(1)), Fires::Yes);
     let unchanged = Fires::No("nothing it follows changed".to_owned());
     assert_eq!(fires(&succeeded(NOW), None), unchanged);
     assert_eq!(fires(&succeeded(NOW), Some(2)), unchanged);

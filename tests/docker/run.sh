@@ -61,7 +61,8 @@ context=$(mktemp -d)
 trap 'rm -rf "$context"' EXIT
 
 install -m 0644 "$here/Dockerfile" "$here/overlay.toml" "$context/"
-install -m 0755 "$here/origins.sh" "$here/scenario.sh" "$here/stub-scenario.sh" "$context/"
+install -m 0755 "$here/origins.sh" "$here/scenario.sh" "$here/stub-scenario.sh" \
+    "$here/tls-scenario.sh" "$context/"
 mkdir "$context/fixtures"
 cp -R "$root/tests/fixtures/leaf" "$root/tests/fixtures/corporate" "$context/fixtures/"
 mkdir "$context/dist"
@@ -88,9 +89,14 @@ esac
     --build-arg "BINARY=$binary_source" \
     --tag "$image" "$context"
 
-# Each scenario gets a machine of its own: the one-liner's, and the stub's.
-for scenario in scenario stub-scenario; do
-    if ! "$runtime" run --rm "$image" sh -c "origins && exec $scenario"; then
+# Each scenario gets a machine of its own: the one-liner's, the stub's, and the
+# trust store's, which runs as root to trust a CA and needs no repositories.
+for scenario in scenario stub-scenario tls-scenario; do
+    case $scenario in
+    tls-scenario) run=(--user root "$image" tls-scenario) ;;
+    *) run=("$image" sh -c "origins && exec $scenario") ;;
+    esac
+    if ! "$runtime" run --rm "${run[@]}"; then
         # A binary from this machine also has to load on the image's older libraries,
         # which is the one failure whose cause is not in the scenario's own output.
         if [ "$binary_source" = host ]; then

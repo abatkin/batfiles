@@ -9,21 +9,22 @@ run `batfiles sync`.
 2. [Create your first repository](getting-started.md) and preview an installation.
 3. Learn [everyday commands](guides/everyday.md) and [machine-specific choices](guides/machines.md).
 
-These docs follow `main`. A feature not yet in a stable release is labeled
-Unreleased, with the build it needs. Check your installed version with
-`batfiles version`.
+These docs follow `main`. Check your installed version with `batfiles version`.
 
 ## Find a task
 
 | Task | Reference |
 | --- | --- |
 | Run or preview a command | [Commands and options](cmdline.md), [output](cmdline.md#output-streams), [exit statuses](cmdline.md#exit-statuses) |
-| Write a manifest | [Repository format](repoformat.md), [action types](repoformat.md#actions) |
-| Choose what runs on a machine | [Selection](cmdline.md#selecting-what-a-run-does), [conditions](repoformat.md#conditions) |
-| Compose repositories | [Guide](guides/composition.md), [Remotes](repoformat.md#remotes), [include-remote](actions/include-remote.md#include-remote) |
-| Configure locations and variables | [Environment](environment.md), [variable precedence](environment.md#variable-precedence) |
+| Write a manifest | [Manifest and actions](repoformat.md), [action types](repoformat.md#actions) |
+| Choose what runs on a machine | [Selection](cmdline.md#selecting-what-a-run-does), [conditions](variables.md#conditions) |
+| Compose repositories | [Guide](guides/composition.md), [Remotes](remotes.md#remotes), [include-remote](actions/include-remote.md#include-remote) |
+| Vary values and paths by machine | [Variables](variables.md#variables), [cases](variables.md#variables-chosen-by-case), [templates](variables.md#templates) |
+| Configure locations and overrides | [Environment](environment.md), [variable precedence](environment.md#variable-precedence) |
+| Choose when an action does its work | [Triggers](triggers.md) |
 | Choose actions and refresh content | [Guide](guides/content.md), [Installation safety](safety.md) |
-| Install a tool from GitHub releases and keep it current | [Guide](guides/releases.md), [`github-release` variables](repoformat.md#github-release-declarations) |
+| Generate a file, or manage some settings in one a program also writes | [Guide](guides/settings.md), [template](actions/template.md), [edit-config](actions/edit-config.md) |
+| Install a tool from GitHub releases and keep it current | [Guide](guides/releases.md), [release sources](remotes.md#release-sources) |
 | Diagnose unexpected behavior | [Troubleshooting](guides/troubleshooting.md) |
 | Look up a term | [Glossary](glossary.md) |
 | Inspect machine state | [State files and cache](state.md) |

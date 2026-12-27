@@ -55,7 +55,12 @@ struct Owner {
 /// The modules that own filesystem access. Every other module under `src/` is
 /// forbidden from *naming* `std::fs`, a platform `fs` module, or
 /// `std::process::Command`.
-const FILESYSTEM_OWNERS: [Owner; 19] = [
+const FILESYSTEM_OWNERS: [Owner; 21] = [
+    Owner {
+        path: "src/facts/c_library.rs",
+        kind: Kind::ReadOnly,
+        reason: "looks for the C library's loaders and reads glibc's version from `libc.so.6`",
+    },
     Owner {
         path: "src/manifest/clone_list.rs",
         kind: Kind::ReadOnly,
@@ -72,9 +77,14 @@ const FILESYSTEM_OWNERS: [Owner; 19] = [
         reason: "reproduces a repository node into a staging tree install.rs made",
     },
     Owner {
+        path: "src/action/template.rs",
+        kind: Kind::ReadOnly,
+        reason: "opens and reads the repository file a `template` action renders",
+    },
+    Owner {
         path: "src/source/fetch.rs",
         kind: Kind::Downstream,
-        reason: "writes a download or a file:// source, or what it decompresses to, into a staging file install.rs opened, and widens its mode; its release-lookup request writes nothing, and is made in both modes",
+        reason: "writes a download or a file:// source, or what it decompresses to, into a staging file install.rs opened, and widens its mode",
     },
     Owner {
         path: "src/source/archive/mod.rs",
@@ -89,7 +99,7 @@ const FILESYSTEM_OWNERS: [Owner; 19] = [
     Owner {
         path: "src/filesystem/install.rs",
         kind: Kind::ModeReader,
-        reason: "creates, publishes, compares, and cleans up seed staging nodes, and swaps rebuilt remote materializations into place",
+        reason: "creates, publishes, compares, and cleans up seed staging nodes, writes rendered text into them, and swaps rebuilt remote materializations into place",
     },
     Owner {
         path: "src/filesystem/replace.rs",
@@ -109,7 +119,8 @@ const FILESYSTEM_OWNERS: [Owner; 19] = [
     Owner {
         path: "src/source/git/process.rs",
         kind: Kind::Downstream,
-        reason: "launches Git for writing runs and the standalone clone and init commands",
+        reason: "launches Git for writing runs and the standalone clone and init commands, and \
+                 asks its credential helpers for a forge's token",
     },
     Owner {
         path: "src/action/symlink.rs",

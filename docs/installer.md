@@ -241,7 +241,7 @@ The stub depends on five contracts, and each is frozen:
 - `sync --bootstrap --batfiles-dir`, with the enable and disable options.
 
 Nothing rewrites a stub in a repository: `sync` writes nothing in the leaf but
-[`remotes/`](repoformat.md#materialization). `init`, with or without `--stubs`,
+[`remotes/`](remotes.md#materialization). `init`, with or without `--stubs`,
 writes only a missing stub, and warns about an existing one that lacks the
 marker line. The marker lets a future stub format be recognized.
 

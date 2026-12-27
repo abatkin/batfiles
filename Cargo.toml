@@ -1,6 +1,6 @@
 [package]
 name = "batfiles"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 authors = ["Adam Batkin <adam@batkin.net>"]
@@ -14,19 +14,22 @@ clap = { version = "4.5", features = ["derive"] }
 # TOML document serialization.
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+toml_datetime = "1"
 
 # Error messages derived from variants.
 thiserror = "2"
 
 # Conditions and templates, with custom truthiness and checked integer arithmetic.
-simple-expressions = "0.6.0"
+simple-expressions = "0.8.0"
 
 # `facts.hostname`, which has no equivalent in std: `uname`'s nodename on Unix,
 # `GetComputerNameExW` on Windows. Infallible by signature.
 gethostname = "1"
 
 # Blocking HTTP with OS certificate roots; automatic decompression is disabled.
-ureq = { version = "3.4", default-features = false, features = [
+# The `rustls` feature brings the AWS-LC provider, which prefers the hybrid
+# post-quantum key exchange X25519MLKEM768 and falls back to classical groups.
+ureq = { version = "3.6.0", default-features = false, features = [
     "rustls",
     "platform-verifier",
 ] }
@@ -37,11 +40,15 @@ sha2 = "0.11"
 # Decoding the path of a `file://` URL.
 percent-encoding = "2"
 
-# Tar, gzip, and bzip2 extraction; extended attributes are not restored. The
-# bzip2 decoder is the pure-Rust `libbz2-rs-sys`, so no target compiles C.
+# Tar extraction, and the gzip, bzip2, xz, and zstd decoders under it;
+# extended attributes are not restored. Every decoder is pure Rust, bzip2's
+# through `libbz2-rs-sys`, so no target compiles C. The xz decoder leaves out
+# the encoder and lzip; the zstd one keeps `hash` to verify frame checksums.
 tar = { version = "0.4", default-features = false }
 flate2 = "1"
 bzip2 = "0.6"
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
+ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"] }
 
 # Zip extraction, through the deflate and bzip2 decoders above. The default
 # features would add encryption and other compression methods, which batfiles
@@ -56,6 +63,21 @@ jiff = { version = "1.0.0", default-features = false, features = ["std", "serde"
 # The globs an entry filter's `include` and `exclude` are written in.
 globset = { version = "0.4.20", default-features = false }
 
+# The JSON a forge's release API describes repositories, releases, and assets in.
+serde_json = "1"
+
+# The byte ranges `edit-config` edits a file by, and the values in them. The JSON
+# parser has no `cst` feature here, because edits are made to the original text
+# and not to a tree that is printed again. The YAML one reports its events, with
+# anchors, tags, and styles, and follows YAML 1.2 strictly.
+jsonc-parser = { version = "0.34.2", default-features = false }
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+saphyr-parser = "0.4.1"
+
+# Whether two paths reach one file, which std cannot say on Windows.
+[target.'cfg(windows)'.dependencies]
+same-file = "1"
+
 [dev-dependencies]
 # Inspect Rust imports and paths in the source-layer hygiene check.
 proc-macro2 = "1"
@@ -69,6 +91,17 @@ tempfile = "3"
 
 # Loopback HTTP fixtures.
 tiny_http = "0.12"
+
+# Loopback HTTPS fixtures: a TLS server that reports the key exchange it
+# negotiated, and a fresh private CA to sign its certificate. Both use the
+# AWS-LC provider the production TLS stack already builds.
+rustls = { version = "0.23.48", default-features = false, features = ["std", "aws-lc-rs"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+# The validity period of those certificates.
+time = "0.3"
+
+# The xz encoder, to build xz fixtures; the zstd encoder comes with `ruzstd`.
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder"] }
 
 # Release binaries, built by `task dist:binary`: smaller and slower to build
 # than `--release`.

@@ -11,21 +11,22 @@ use crate::manifest::actions::Action;
 use crate::manifest::condition::{Bindings, Exclusion, HostNamespaces};
 use crate::manifest::item::ItemId;
 use crate::manifest::remote::{Remote, Tree};
-use crate::output::Reporter;
+use crate::manifest::trigger::Trigger;
 use crate::run::context::RunContext;
 use crate::run::inclusion::{self, Inclusion};
 use crate::run::selection::{Disposition, Selection};
-use crate::vars::dynamic::{DynamicVarResolver, ManifestSource};
-use crate::vars::name::VarName;
-use crate::vars::scope::{VarScope, VarValue};
+use crate::vars::data::ScopeData;
+use crate::vars::dynamic::DynamicVarResolver;
+use crate::vars::scope::VarScope;
 
 /// Assemble and select run records, expanding only admitted inclusions. Invalid targets,
 /// unreadable included manifests, and cache read failures return errors before any action
-/// executes.
+/// executes, and so does an opened inclusion passing data the leaf does not have.
 ///
 /// `context` must contain this command's materializations. Leaf records use `run_scope`;
-/// included records use a scope derived from it. `host` supplies captured host inputs, and
-/// `dynamic` resolves each opened manifest's dynamic variables. `remotes`, the leaf's
+/// included records use a scope derived from it, built when the inclusion opens. `host`
+/// supplies captured host inputs, and `dynamic` resolves each opened manifest's dynamic
+/// variables. `remotes`, the leaf's
 /// declarations, decide which checkouts are verified before they are opened.
 pub(super) fn assemble(
     actions: Vec<Action>,
@@ -34,7 +35,7 @@ pub(super) fn assemble(
     context: &RunContext<'_>,
     run_scope: &Rc<VarScope>,
     host: &HostNamespaces,
-    dynamic: &mut DynamicVarResolver<'_>,
+    dynamic: &Rc<DynamicVarResolver>,
 ) -> Result<RunList, Error> {
     let bindings = Bindings::new(run_scope, host);
     let mut run_list = RunList {
@@ -93,22 +94,41 @@ pub(super) fn assemble(
         };
         let InclusionContents {
             vars: remote_vars,
+            data: remote_data,
             records: included_records,
         } = compose(&inclusion, declaration, included, context.reporter());
+        // A missing key fails before any of the inclusion's variables is captured.
+        let data = ScopeData::included(
+            &remote_data,
+            &declaration.data,
+            &declaration.pass_data,
+            run_scope.data(),
+        )
+        .map_err(|key| Error::PassedDataMissing {
+            inclusion: inclusion.label().to_owned(),
+            key: key.to_owned(),
+        })?;
         // Resolve remote variables only after the inclusion's gate passes in the leaf scope.
-        let materialized = context.materialization(inclusion.remote());
-        let source = ManifestSource {
-            tree: Tree::Remote(inclusion.remote()),
-            root: &materialized,
-        };
-        let remote_vars = dynamic.layer(&remote_vars, &source, &BTreeMap::new())?;
-        let scope = inclusion_scope(
+        let remote_vars = dynamic.layer(
             &remote_vars,
-            &declaration.vars,
-            inclusion.label(),
-            run_scope,
-            context.reporter(),
+            Tree::Remote(inclusion.remote().clone()),
+            context.materialization(inclusion.remote()),
         );
+        let remote_env = remotes
+            .get(inclusion.remote())
+            .filter(|remote| !remote.allows_env_templates())
+            .map(|_| inclusion.remote());
+        // Fails, before anything in the scope is evaluated, on a cycle among its variables and
+        // on a dynamic-variable cache that cannot be read.
+        let scope = run_scope.with_inclusion(
+            &remote_vars,
+            remote_env,
+            &declaration.vars,
+            data,
+            inclusion.label(),
+            host,
+        )?;
+        scope.report_inclusion(context.reporter());
         let scoped = Bindings::new(&scope, host);
 
         let mut records = Vec::with_capacity(included_records.len());
@@ -121,20 +141,21 @@ pub(super) fn assemble(
             let mut contributed = RunRecord::contributed(action, number, inclusion.contributor());
             let target_names_contributed =
                 match_and_record_target(&mut run_list, &contributed, selection);
-            let commands_refused = match &contributed.action {
-                Action::Run(run) if included_by_filter => {
-                    if run.trigger.keeps_state() && !inclusion.is_named() {
-                        return Err(Error::StatefulRunInUnnamedInclusion {
-                            record: contributed.heading.clone(),
-                            inclusion: inclusion.label().to_owned(),
-                        });
-                    }
-                    !remotes
-                        .get(inclusion.remote())
-                        .is_some_and(Remote::allows_commands)
-                }
-                _ => false,
-            };
+            let keeps_state = contributed
+                .action
+                .trigger()
+                .is_some_and(Trigger::keeps_state);
+            if included_by_filter && keeps_state && !inclusion.is_named() {
+                return Err(Error::StatefulTriggerInUnnamedInclusion {
+                    record: contributed.heading.clone(),
+                    inclusion: inclusion.label().to_owned(),
+                });
+            }
+            let commands_refused = included_by_filter
+                && matches!(contributed.action, Action::Run(_))
+                && !remotes
+                    .get(inclusion.remote())
+                    .is_some_and(Remote::allows_commands);
             // `apply-action` naming the record does not waive the permission.
             if commands_refused
                 && contributed
@@ -223,24 +244,4 @@ fn decide(
         )
         .in_part(),
     };
-}
-
-/// The scope for one opened inclusion's records: the run's set with the
-/// remote's `[vars]` below the leaf's and the inclusion's `vars` above them.
-///
-/// Returns the run's set when both layers are empty; otherwise reports the
-/// derived scope at `-vv`.
-fn inclusion_scope(
-    remote: &BTreeMap<VarName, VarValue>,
-    overrides: &BTreeMap<VarName, String>,
-    label: &str,
-    run: &Rc<VarScope>,
-    reporter: &Reporter,
-) -> Rc<VarScope> {
-    if remote.is_empty() && overrides.is_empty() {
-        return Rc::clone(run);
-    }
-    let scope = Rc::new(run.with_inclusion(remote, overrides, label));
-    scope.report_inclusion(reporter);
-    scope
 }

@@ -15,8 +15,9 @@ use crate::manifest::condition::{Bindings, Exclusion};
 use crate::manifest::item::ItemId;
 use crate::manifest::remote::{Remote, Tree};
 use crate::manifest::repo_path::RepoPath;
+use crate::manifest::trigger::Trigger;
 use crate::output::{Reporter, Verb};
-use crate::source::remotes;
+use crate::source::remotes::{self, Releases};
 
 /// How a run treats what is already at its destinations.
 #[derive(Debug, Clone, Copy)]
@@ -149,6 +150,7 @@ impl<'a> RunContext<'a> {
         &self,
         declared: &BTreeMap<ItemId, Remote>,
         bindings: &Bindings<'_>,
+        releases: &mut Releases<'_>,
         refetch: bool,
         changed: impl FnMut(&ItemId),
     ) -> Result<(), Error> {
@@ -158,6 +160,7 @@ impl<'a> RunContext<'a> {
             &self.excluded_remotes,
             &self.repository,
             &self.tool_owned(),
+            releases,
             refetch,
             changed,
         )
@@ -188,12 +191,14 @@ impl<'a> RunContext<'a> {
         ConflictResolver::new(&self.conflicts, self.mode, self.reporter)
     }
 
-    /// What installing a seed needs from this run.
-    pub fn seeding(&self) -> Seeding<'_> {
+    /// What installing the seeds of an action with this trigger needs from this run. The trigger
+    /// has fired, so any but `missing` compares occupied destinations, as `--refresh-content`
+    /// does for them all.
+    pub fn seeding(&self, trigger: &Trigger) -> Seeding<'_> {
         Seeding {
             resolver: self.conflict_resolver(),
             repository: &self.repository,
-            refresh_content: self.refresh_content,
+            refresh_content: self.refresh_content || trigger.refreshes_content(),
         }
     }
 

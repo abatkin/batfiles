@@ -6,7 +6,7 @@ batfiles sync [--dry-run | --refresh-remotes] [--skip-action <id>]... [--skip-gr
                  [--enable-group <group>]... [--disable-group <group>]...]
 ```
 
-[Materialize remotes](../repoformat.md#materialization), then execute selected
+[Materialize remotes](../remotes.md#materialization), then execute selected
 actions in declaration order. Each action sees the filesystem left by its
 predecessors. [Selection](../cmdline.md#selecting-what-a-run-does) defines exclusions and
 loading; [execution failures](../cmdline.md#execution-failures) defines stopping behavior.
@@ -38,8 +38,8 @@ fetching action's wording. Replaced file/archive materializations say
 `refetched`; unchanged ones appear only at `-v`. Remote exclusions use
 [exclusion reporting](../cmdline.md#exclusion-reporting).
 
-A [`run` action](../actions/run.md#triggers) runs only if its trigger fires.
-Its `bootstrap` trigger fires only under `--bootstrap`.
+An action with a [trigger](../triggers.md#triggers) does its work only if that
+fires. A `bootstrap` trigger fires only under `--bootstrap`.
 
 `--bootstrap` performs [clone's bootstrap](clone.md#what-the-bootstrap-decides).
 The four enable/disable options in the syntax are accepted only with it;
@@ -49,7 +49,10 @@ The [leaf stub](../installer.md#leaf-stub) runs `sync --bootstrap`.
 
 `--refresh-remotes` rebuilds even materializations whose declarations still
 match their stamps. Remote conditions and ownership checks still apply; Git
-remotes are unaffected because normal synchronization already updates them.
+remotes are unaffected because normal synchronization already updates them. A
+[release remote](../remotes.md#resolving-a-release) also asks its forge
+again rather than reusing the release cache, and fails if the forge cannot be
+asked.
 It cannot accompany `--dry-run`.
 
 See [global options](../cmdline.md#global-options) and

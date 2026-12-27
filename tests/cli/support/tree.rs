@@ -151,6 +151,11 @@ impl Tree {
         fs::write(self.machine_vars(), document).expect("a vars document");
     }
 
+    /// Put a machine-local `data.toml` in place verbatim.
+    pub(crate) fn write_machine_data(&self, document: &str) {
+        fs::write(self.path("config").join("data.toml"), document).expect("a data document");
+    }
+
     /// The names in the cache root, sorted.
     #[cfg(unix)]
     pub(crate) fn cache_entries(&self) -> Vec<String> {
@@ -167,7 +172,17 @@ impl Tree {
 
     /// A command with all five roots selected inside this tree.
     pub(crate) fn batfiles(&self) -> Command {
-        let mut command = batfiles();
+        self.selecting_roots(batfiles())
+    }
+
+    /// `program`, which runs batfiles in turn, with the environment [`Self::batfiles`] gives it.
+    #[cfg(unix)]
+    pub(crate) fn batfiles_through(&self, program: &str) -> Command {
+        self.selecting_roots(super::batfiles_at(std::path::Path::new(program)))
+    }
+
+    /// `command` with all five roots selected inside this tree.
+    fn selecting_roots(&self, mut command: Command) -> Command {
         command
             .env("BATFILES_HOME", self.path("home"))
             .env("BATFILES_DIR", self.path("repo"))

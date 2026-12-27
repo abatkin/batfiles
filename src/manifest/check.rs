@@ -2,23 +2,26 @@
 //! [`Manifest::validate`](super::Manifest::validate) applies cross-record rules. See [manifest
 //! validation](../../docs/repoformat.md#reading-the-manifest).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 use thiserror::Error;
 
 use super::DeclarationName;
 use super::ReadAs;
-use super::actions::{IncludeRemoteAction, RunAction};
+use super::actions::{EditConfigAction, IncludeRemoteAction, RunAction};
 use super::remote::Remote;
 use super::trigger::{AfterTarget, Trigger};
+use crate::manifest::assignment::{ConfigFormat, ConfigPath};
 use crate::manifest::condition::{Condition, SyntaxError};
-use crate::manifest::entry_filter::GlobFilter;
+use crate::manifest::entry_filter::{GlobFilter, Pattern};
 use crate::manifest::item::ItemId;
 use crate::manifest::repo_path::{REMOTE_PREFIX, RepoPath};
 use crate::manifest::template::TemplateString;
-use crate::manifest::vars::{DynamicSource, DynamicVarSpec, VarSpec};
+use crate::manifest::vars::{CasePayload, DynamicVarSpec, VarSpec};
+use crate::output::quoted_value;
 use crate::source::fetch::{FileUrlError, file_url_path};
+use crate::vars::name::VarName;
 
 /// How a message names the tree a path is read from.
 fn tree_of(written: &RepoPath) -> String {
@@ -225,9 +228,65 @@ pub(crate) enum ManifestError {
         value: String,
     },
 
-    /// A `run` action whose trigger keeps state, without the `id` that state is kept under.
+    /// An `edit-config` action that assigns nothing.
+    #[error("{record}: `values` is empty; an `edit-config` action assigns at least one value")]
+    NothingAssigned { record: DeclarationName },
+
+    /// An assignment to the whole of a file rather than to a value in it.
+    #[error("{record}: the `path` of value {number} is empty; a path names at least one key")]
+    AssignmentPathEmpty {
+        record: DeclarationName,
+        number: usize,
+    },
+
+    /// An assignment with both of its two forms, or neither.
     #[error(
-        "{record}: a `{trigger}` trigger records when the command last succeeded under the \
+        "{record}: the assignment to `{path}` writes {} `value` {} `expression`; it takes its \
+         value from one of them",
+        if *.both { "both" } else { "neither" },
+        if *.both { "and" } else { "nor" }
+    )]
+    AssignmentSource {
+        record: DeclarationName,
+        path: ConfigPath,
+        both: bool,
+    },
+
+    /// Two assignments to one path.
+    #[error("{record}: assigns `{path}` more than once")]
+    AssignmentRepeated {
+        record: DeclarationName,
+        path: ConfigPath,
+    },
+
+    /// An assignment to a value and another to something inside it.
+    #[error("{record}: assigns both `{outer}` and `{inner}`, which is inside it")]
+    AssignmentsOverlap {
+        record: DeclarationName,
+        outer: ConfigPath,
+        inner: ConfigPath,
+    },
+
+    /// A destination whose extension names no format, on an action that does not name one.
+    #[error(
+        "{record}: dest `{dest}` does not end in `.json`, `.jsonc`, `.toml`, `.yaml`, or `.yml`; \
+         name the file's format with `format`"
+    )]
+    FormatUnknown {
+        record: DeclarationName,
+        dest: String,
+    },
+
+    /// A `run` action triggered by a missing destination, which it does not have.
+    #[error(
+        "{record}: a `run` action has no destination that could be missing, so its trigger cannot \
+         be `missing`"
+    )]
+    MissingTriggerOnRun { record: DeclarationName },
+
+    /// An action whose trigger keeps state, without the `id` that state is kept under.
+    #[error(
+        "{record}: a `{trigger}` trigger records when the action last succeeded under the \
          action's address, so the action needs an `id`"
     )]
     StatefulTriggerWithoutId {
@@ -273,7 +332,7 @@ pub(crate) enum ManifestError {
         remote: ItemId,
     },
 
-    /// An included `run` action following a remote.
+    /// An included action following a remote.
     #[error(
         "{record}: `after` names `@{remote}`, which an included action may not do; remote \
          references belong to the leaf repository"
@@ -283,14 +342,74 @@ pub(crate) enum ManifestError {
         remote: ItemId,
     },
 
-    /// A `github-url` reading something other than the host namespaces.
-    #[error(
-        "{record}: `github-url` reads `{root}`; `github-url` may read `env` and `facts`, not \
-         variables"
-    )]
-    GithubUrlReadsVariable {
+    /// An `include-remote` `vars` value that does not parse as a template.
+    #[error("{record}: `vars` value for `{name}` {source}")]
+    OverrideSyntax {
         record: DeclarationName,
-        root: String,
+        name: VarName,
+        source: Box<SyntaxError>,
+    },
+
+    /// A `pass-data` key written twice.
+    #[error("{record}: `pass-data` names {} more than once", quoted_value(.key))]
+    PassDataRepeated {
+        record: DeclarationName,
+        key: String,
+    },
+
+    /// A key an inclusion both passes from the leaf and writes itself.
+    #[error(
+        "{record}: `pass-data` names {}, which `data` also writes; an inclusion takes each key \
+         from one of them", quoted_value(.key)
+    )]
+    PassDataOverlaps {
+        record: DeclarationName,
+        key: String,
+    },
+
+    /// A file or archive remote that names both of its two sources, or neither.
+    #[error("{record}: writes {}; a file or archive remote takes its bytes from one of `url` and `release`", if *.both { "both `url` and `release`" } else { "neither `url` nor `release`" })]
+    RemoteSource { record: DeclarationName, both: bool },
+
+    /// A `release` naming a forge no `[forges]` entry declares.
+    #[error(
+        "{record}: release names forge `{forge}`, which this manifest does not declare; \
+         add a `[forges.{forge}]` record"
+    )]
+    ForgeUndeclared {
+        record: DeclarationName,
+        forge: ItemId,
+    },
+
+    /// A `[forges]` entry under the built-in forge's name.
+    #[error("forge `github` is built in and cannot be declared; name the forge something else")]
+    ForgeReserved,
+
+    /// A forge that asks Git for credentials, at a URL that would send them in the clear.
+    #[error(
+        "{record}: {field} is not https://, and a forge with `credentials = \"git\"` sends them only over https://"
+    )]
+    ForgeCredentialsNotHttps {
+        record: DeclarationName,
+        field: &'static str,
+    },
+
+    /// A forge that would send a credential looked up for its origin to another host.
+    #[error(
+        "{record}: api is not on the origin's host and port, so a forge with \
+         `credentials = \"git\"` would send the origin's credential elsewhere; only \
+         https://github.com may name https://api.github.com"
+    )]
+    ForgeCredentialsElsewhere { record: DeclarationName },
+
+    /// A host-selection field beside an explicit `asset`, which selection then never reads.
+    #[error(
+        "{record}: release has `{field}` and `asset`; `{field}` chooses among builds for this \
+         host, and an `asset` names the build itself"
+    )]
+    HostFieldWithAsset {
+        record: DeclarationName,
+        field: &'static str,
     },
 
     /// A filter over direct children whose pattern could only match below one.
@@ -319,9 +438,17 @@ pub(crate) enum ValueRule {
     GitRef,
     /// A SHA-256 digest.
     Digest,
-    /// The `http://` or `https://` base a release path is appended to: it names a host, and
+    /// A release asset's name, or a one-segment glob over asset names.
+    AssetName,
+    /// The `http://` or `https://` base a forge's paths are appended to: it names a host, and
     /// has no credentials, query, or fragment.
     ReleaseHost,
+    /// A GitHub repository as `OWNER/REPO`, spelled as GitHub names them.
+    GithubRepository,
+    /// A C library family to select a Linux build for: `auto`, `gnu`, or `musl`.
+    Libc,
+    /// A glibc version: dot-separated decimal components, such as `2.31`.
+    GlibcVersion,
     /// Any text, such as part of a command.
     Text,
 }
@@ -339,6 +466,9 @@ impl ValueRule {
             Self::Destination => check_dest(value),
             Self::Url => check_url(value),
             Self::ReleaseHost => check_release_host(value),
+            Self::GithubRepository if !is_github_repository(value) => {
+                Err(ValueError::NotARepository)
+            }
             Self::GitSource if value.trim().is_empty() => Err(ValueError::GitSourceEmpty),
             Self::GitRef if value.trim().is_empty() => Err(ValueError::GitRefEmpty),
             Self::Digest
@@ -346,7 +476,17 @@ impl ValueRule {
             {
                 Err(ValueError::DigestNotSha256)
             }
-            Self::GitSource | Self::GitRef | Self::Digest | Self::Text => Ok(()),
+            Self::AssetName if !is_asset_name(value) => Err(ValueError::NotAnAssetName),
+            Self::Libc if !matches!(value, "auto" | "gnu" | "musl") => Err(ValueError::NotALibc),
+            Self::GlibcVersion if !is_glibc_version(value) => Err(ValueError::NotAGlibcVersion),
+            Self::GitSource
+            | Self::GitRef
+            | Self::Digest
+            | Self::AssetName
+            | Self::GithubRepository
+            | Self::Libc
+            | Self::GlibcVersion
+            | Self::Text => Ok(()),
         }
     }
 }
@@ -370,10 +510,10 @@ pub(crate) enum ValueError {
     #[error("names no host")]
     NoHost,
 
-    #[error("contains credentials before `@`; a release lookup sends none")]
+    #[error("contains credentials before `@`; Git supplies a forge's credential")]
     Credentials,
 
-    #[error("has a query or fragment, so the release path cannot be appended to it")]
+    #[error("has a query or fragment, so an API path cannot be appended to it")]
     QueryOrFragment,
 
     #[error("is not a valid URL")]
@@ -390,6 +530,49 @@ pub(crate) enum ValueError {
 
     #[error("is empty; a ref names a branch, tag, or commit to follow")]
     GitRefEmpty,
+
+    #[error(
+        "is not a repository as `OWNER/REPO`, such as `junegunn/fzf`: an owner of ASCII \
+         letters, digits, and `-`, and a repository of those, `_`, and `.`, with no scheme, \
+         host, or `.git` suffix"
+    )]
+    NotARepository,
+
+    #[error("is not an asset name, or a glob over asset names, with no `/`")]
+    NotAnAssetName,
+
+    #[error("is not `auto`, `gnu`, or `musl`")]
+    NotALibc,
+
+    #[error("is not a glibc version, such as `2.31`: decimal numbers separated by `.`")]
+    NotAGlibcVersion,
+}
+
+/// Whether `value` is a version of dot-separated decimal components, such as `2.31`.
+fn is_glibc_version(value: &str) -> bool {
+    value
+        .split('.')
+        .all(|component| !component.is_empty() && component.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `value` is an asset name or a glob that matches within one path segment.
+fn is_asset_name(value: &str) -> bool {
+    !value.contains('/') && Pattern::try_from(value.to_owned()).is_ok()
+}
+
+/// Whether `value` names a GitHub repository as `OWNER/REPO`.
+fn is_github_repository(value: &str) -> bool {
+    let owner_char = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let repo_char = |c: char| owner_char(c) || c == '_' || c == '.';
+    value.split_once('/').is_some_and(|(owner, repo)| {
+        !owner.is_empty()
+            && owner.chars().all(owner_char)
+            && !repo.is_empty()
+            && repo.chars().all(repo_char)
+            && repo != "."
+            && repo != ".."
+            && !repo.ends_with(".git")
+    })
 }
 
 /// A literal value as a diagnostic shows it after its field name: nothing if it is blank.
@@ -435,16 +618,72 @@ pub(super) fn check_template(
     }
 }
 
-/// Check a `run` action: its command parses, a stateful trigger has an `id` to keep state under,
-/// and each `after` target is an action declared earlier, at `positions`, or a remote in
-/// `remotes` that a [`ReadAs::Leaf`] manifest declares.
-pub(super) fn check_run(
-    action: &RunAction,
+/// Check an `edit-config` action's format and values: each path is written once, holds no other,
+/// and has one source, whose expression parses. The format of a templated destination is known
+/// only when the action runs.
+pub(super) fn check_edit(
+    action: &EditConfigAction,
     record: &DeclarationName,
-    positions: &BTreeMap<&ItemId, usize>,
-    remotes: &BTreeMap<ItemId, Remote>,
-    read_as: ReadAs,
 ) -> Result<(), ManifestError> {
+    if let (None, Some(dest)) = (action.format, action.dest.literal())
+        && ConfigFormat::of(Path::new(dest)).is_none()
+    {
+        return Err(ManifestError::FormatUnknown {
+            record: record.clone(),
+            dest: action.dest.source().to_owned(),
+        });
+    }
+    if action.values.is_empty() {
+        return Err(ManifestError::NothingAssigned {
+            record: record.clone(),
+        });
+    }
+    for (index, assignment) in action.values.iter().enumerate() {
+        let path = &assignment.path;
+        if path.keys().is_empty() {
+            return Err(ManifestError::AssignmentPathEmpty {
+                record: record.clone(),
+                number: index + 1,
+            });
+        }
+        if assignment.value.is_some() == assignment.expression.is_some() {
+            return Err(ManifestError::AssignmentSource {
+                record: record.clone(),
+                path: path.clone(),
+                both: assignment.value.is_some(),
+            });
+        }
+        if let Some(expression) = &assignment.expression {
+            expression
+                .syntax()
+                .map_err(|error| syntax_error(record, "expression", error))?;
+        }
+        for earlier in &action.values[..index] {
+            let (outer, inner) = match earlier.path.leads_to(path) {
+                true => (&earlier.path, path),
+                false if path.leads_to(&earlier.path) => (path, &earlier.path),
+                false => continue,
+            };
+            return Err(if outer == inner {
+                ManifestError::AssignmentRepeated {
+                    record: record.clone(),
+                    path: path.clone(),
+                }
+            } else {
+                ManifestError::AssignmentsOverlap {
+                    record: record.clone(),
+                    outer: outer.clone(),
+                    inner: inner.clone(),
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Check a `run` action: its command, directory, and environment parse, and its trigger is not
+/// `missing`.
+pub(super) fn check_run(action: &RunAction, record: &DeclarationName) -> Result<(), ManifestError> {
     for part in action.command.parts() {
         check_template(part, "command", ValueRule::Text, record)?;
     }
@@ -452,18 +691,37 @@ pub(super) fn check_run(
     for value in action.env.values() {
         check_template(value, "env", ValueRule::Text, record)?;
     }
-    if action.trigger.keeps_state() && action.id.is_none() {
-        return Err(ManifestError::StatefulTriggerWithoutId {
+    if let Trigger::Missing = action.trigger {
+        return Err(ManifestError::MissingTriggerOnRun {
             record: record.clone(),
-            trigger: action.trigger.kind(),
         });
     }
-    let Trigger::After(targets) = &action.trigger else {
+    Ok(())
+}
+
+/// Check the `trigger` of the action `id`: a stateful one has an `id` to keep state under, and
+/// each `after` target is an action declared earlier, at `positions`, or a remote in `remotes`
+/// that a [`ReadAs::Leaf`] manifest declares.
+pub(super) fn check_trigger(
+    trigger: &Trigger,
+    id: Option<&ItemId>,
+    record: &DeclarationName,
+    positions: &BTreeMap<&ItemId, usize>,
+    remotes: &BTreeMap<ItemId, Remote>,
+    read_as: ReadAs,
+) -> Result<(), ManifestError> {
+    if trigger.keeps_state() && id.is_none() {
+        return Err(ManifestError::StatefulTriggerWithoutId {
+            record: record.clone(),
+            trigger: trigger.kind(),
+        });
+    }
+    let Trigger::After(targets) = trigger else {
         return Ok(());
     };
     for target in targets {
         match target {
-            AfterTarget::Action(target) if action.id.as_ref() == Some(target) => {
+            AfterTarget::Action(target) if id == Some(target) => {
                 return Err(ManifestError::AfterTargetSelf {
                     record: record.clone(),
                     target: target.clone(),
@@ -642,6 +900,47 @@ pub(super) fn check_inclusion_remote(
     }
 }
 
+/// Check that every `vars` override of an inclusion parses as a template.
+pub(super) fn check_inclusion_vars(
+    action: &IncludeRemoteAction,
+    record: &DeclarationName,
+) -> Result<(), ManifestError> {
+    for (name, value) in &action.vars {
+        value
+            .syntax()
+            .map_err(|error| ManifestError::OverrideSyntax {
+                record: record.clone(),
+                name: name.clone(),
+                source: Box::new(error.clone()),
+            })?;
+    }
+    Ok(())
+}
+
+/// Check that an inclusion's `pass-data` names each key once, and none its `data` writes.
+/// Whether the leaf has the keys is decided when the inclusion opens.
+pub(super) fn check_inclusion_data(
+    action: &IncludeRemoteAction,
+    record: &DeclarationName,
+) -> Result<(), ManifestError> {
+    let mut seen = BTreeSet::new();
+    for key in &action.pass_data {
+        if !seen.insert(key) {
+            return Err(ManifestError::PassDataRepeated {
+                record: record.clone(),
+                key: key.clone(),
+            });
+        }
+        if action.data.contains(key) {
+            return Err(ManifestError::PassDataOverlaps {
+                record: record.clone(),
+                key: key.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Reject incompatible inclusion filters. At most one of `install-actions`, `install-groups`,
 /// and `exclude-groups` may be present; `exclude-actions` cannot accompany `install-actions`.
 pub(super) fn check_inclusion_filters(
@@ -748,7 +1047,7 @@ fn is_http_url(source: &str) -> bool {
     scheme("http://") || scheme("https://")
 }
 
-/// Check a release lookup's base URL: `http://` or `https://`, then a host with no
+/// Check a forge's base URL: `http://` or `https://`, then a host with no
 /// credentials, then an optional path with no query or fragment, all of it a URI the HTTP
 /// client can request.
 fn check_release_host(value: &str) -> Result<(), ValueError> {
@@ -808,35 +1107,37 @@ fn is_host(host: &str) -> bool {
     }
 }
 
-/// Check a `[vars]` entry: a `github-url` parses, reads only `env` and `facts`, and, if it is
-/// literal, is an http(s) URL.
-pub(super) fn check_var(spec: &VarSpec, record: &DeclarationName) -> Result<(), ManifestError> {
-    let VarSpec::Dynamic(DynamicVarSpec {
-        source: DynamicSource::GithubRelease(release),
-        ..
-    }) = spec
-    else {
-        return Ok(());
-    };
-    let Some(url) = &release.github_url else {
-        return Ok(());
-    };
-    check_template(url, "github-url", ValueRule::ReleaseHost, record)?;
-    match url
-        .roots()
-        .into_iter()
-        .find(|root| !HOST_NAMESPACES.contains(root))
-    {
-        Some(root) => Err(ManifestError::GithubUrlReadsVariable {
-            record: record.clone(),
-            root: root.to_owned(),
+/// Check a `[vars]` entry: every template and guard in it parses, and each literal template
+/// satisfies its field's rule. A templated field is checked when it is evaluated. Every case is
+/// checked, whatever its guard would decide.
+pub(super) fn check_var(spec: &VarSpec, name: &VarName) -> Result<(), ManifestError> {
+    let record = DeclarationName::Var(name.clone());
+    match spec {
+        VarSpec::Static(value) => check_template(value, "value", ValueRule::Text, &record),
+        VarSpec::Dynamic(spec) => check_dynamic(spec, &record),
+        VarSpec::Cases(cases) => cases.iter().enumerate().try_for_each(|(index, case)| {
+            let record = DeclarationName::VarCase {
+                name: Box::new(name.clone()),
+                case: index + 1,
+            };
+            check_conditions(case.when.as_ref(), None, &record)?;
+            match &case.payload {
+                CasePayload::Value(value) => {
+                    check_template(value, "value", ValueRule::Text, &record)
+                }
+                CasePayload::Dynamic(spec) => check_dynamic(spec, &record),
+            }
         }),
-        None => Ok(()),
     }
 }
 
-/// The namespaces that exist before any variable resolves.
-const HOST_NAMESPACES: [&str; 2] = ["env", "facts"];
+/// Check a dynamic declaration's templates, as [`check_var`] does.
+fn check_dynamic(spec: &DynamicVarSpec, record: &DeclarationName) -> Result<(), ManifestError> {
+    spec.command
+        .parts()
+        .iter()
+        .try_for_each(|part| check_template(part, "command", ValueRule::Text, record))
+}
 
 /// Validate an optional archive-root path or the `*` automatic-root selector.
 pub(super) fn check_archive_root(

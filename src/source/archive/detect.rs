@@ -8,9 +8,18 @@ const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 /// The first bytes of a bzip2 stream, before the digit giving its block size.
 const BZIP2_MAGIC: &[u8] = b"BZh";
 
+/// The first bytes of an xz stream.
+const XZ_MAGIC: &[u8] = b"\xfd7zXZ\x00";
+
+/// The first bytes of a zstd frame.
+const ZSTD_MAGIC: &[u8] = b"\x28\xb5\x2f\xfd";
+
 /// The first bytes of a zip archive: a local file header, or for an empty archive the end
 /// of its central directory.
 const ZIP_MAGICS: [&[u8]; 2] = [b"PK\x03\x04", b"PK\x05\x06"];
+
+/// The first bytes of a 7-zip archive, which batfiles does not unpack.
+const SEVEN_ZIP_MAGIC: &[u8] = b"7z\xbc\xaf\x27\x1c";
 
 /// Number of bytes in a tar header block, and so the most [`identify`] reads.
 pub(super) const HEADER_BYTES: usize = 512;
@@ -32,6 +41,10 @@ pub(super) fn identify(head: &[u8]) -> Result<Format, &'static str> {
         Ok(Format::Tar(Compression::Gzip))
     } else if is_bzip2(head) {
         Ok(Format::Tar(Compression::Bzip2))
+    } else if head.starts_with(XZ_MAGIC) {
+        Ok(Format::Tar(Compression::Xz))
+    } else if head.starts_with(ZSTD_MAGIC) {
+        Ok(Format::Tar(Compression::Zstd))
     } else if ZIP_MAGICS.iter().any(|magic| head.starts_with(magic)) {
         Ok(Format::Zip)
     } else if is_tar_header(head) {
@@ -90,16 +103,8 @@ fn octal(field: &[u8]) -> Option<u32> {
 /// What a run of leading bytes is, in the words a diagnostic uses, where it is recognizable
 /// as an archive or compressed stream batfiles does not read.
 pub(super) fn looks_like(head: &[u8]) -> Option<&'static str> {
-    for (magic, name) in [
-        (&b"\xfd7zXZ\x00"[..], "an xz archive"),
-        (&b"\x28\xb5\x2f\xfd"[..], "a zstd archive"),
-        (&b"7z\xbc\xaf\x27\x1c"[..], "a 7-zip archive"),
-    ] {
-        if head.starts_with(magic) {
-            return Some(name);
-        }
-    }
-    None
+    head.starts_with(SEVEN_ZIP_MAGIC)
+        .then_some("a 7-zip archive")
 }
 
 #[cfg(test)]
@@ -108,7 +113,11 @@ mod tests {
 
     #[test]
     fn leading_bytes_are_named_where_they_are_recognizable() {
-        assert_eq!(looks_like(b"\xfd7zXZ\x00rest"), Some("an xz archive"));
+        assert_eq!(
+            looks_like(b"7z\xbc\xaf\x27\x1crest"),
+            Some("a 7-zip archive")
+        );
+        assert_eq!(looks_like(b"\xfd7zXZ\x00rest"), None);
         assert_eq!(
             identify(b"<!DOCTYPE html>").err(),
             Some("not an archive batfiles recognizes")
@@ -125,6 +134,20 @@ mod tests {
         for refused in [&b"BZh0"[..], b"BZhx", b"BZh", b"BZ"] {
             assert!(!is_bzip2(refused), "{refused:?}");
         }
+    }
+
+    #[test]
+    fn xz_and_zstd_streams_are_recognized_by_their_magic() {
+        assert!(matches!(
+            identify(b"\xfd7zXZ\x00\x00\x04"),
+            Ok(Format::Tar(Compression::Xz))
+        ));
+        assert!(matches!(
+            identify(b"\x28\xb5\x2f\xfd\x24\x00"),
+            Ok(Format::Tar(Compression::Zstd))
+        ));
+        // A skippable frame carries a magic number of its own.
+        assert!(identify(b"\x50\x2a\x4d\x18\x00\x00\x00\x00").is_err());
     }
 
     /// One header block, checksummed, with `magic` written where a `ustar`

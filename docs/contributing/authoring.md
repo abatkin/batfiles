@@ -46,7 +46,9 @@ moved document, including examples and edge cases, and update its owner in
 | Material | Reader's question | Reference |
 | --- | --- | --- |
 | Commands, selection, output, dry-run, failure handling | What does this invocation do? | [Shared command rules](../cmdline.md), [command pages](../commands/sync.md) |
-| Manifest schema, actions, remotes, conditions, clone lists | How do I declare it? | [Repository format](../repoformat.md), [action pages](../actions/copy.md) |
+| Manifest schema, actions, clone lists | How do I declare it? | [Manifest and actions](../repoformat.md), [action pages](../actions/copy.md) |
+| Remotes, releases, forges | How do I bring external content into the repository? | [Remotes and forges](../remotes.md) |
+| Variables, conditions, expressions, templates | How do I vary a manifest by machine? | [Variables, conditions and templates](../variables.md) |
 | Locations, environment, precedence, dynamic execution | Where does this value come from? | [Environment](../environment.md) |
 | Conflicts, seeds, permissions, archives, Git updates | What happens to my existing content? | [Safety](../safety.md) |
 | Persistent choices, caches, locks, atomic writes | What is stored on this machine? | [State](../state.md) |
@@ -66,17 +68,8 @@ Use reserved example domains for illustrative network sources. Executable
 examples and tests use isolated homes, state, and local repositories or servers;
 they must not touch the reader's real dotfiles or require external services.
 
-Documentation on `main` describes that revision. Label behavior that is not
-yet in a stable release with a paragraph of its own, directly after the heading
-or the text it qualifies:
-
-```md
-**Unreleased:** `--ref` requires a build newer than 0.1.0.
-```
-
-Remove the labels when the release that ships those features is cut. A stable
-release cannot be tagged while any published page still carries the Unreleased
-label; see [release management](../../dist/README.md#a-stable-release).
+Documentation on `main` describes that revision as released: leave out version
+requirements, unreleased notices, and migration notes.
 Do not describe ideas from [enhancements](enhancements.md) as supported behavior.
 
 ## Building and previewing
