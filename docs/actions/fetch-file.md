@@ -1,6 +1,6 @@
 # `fetch-file`
 
-Declares one file downloaded to a destination where nothing is.
+Declares one file downloaded to a destination where nothing is, or kept current there.
 
 ```toml
 [[actions]]
@@ -17,13 +17,16 @@ dest = "~/.vim/autoload/pathogen.vim"
 | `sha256` | [template string](../variables.md#templates) |    no    | 64 hexadecimal digits: the digest the fetched bytes must have.       |
 | `executable` | boolean | no  | Whether the file lands executable. Defaults to `false`.              |
 | `decompress` | boolean | no  | Whether the download is a gzip, bzip2, xz, or zstd stream holding the file. Defaults to `false`. |
+| `trigger` | [trigger](../triggers.md#triggers) | no | When the destination is checked. Defaults to `"missing"`, which seeds only a vacant one. |
 
 The shared [transfer](../repoformat.md#the-transfer-both-fetching-actions-share),
 [seed](../safety.md#seeds-do-not-replace-and-so-do-not-refuse),
 [staging](../safety.md#staging-and-publication), and
 [permission](../safety.md#installed-permissions) rules apply. An occupied
-destination costs no transfer unless [refresh](../safety.md#refreshing-seeds) is
-requested. On Unix, `executable` installs the file `0755` rather than `0644`.
+destination costs no transfer unless it is
+[refreshed](../safety.md#refreshing-seeds), by option or by a
+[trigger](../triggers.md#what-a-due-file-action-does) that is due. On Unix,
+`executable` installs the file `0755` rather than `0644`.
 
 Without `decompress`, downloaded bytes are installed unchanged, including any
 archive. With it, gzip, bzip2, xz, or zstd compression is detected from the

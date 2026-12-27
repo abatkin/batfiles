@@ -30,15 +30,10 @@ pub(crate) fn read_or_default<T: DeserializeOwned + Default>(path: &Path) -> Res
     }
 }
 
-/// Like [`read_or_default`], but report a parse error's position without quoting the document.
-pub(crate) fn read_or_default_without_excerpt<T: DeserializeOwned + Default>(
-    path: &Path,
-) -> Result<T, Error> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
-        Err(error) => return Err(Error::reading(path)(error)),
-    };
+/// Like [`read`], but report a parse error's position without quoting the document, which may
+/// hold private values.
+pub(crate) fn read_without_excerpt<T: DeserializeOwned>(path: &Path) -> Result<T, Error> {
+    let text = fs::read_to_string(path).map_err(Error::reading(path))?;
     toml::from_str(&text).map_err(|mut source| {
         source.set_input(None);
         let path = path.to_path_buf();
@@ -54,6 +49,16 @@ pub(crate) fn read_or_default_without_excerpt<T: DeserializeOwned + Default>(
             source: Box::new(source),
         }
     })
+}
+
+/// [`read_without_excerpt`], returning `T::default()` if the file is missing.
+pub(crate) fn read_or_default_without_excerpt<T: DeserializeOwned + Default>(
+    path: &Path,
+) -> Result<T, Error> {
+    match read_without_excerpt(path) {
+        Err(error) if error.is_not_found() => Ok(T::default()),
+        other => other,
+    }
 }
 
 /// Serialize and atomically replace a document, creating missing parents.

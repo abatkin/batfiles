@@ -34,7 +34,7 @@ pub(super) fn for_each_child(
     context: &RunContext,
     install: &ChildInstall,
     mut selects: impl FnMut(&OsStr) -> bool,
-    install_one: impl Fn(&Path, &Path) -> Result<bool, Error>,
+    mut install_one: impl FnMut(&Path, &Path) -> Result<bool, Error>,
 ) -> Result<Children, Error> {
     let directory = context.ensure_directory(install.dest_dir)?;
     if !directory.usable() {

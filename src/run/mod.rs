@@ -136,7 +136,7 @@ impl RunKind<'_> {
         }
     }
 
-    /// The address whose `run` trigger the command waives, if any.
+    /// The address whose trigger the command waives, if any.
     fn waived(&self) -> Option<&ItemAddress> {
         match self {
             Self::Apply { waived } => *waived,
@@ -343,15 +343,15 @@ fn entry_addresses<'a>(plan: &'a [PlannedRecord<'_>]) -> Vec<&'a ItemAddress> {
 /// What carrying out one step came to.
 #[derive(Default)]
 struct Outcome {
-    /// Whether the record was dispatched, including a `run` action its trigger passed over.
+    /// Whether the record was dispatched, including an action its trigger passed over.
     dispatched: bool,
     /// Whether the record changed something.
     changed: bool,
 }
 
 /// Carry out one step, whose record is read from `tree` and whose templates resolve against
-/// `bindings`, reading `env` as `env` allows. A `run` action runs only if `triggers` says so.
-/// A change, and a `run` action's success, is recorded there.
+/// `bindings`, reading `env` as `env` allows. An action with a trigger is dispatched only if
+/// `triggers` says so. A change, and such an action's success, is recorded there.
 fn execute(
     step: &Step<'_>,
     tree: Tree<&ItemId>,
@@ -373,12 +373,9 @@ fn execute(
                 dispatched: true,
                 changed: false,
             };
-            let run = match &record.action {
-                Action::Run(run) => Some(run),
-                _ => None,
-            };
-            if let Some(run) = run {
-                match triggers.decide(record, run, context.mode()) {
+            let trigger = record.action.trigger();
+            if let Some(trigger) = trigger {
+                match triggers.decide(record, trigger, context.mode()) {
                     Verdict::Run => {}
                     Verdict::Skip(reason) => {
                         reporter.detail(1, &format!("not run: {reason}"));
@@ -391,18 +388,16 @@ fn execute(
                 }
             }
             let fields = Resolver::new(&record.heading, bindings, env);
-            let changed = action::dispatch(prepared, tree, &fields, context)?;
-            if changed {
-                if let Some(run) = run {
-                    triggers.succeeded(record, run);
-                }
-                if let Some(address) = &record.address {
-                    triggers.changed(address);
-                }
+            let applied = action::dispatch(prepared, tree, &fields, context)?;
+            if let Some(trigger) = trigger.filter(|_| applied.succeeded) {
+                triggers.succeeded(record, trigger);
+            }
+            if let Some(address) = record.address.as_ref().filter(|_| applied.changed) {
+                triggers.changed(address);
             }
             Ok(Outcome {
                 dispatched: true,
-                changed,
+                changed: applied.changed,
             })
         }
     }
@@ -443,6 +438,7 @@ fn run_pipeline(
     );
     let scope = VarScope::resolve(
         leaf,
+        &manifest.data,
         &invocation.roots.machine,
         invocation.env,
         invocation.vars,
@@ -516,7 +512,7 @@ struct Loaded<'a> {
     forges: &'a BTreeMap<ItemId, Forge>,
     selection: &'a Selection<'a>,
     context: &'a RunContext<'a>,
-    /// The leaf's variables.
+    /// The leaf's variables and data.
     scope: &'a Rc<VarScope>,
     host: &'a HostNamespaces,
 }

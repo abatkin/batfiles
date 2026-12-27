@@ -260,7 +260,7 @@ fn malformed_release_cache_reports_the_position_without_quoting_the_line() {
     let tree = Tree::new();
     tree.write_manifest(&manifest(&forge, "none", ARCHIVE_REMOTE));
     let cache = tree.path("cache/releases.toml");
-    let document = format!("[[tool]]\npayload = {{ link = 1, download = \"{PAYLOAD_URL}\" }}\n");
+    let document = format!("[[tool]]\npayload = {{ link = \"{PAYLOAD_URL}\" }}\n");
     fs::write(&cache, &document).expect("a malformed cache");
 
     let failed = sync(&tree).arg("-v").assert().failure();
@@ -274,35 +274,6 @@ fn malformed_release_cache_reports_the_position_without_quoting_the_line() {
         fs::read_to_string(cache).expect("unchanged cache"),
         document
     );
-}
-
-#[test]
-fn legacy_browser_links_are_discarded_even_on_a_cache_hit() {
-    let tool = ForgeAsset::new(101, FILE, FIRST.as_bytes());
-    let forge = ForgeServer::http(vec![tool, checksums(201, FIRST.as_bytes(), FILE)]);
-    let tree = Tree::new();
-    tree.write_manifest(&manifest(&forge, "none", FILE_REMOTE));
-    sync(&tree).arg("--dry-run").assert().success();
-    let cache = tree.path("cache/releases.toml");
-    let clean = fs::read_to_string(&cache).expect("the release cache");
-    let legacy = clean
-        .replace(
-            "[tool.payload]",
-            &format!("[tool.payload]\ndownload = \"{PAYLOAD_URL}\""),
-        )
-        .replace(
-            "[tool.checksums]",
-            &format!("[tool.checksums]\ndownload = \"{CHECKSUM_URL}\""),
-        );
-    assert!(legacy.contains(PAYLOAD_URL) && legacy.contains(CHECKSUM_URL));
-    fs::write(&cache, legacy).expect("a legacy cache");
-
-    forge.forget();
-    let reused = sync(&tree).args(["--dry-run", "-v"]).assert().success();
-    assert!(forge.asked().is_empty());
-    assert!(stderr_of(&reused).contains("owner/tool@v1.0/tool-linux"));
-    assert_private(&tree, &reused);
-    assert_eq!(fs::read_to_string(cache).expect("rewritten cache"), clean);
 }
 
 #[test]

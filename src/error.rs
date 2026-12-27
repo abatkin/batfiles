@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::action::edit_config::EditError;
 use crate::commands::init;
 use crate::commands::update;
 use crate::filesystem::paths::ExistingNode;
@@ -89,6 +90,17 @@ pub(crate) enum Error {
     VariableCycle {
         chain: String,
         inclusion: Option<String>,
+    },
+
+    /// A template file that does not parse or cannot be rendered. The message of a syntax error
+    /// may quote the file; none shows a value the file read.
+    #[error("{} {problem} at line {line}, column {column}: {message}", .path.display())]
+    TemplateFile {
+        path: PathBuf,
+        problem: &'static str,
+        line: usize,
+        column: usize,
+        message: String,
     },
 
     /// A template field of a record that has no usable value.
@@ -253,13 +265,21 @@ pub(crate) enum Error {
     )]
     CommandsNotAllowed { record: String, remote: ItemId },
 
-    /// A contributed `run` action whose trigger keeps state, from an inclusion without the `id`
+    /// A contributed action whose trigger keeps state, from an inclusion without the `id`
     /// its address needs.
     #[error(
         "{record}: its trigger records state under the action's address, which needs an `id` on \
          {inclusion}"
     )]
-    StatefulRunInUnnamedInclusion { record: String, inclusion: String },
+    StatefulTriggerInUnnamedInclusion { record: String, inclusion: String },
+
+    /// An opened inclusion passing a data key the leaf does not have.
+    #[error(
+        "{inclusion}: `pass-data` names {}, which the leaf's data does not have; add it to \
+         [data] in batfiles.toml or to data.toml",
+        quoted_value(.key)
+    )]
+    PassedDataMissing { inclusion: String, key: String },
 
     /// An included remote's materialization has no manifest.
     #[error(
@@ -297,6 +317,51 @@ pub(crate) enum Error {
         .installed.display()
     )]
     SourceInsideDestination { installed: PathBuf, dest: PathBuf },
+
+    /// A destination is the very file it would be rendered from.
+    #[error(
+        "cannot render {} into {}: they are the same file, directly or through a link; choose \
+         another `dest`, or remove the link",
+        .installed.display(),
+        .dest.display()
+    )]
+    DestinationIsSource { installed: PathBuf, dest: PathBuf },
+
+    /// A `template` source that is not a regular file.
+    #[error("cannot render {}: it is not a regular file", .path.display())]
+    TemplateNotAFile { path: PathBuf },
+
+    /// A `template` source that is not UTF-8, from the byte at `offset`, counted from 0.
+    #[error("cannot render {}: it is not UTF-8 text, from byte offset {offset}", .path.display())]
+    TemplateNotText { path: PathBuf, offset: usize },
+
+    /// A destination to edit that is a symlink, wherever it leads.
+    #[error(
+        "cannot edit {}: it is a symlink to {}; an edit replaces the file itself, so name the \
+         file the link leads to, or remove the link",
+        .path.display(),
+        .written.display()
+    )]
+    EditsSymlink { path: PathBuf, written: PathBuf },
+
+    /// A destination to edit that is not a regular file.
+    #[error("cannot edit {}: it is {found}, and only a regular file can be edited", .path.display())]
+    NotEditable { path: PathBuf, found: ExistingNode },
+
+    /// A destination whose values cannot be read or assigned. Nothing in the message shows what
+    /// the file holds.
+    #[error("cannot edit {}: {source}", .path.display())]
+    Edit {
+        path: PathBuf,
+        source: Box<EditError>,
+    },
+
+    /// A destination that another process wrote while its edit was being prepared or approved.
+    #[error(
+        "cannot edit {}: it changed after batfiles read it; run the command again",
+        .path.display()
+    )]
+    ChangedWhileEditing { path: PathBuf },
 
     /// A staging or download scratch path is already occupied.
     #[error(

@@ -34,6 +34,8 @@ const ENV: &str = "env";
 /// Reserved namespace for user variables; missing keys and variables with no value return empty
 /// strings.
 const VARS: &str = "vars";
+/// Reserved namespace for structured data; a missing key is an evaluation error.
+const DATA: &str = "data";
 
 /// A condition, parsed as it is read. A condition that does not parse is kept with its error,
 /// so that manifest validation can report it with the record that holds it.
@@ -62,7 +64,8 @@ impl Condition {
         self.parsed.as_ref().map(|_| ())
     }
 
-    /// The variables the condition reads by name, sorted. `env` and `facts` are not variables.
+    /// The variables the condition reads by name, sorted. `env`, `facts`, and `data` are not
+    /// variables.
     /// None if it does not parse.
     pub fn variables(&self) -> BTreeSet<&str> {
         self.parsed
@@ -89,14 +92,17 @@ impl Eq for Condition {}
 
 impl From<String> for Condition {
     fn from(source: String) -> Self {
-        let parsed = parse_expression(&source)
-            .map_err(|error| SyntaxError::new("condition", &source, &error))
-            .and_then(|expression| {
-                check_vars("condition", &source, expression.references())?;
-                Ok(expression)
-            });
+        let parsed = parse("condition", &source);
         Self { source, parsed }
     }
+}
+
+/// Parse `source`, a `what`, refusing the reads of `vars` that [`check_vars`] does.
+pub(super) fn parse(what: &'static str, source: &str) -> Result<Expression, SyntaxError> {
+    let expression =
+        parse_expression(source).map_err(|error| SyntaxError::new(what, source, &error))?;
+    check_vars(what, source, expression.references())?;
+    Ok(expression)
 }
 
 /// Refuse the first reference among `references`, found in `source`, a `what`, that reads
@@ -107,10 +113,7 @@ pub(super) fn check_vars<'a>(
     source: &str,
     references: impl IntoIterator<Item = Reference<'a>>,
 ) -> Result<(), SyntaxError> {
-    match references
-        .into_iter()
-        .find(|reference| reference.root() == VARS && variable(reference).is_none())
-    {
+    match unnamed_vars(references) {
         Some(reference) => Err(SyntaxError::unnamed_vars(
             what,
             source,
@@ -121,11 +124,25 @@ pub(super) fn check_vars<'a>(
     }
 }
 
+/// The first of `references` that reads `vars` without naming a variable.
+pub(super) fn unnamed_vars<'a>(
+    references: impl IntoIterator<Item = Reference<'a>>,
+) -> Option<Reference<'a>> {
+    references
+        .into_iter()
+        .find(|reference| reference.root() == VARS && variable(reference).is_none())
+}
+
+/// What a read of `vars` that names no variable did wrong, following how it was written.
+pub(super) const VARS_NEEDS_A_NAME: &str = "must name a variable: write `vars.<name>` or \
+     `vars['<name>']`; `vars` cannot be indexed by an expression or used as a value";
+
 /// The variable `reference` reads by name: the name after `vars`, or a bare name. `None` for
-/// `env` and `facts`, and for `vars` not followed by a name, which [`check_vars`] refuses.
+/// `env`, `facts`, and `data`, and for `vars` not followed by a name, which [`check_vars`]
+/// refuses.
 pub(super) fn variable<'a>(reference: &Reference<'a>) -> Option<&'a str> {
     match reference.root() {
-        ENV | FACTS => None,
+        ENV | FACTS | DATA => None,
         VARS => match reference.path().first() {
             Some(Accessor::Member(name) | Accessor::Key(name)) => Some(name),
             _ => None,
@@ -283,6 +300,18 @@ pub(crate) struct Position {
     pub column: usize,
 }
 
+impl Position {
+    /// The position of byte `offset`, a character boundary, in `text`.
+    pub(super) fn at(text: &str, offset: usize) -> Self {
+        let before = &text[..offset];
+        let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+        Self {
+            line: before.matches('\n').count() + 1,
+            column: before[line_start..].chars().count() + 1,
+        }
+    }
+}
+
 /// Where the library located an error, without its source snippet.
 impl From<&Location> for Position {
     fn from(location: &Location) -> Self {
@@ -307,20 +336,9 @@ impl SyntaxError {
     /// A read of `vars`, written as `span` in `candidate`, a `what`, that does not name a
     /// variable. The position is that of `vars` itself, which starts at byte `start`.
     fn unnamed_vars(what: &'static str, candidate: &str, span: Range<usize>, start: usize) -> Self {
-        let before = &candidate[..start];
-        let position = Position {
-            line: before.matches('\n').count() + 1,
-            column: before
-                .rsplit('\n')
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .count()
-                + 1,
-        };
+        let position = Position::at(candidate, start);
         let message = format!(
-            "`{}` must name a variable: write `vars.<name>` or `vars['<name>']`; `vars` cannot \
-             be indexed by an expression or used as a value",
+            "`{}` {VARS_NEEDS_A_NAME}",
             escape_controls(&candidate[span])
         );
         Self {
@@ -348,10 +366,10 @@ impl SyntaxError {
 }
 
 /// The message for a parse failure of a kind batfiles does not know.
-const UNPARSEABLE: &str = "it cannot be parsed";
+pub(super) const UNPARSEABLE: &str = "it cannot be parsed";
 
 /// `text` with each control character escaped, so it stays on one line.
-fn escape_controls(text: &str) -> String {
+pub(super) fn escape_controls(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
         if character.is_control() {
@@ -453,7 +471,7 @@ impl<'a> Bindings<'a> {
     }
 
     /// Every variable name read through these bindings so far, by bare name or through `vars`,
-    /// declared or not. `facts`, `env`, and `vars` themselves are not variables.
+    /// declared or not. `facts`, `env`, `vars`, and `data` themselves are not variables.
     pub fn reads(&self) -> BTreeSet<String> {
         self.reads.borrow().clone()
     }
@@ -482,6 +500,7 @@ impl VariableResolver for Bindings<'_> {
             FACTS => Some(self.host.facts.clone()),
             ENV => Some(self.host.env.clone()),
             VARS => Some(self.vars_namespace.clone()),
+            DATA => Some(self.scope.data().namespace()),
             // `None` becomes the evaluator's `ResolveFailed`, which [`Bindings::eval_error`]
             // classifies.
             _ => {
@@ -632,14 +651,20 @@ impl EvalError {
             ErrorKind::ResolveFailed(name) => return Self::Undeclared { name: name.clone() },
             // Batfiles and the evaluator build these from fixed text.
             ErrorKind::Custom(message) => message.clone(),
-            // These name only types, operators, and members written in the expression. The
-            // kind's own message omits the location and source snippet.
+            // An entry of a dictionary, unlike one of a namespace, is not a member.
+            ErrorKind::UnknownMember { type_name, member } if type_name == "dict" => {
+                format!("{kind}; write `['{member}']` to read a dictionary's entry")
+            }
+            // These name only types, operators, members written in the expression, and what
+            // can be iterated. The kind's own message omits the location and source snippet.
             ErrorKind::NotCallable
             | ErrorKind::TypeMismatch(_)
             | ErrorKind::NotCoercible { .. }
             | ErrorKind::DivideByZero
             | ErrorKind::IntegerOverflow { .. }
-            | ErrorKind::UnknownMember { .. } => kind.to_string(),
+            | ErrorKind::UnknownMember { .. }
+            | ErrorKind::NotIterable(_) => kind.to_string(),
+            ErrorKind::LimitExceeded(_) => format!("{kind}; {RENDER_LIMITS}"),
             ErrorKind::NoSuchKey(_) => NO_SUCH_KEY.to_owned(),
             ErrorKind::IndexOutOfBounds { .. } => INDEX_OUT_OF_RANGE.to_owned(),
             ErrorKind::NotIndexable(_) => NOT_INDEXABLE.to_owned(),
@@ -650,6 +675,9 @@ impl EvalError {
     }
 }
 
+/// The fixed budgets of one rendered template file.
+const RENDER_LIMITS: &str =
+    "a template file may run 100,000 loop iterations and produce 16 MiB of text in all";
 const NO_SUCH_KEY: &str = "a dictionary has no entry for the key looked up in it";
 const INDEX_OUT_OF_RANGE: &str = "a list index is out of range";
 const NOT_INDEXABLE: &str =

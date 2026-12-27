@@ -1,4 +1,4 @@
-//! Compose an opened inclusion's variables and filtered records during run assembly.
+//! Compose an opened inclusion's variables, data, and filtered records during run assembly.
 //! [`crate::run::inclusion`] handles identity, admission, and manifest loading.
 
 use std::collections::BTreeMap;
@@ -6,18 +6,21 @@ use std::collections::BTreeMap;
 use crate::manifest::Manifest;
 use crate::manifest::actions::{Action, IncludeRemoteAction};
 use crate::manifest::condition::Exclusion;
+use crate::manifest::data::DataTable;
 use crate::manifest::item::{ItemId, ItemIdList, ItemKind};
 use crate::manifest::vars::VarSpec;
 use crate::output::Reporter;
 use crate::run::inclusion::Inclusion;
 use crate::vars::name::VarName;
 
-/// Variables and records contributed by an opened inclusion.
+/// Variables, data, and records contributed by an opened inclusion.
 pub(super) struct InclusionContents {
     /// The included manifest's `[vars]`: the layer below the leaf's in the
     /// inclusion's [scope](crate::vars::scope::VarScope::with_inclusion). Empty when
     /// the remote declares none.
     pub vars: BTreeMap<VarName, VarSpec>,
+    /// The included manifest's `[data]`.
+    pub data: DataTable,
     pub records: Vec<IncludedRecord>,
 }
 
@@ -32,7 +35,7 @@ pub(super) struct IncludedRecord {
 }
 
 /// Compose `included` using `inclusion`'s identity and `declaration`'s filters. Return its
-/// variables and records with filter results.
+/// variables, data, and records with filter results.
 ///
 /// Drop nested inclusions and warn about them, ignored remote declarations, and unmatched
 /// filter names.
@@ -71,6 +74,7 @@ pub(super) fn compose(
     filter.warn_unmatched(&records, label, remote, reporter);
     InclusionContents {
         vars: included.vars,
+        data: included.data,
         records,
     }
 }

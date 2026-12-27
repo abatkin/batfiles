@@ -17,10 +17,12 @@ use crate::error::Error;
 use crate::location::MachineRoots;
 use crate::manifest::check::ValueRule;
 use crate::manifest::condition::{Bindings, EvalError, HostNamespaces};
+use crate::manifest::data::DataTable;
 use crate::manifest::item::ItemId;
 use crate::manifest::template::{EnvAccess, TemplateError, TemplateString};
 use crate::output::{Reporter, quoted_value};
 use crate::vars::cases::{CaseDeclaration, Chosen};
+use crate::vars::data::{MachineData, ScopeData};
 use crate::vars::dynamic::{
     DynamicDeclaration, DynamicValueState, MissingValueReason, ResolvedDynamicVar,
 };
@@ -366,18 +368,23 @@ pub(crate) struct VarScope {
     evaluated: RefCell<BTreeMap<String, Evaluation>>,
     /// The run's scope, for a scope [derived](Self::with_inclusion) from it.
     base: Option<Rc<Self>>,
+    /// What this scope's expressions read as `data`. An inclusion's scope has its own, and
+    /// takes nothing from the run's by default.
+    data: ScopeData,
 }
 
 impl VarScope {
     /// Read the machine and environment layers and stack them with the leaf's `[vars]`
     /// (`manifest`, as [`layer`](crate::vars::dynamic::DynamicVarResolver::layer) built it) and
-    /// every `--var` (`cli`, in written order), as [`layered`](Self::layered) does.
+    /// every `--var` (`cli`, in written order), as [`layered`](Self::layered) does. The leaf's
+    /// `[data]` is `data`, overridden by the machine's.
     ///
-    /// An unreadable or malformed `vars.toml` fails, and so does whatever fails
+    /// An unreadable or malformed `vars.toml` or `data.toml` fails, and so does whatever fails
     /// [`layered`](Self::layered); [`env_overrides`] warns about and drops unusable environment
     /// names.
     pub fn resolve(
         manifest: BTreeMap<VarName, VarValue>,
+        data: &DataTable,
         roots: &MachineRoots,
         env: &Environment,
         cli: &[(VarName, String)],
@@ -385,20 +392,25 @@ impl VarScope {
         reporter: &Reporter,
     ) -> Result<Rc<Self>, Error> {
         let machine = MachineVars::load(&roots.machine_vars_path())?;
+        let data = ScopeData::leaf(data, &MachineData::load(&roots.machine_data_path())?);
         let environment = env_overrides::overrides(env, reporter);
-        Self::layered(manifest, machine.values, environment, cli, host)
+        Self::layered(manifest, machine.values, environment, cli, data, host)
     }
 
-    /// Stack four already-read layers in increasing precedence order, then
-    /// [prime](Self::prime) the scope against `host`. Fails as priming does.
+    /// Stack four already-read layers in increasing precedence order, whose expressions read
+    /// `data`, then [prime](Self::prime) the scope against `host`. Fails as priming does.
     pub fn layered(
         manifest: BTreeMap<VarName, VarValue>,
         machine: BTreeMap<VarName, String>,
         environment: BTreeMap<VarName, String>,
         cli: &[(VarName, String)],
+        data: ScopeData,
         host: &HostNamespaces,
     ) -> Result<Rc<Self>, Error> {
-        let scope = Rc::new(Self::stack(manifest, machine, environment, cli));
+        let scope = Rc::new(Self {
+            data,
+            ..Self::stack(manifest, machine, environment, cli)
+        });
         scope.prime(host)?;
         Ok(scope)
     }
@@ -435,13 +447,14 @@ impl VarScope {
             layers,
             evaluated: RefCell::default(),
             base: None,
+            data: ScopeData::default(),
         }
     }
 
     /// Derive an inclusion scope with remote variables below the leaf layer and inclusion
     /// overrides directly above it, then [prime](Self::prime) it against `host`. `label`
     /// identifies both added layers. `remote_env` is the included remote when its templates may
-    /// not read `env`.
+    /// not read `env`. The derived scope reads `data` alone, never this scope's.
     ///
     /// Each override in force is evaluated now, in this scope, reading `env` and the host
     /// namespaces in `host`; one that fails has no value. One a machine, environment, or
@@ -459,6 +472,7 @@ impl VarScope {
         remote: &BTreeMap<VarName, VarValue>,
         remote_env: Option<&ItemId>,
         overrides: &BTreeMap<VarName, TemplateString>,
+        data: ScopeData,
         label: &str,
         host: &HostNamespaces,
     ) -> Result<Rc<Self>, Error> {
@@ -495,6 +509,7 @@ impl VarScope {
         }
         let scope = Rc::new(Self {
             base: Some(Rc::clone(self)),
+            data,
             ..Self::of(layers)
         });
         scope.prime(host)?;
@@ -706,6 +721,11 @@ impl VarScope {
             "`{name}` is declared but was read before it was evaluated"
         );
         value
+    }
+
+    /// The structured data this scope's expressions read.
+    pub fn data(&self) -> &ScopeData {
+        &self.data
     }
 
     /// The value of `name` in this scope, or `None` for an undeclared name. A

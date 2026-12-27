@@ -181,6 +181,38 @@ pub(crate) fn refuse_setting_aside_a_source(source: &Path, dest: &Path) -> Resul
     Ok(())
 }
 
+/// Refuse a destination that is the source it would be made from: the same path, a hard link to
+/// it, or a symlink reaching it.
+pub(crate) fn refuse_same_file(source: &Path, dest: &Path) -> Result<(), Error> {
+    if same_file(source, dest) {
+        return Err(Error::DestinationIsSource {
+            installed: source.to_path_buf(),
+            dest: dest.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+/// Whether both paths reach one file, following symlinks. A path that reaches nothing, or cannot
+/// be inspected, is not the same file as any other.
+#[cfg(unix)]
+fn same_file(one: &Path, other: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    // Inspected without being opened, which would wait on a FIFO.
+    match (fs::metadata(one), fs::metadata(other)) {
+        (Ok(one), Ok(other)) => (one.dev(), one.ino()) == (other.dev(), other.ino()),
+        _ => false,
+    }
+}
+
+/// Whether both paths reach one file, following symlinks. A path that reaches nothing, or cannot
+/// be inspected, is not the same file as any other.
+#[cfg(windows)]
+fn same_file(one: &Path, other: &Path) -> bool {
+    same_file::is_same_file(one, other).unwrap_or(false)
+}
+
 /// Where the node at `path` physically is: its parent resolved, and its own
 /// name kept, so a final symlink is named rather than followed.
 fn located(path: &Path) -> PathBuf {

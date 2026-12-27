@@ -48,6 +48,7 @@ fn stacked<const A: usize, const B: usize, const C: usize, const D: usize>(
         layer(machine),
         layer(environment),
         &command_line(cli),
+        ScopeData::default(),
         &host(),
     )
     .expect("literal values prime")
@@ -246,7 +247,14 @@ fn deriving<const M: usize, const N: usize>(
         .into_iter()
         .map(|(key, value)| (name(key), TemplateString::from(value.to_owned())))
         .collect();
-    base.with_inclusion(&manifest(remote), None, &overrides, CORP, &host())
+    base.with_inclusion(
+        &manifest(remote),
+        None,
+        &overrides,
+        ScopeData::default(),
+        CORP,
+        &host(),
+    )
 }
 
 /// The lines [`VarScope::report_inclusion`] would print.
@@ -522,6 +530,7 @@ fn priming<const A: usize, const B: usize>(
         BTreeMap::new(),
         BTreeMap::new(),
         &command_line(cli),
+        ScopeData::default(),
         &host(),
     )
 }
@@ -652,8 +661,15 @@ fn a_long_chain_resolves_without_nesting() {
             )
         })
         .collect();
-    let scope = VarScope::layered(templates, BTreeMap::new(), BTreeMap::new(), &[], &host())
-        .expect("no cycle");
+    let scope = VarScope::layered(
+        templates,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        &[],
+        ScopeData::default(),
+        &host(),
+    )
+    .expect("no cycle");
     assert_eq!(get(&scope, "v0").as_deref(), Some("end"));
 }
 
@@ -838,8 +854,15 @@ fn a_chain_of_values_with_none_shares_one_reason_and_writes_it_out_only_when_sho
             )
         })
         .collect();
-    let scope = VarScope::layered(templates, BTreeMap::new(), BTreeMap::new(), &[], &host())
-        .expect("no cycle");
+    let scope = VarScope::layered(
+        templates,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        &[],
+        ScopeData::default(),
+        &host(),
+    )
+    .expect("no cycle");
     let first = scope.no_value("v0").expect("no value");
     let second = scope.no_value("v1").expect("no value");
     let shared = first.cause.next.as_ref().expect("v0 reads v1");

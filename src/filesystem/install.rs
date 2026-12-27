@@ -3,7 +3,7 @@
 //! exclusively and cleanup only removes owned paths.
 
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
@@ -35,23 +35,34 @@ pub(crate) struct SeedDescription<'a> {
 }
 
 /// What seeding needs from the run: the conflict policy, mode, and reporter for a destination
-/// in the way, the repository whose links count as managed, and whether `--refresh-content`
-/// reinstalls a destination that is already occupied.
+/// in the way, the repository whose links count as managed, and whether an occupied destination
+/// is compared with the seed and reinstalled where it differs.
 pub(crate) struct Seeding<'a> {
     pub resolver: ConflictResolver<'a>,
     pub repository: &'a RepositoryRoot,
     pub refresh_content: bool,
 }
 
+/// What seeding one destination came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SeedOutcome {
+    /// The seed was installed or replaced, or in a dry run would be.
+    Installed,
+    /// The destination was compared with the seed and already held it.
+    Matched,
+    /// The destination, or a conflict in the way of its parents, was left as it was, without
+    /// being compared or despite differing.
+    Kept,
+}
+
 /// Seed a file using `fill`, which receives the open staging file and its path for diagnostics.
 /// Call `fill` only in perform mode. On error, do not publish and attempt staging cleanup.
-/// Return whether the seed was installed or replaced, or in a dry run would be.
 pub(crate) fn seed_file(
     seed: SeedDescription<'_>,
     dest: &Path,
     seeding: &Seeding<'_>,
     fill: impl FnOnce(fs::File, &Path) -> Result<(), Error>,
-) -> Result<bool, Error> {
+) -> Result<SeedOutcome, Error> {
     seed_content(
         seed,
         ContentKind::File,
@@ -63,14 +74,13 @@ pub(crate) fn seed_file(
 }
 
 /// Seed a directory using `fill`, which receives the staging directory path. Call `fill` only
-/// in perform mode. On error, do not publish and attempt staging cleanup. Return whether the
-/// seed was installed or replaced, or in a dry run would be.
+/// in perform mode. On error, do not publish and attempt staging cleanup.
 pub(crate) fn seed_directory(
     seed: SeedDescription<'_>,
     dest: &Path,
     seeding: &Seeding<'_>,
     fill: impl FnOnce(&Path) -> Result<(), Error>,
-) -> Result<bool, Error> {
+) -> Result<SeedOutcome, Error> {
     seed_content(
         seed,
         ContentKind::Directory,
@@ -84,7 +94,7 @@ pub(crate) fn seed_directory(
 /// Build and publish a seed, keeping occupied destinations unless content refresh is enabled.
 /// Check source containment and create missing parents before staging. `make` creates the
 /// staging node and `fill` populates it. Dry runs report intent without creating content or
-/// parents. Return whether the seed was installed or replaced.
+/// parents.
 fn seed_content<T>(
     seed: SeedDescription<'_>,
     kind: ContentKind,
@@ -92,19 +102,13 @@ fn seed_content<T>(
     seeding: &Seeding<'_>,
     make: impl FnOnce(&Path) -> io::Result<T>,
     fill: impl FnOnce(T, &Path) -> Result<(), Error>,
-) -> Result<bool, Error> {
+) -> Result<SeedOutcome, Error> {
     let resolver = &seeding.resolver;
     let (mode, reporter) = (resolver.mode(), resolver.reporter());
-    // Skip rebuilding occupied seeds under `--no-overwrite`.
-    let refreshing = seeding.refresh_content && !resolver.conflicts().skips();
-    let found = match Occupancy::at(dest, seeding.repository)? {
-        Occupancy::Vacant => None,
-        _ if !refreshing => {
-            report_kept(dest, mode, reporter);
-            return Ok(false);
-        }
-        Occupancy::Replaceable { .. } => Some(OccupiedDestination::Replaceable),
-        Occupancy::Unmanaged(found) => Some(OccupiedDestination::Unmanaged(found)),
+    let found = match eligible(dest, seeding)? {
+        Eligible::Kept => return Ok(SeedOutcome::Kept),
+        Eligible::Vacant => None,
+        Eligible::Occupied(existing) => Some(existing),
     };
     if let (Some(source), ContentKind::Directory) = (seed.source, kind) {
         paths::refuse_destination_inside_source(source, dest)?;
@@ -114,18 +118,19 @@ fn seed_content<T>(
             if let Some(source) = seed.source {
                 paths::refuse_setting_aside_a_source(source, dest)?;
             }
-            if !refresh_seed(kind, dest, existing, resolver, make, fill)? {
-                return Ok(false);
+            let outcome = refresh_seed(kind, dest, existing, resolver, make, fill)?;
+            if outcome != SeedOutcome::Installed {
+                return Ok(outcome);
             }
             Verb::Refresh
         }
         None => {
             if !directory::create_parents(dest, resolver)? {
-                return Ok(false);
+                return Ok(SeedOutcome::Kept);
             }
             if mode.writes() && !build_and_publish(kind, dest, reporter, make, fill)? {
                 report_kept(dest, mode, reporter);
-                return Ok(false);
+                return Ok(SeedOutcome::Kept);
             }
             seed.verb
         }
@@ -136,7 +141,297 @@ fn seed_content<T>(
         dest.display(),
         seed.origin
     ));
-    Ok(true)
+    Ok(SeedOutcome::Installed)
+}
+
+/// Seed a file with the text `render` returns, which is asked for only where the destination may
+/// change, and in both run modes: nothing is created, moved, or asked about before the text is
+/// complete, and a dry run compares it too. The text may be private, so none is written to disk
+/// before a conflict in its way is resolved.
+///
+/// `permissions` are the file's Unix permission bits. Without them, a file that replaces a regular
+/// one takes its bits, though never setuid, setgid, or sticky, and any other gets those the umask
+/// gives a new file. They count as part of the content compared, and have no effect on Windows.
+pub(crate) fn seed_text(
+    seed: SeedDescription<'_>,
+    dest: &Path,
+    permissions: Option<u32>,
+    seeding: &Seeding<'_>,
+    render: impl FnOnce() -> Result<String, Error>,
+) -> Result<SeedOutcome, Error> {
+    let resolver = &seeding.resolver;
+    let (mode, reporter) = (resolver.mode(), resolver.reporter());
+    let existing = match eligible(dest, seeding)? {
+        Eligible::Kept => return Ok(SeedOutcome::Kept),
+        Eligible::Vacant => None,
+        Eligible::Occupied(existing) => Some(existing),
+    };
+    if let Some(source) = seed.source {
+        paths::refuse_same_file(source, dest)?;
+        paths::refuse_destination_inside_source(source, dest)?;
+        if existing.is_some() {
+            paths::refuse_setting_aside_a_source(source, dest)?;
+        }
+    }
+    let text = render()?;
+
+    let replaced = match existing {
+        Some(OccupiedDestination::Unmanaged(ExistingNode::File)) => {
+            Some(fs::symlink_metadata(dest).map_err(Error::reading(dest))?)
+        }
+        _ => None,
+    };
+    if let Some(replaced) = &replaced
+        && permissions.is_none_or(|bits| has_permissions(replaced, bits))
+        && replaced.len() == text.len() as u64
+        && fs::read(dest).map_err(Error::reading(dest))? == text.as_bytes()
+    {
+        reporter.detail(1, &format!("unchanged {}", dest.display()));
+        return Ok(SeedOutcome::Matched);
+    }
+
+    let verb = match existing {
+        Some(_) => Verb::Refresh,
+        None => seed.verb,
+    };
+    let replacing = match existing {
+        Some(existing) => match approve(dest, existing, resolver)? {
+            Some(keep) => Some(keep),
+            None => return Ok(SeedOutcome::Kept),
+        },
+        None if directory::create_parents(dest, resolver)? => None,
+        None => return Ok(SeedOutcome::Kept),
+    };
+    let permissions = permissions
+        .and_then(permissions_of)
+        .or_else(|| replaced.map(|replaced| ordinary_permissions(&replaced)));
+    if !install_text(dest, &text, permissions, replacing, resolver, || Ok(()))? {
+        return Ok(SeedOutcome::Kept);
+    }
+    reporter.info(&format!(
+        "{} {} from {}",
+        verb.for_mode(mode),
+        dest.display(),
+        seed.origin
+    ));
+    Ok(SeedOutcome::Installed)
+}
+
+/// Edit the regular file at `dest`, or create it. `edit` receives the file's bytes, or `None`
+/// where nothing is there, and returns its new text, or `None` if there is nothing to change. It
+/// is called in both run modes, before anything is created, moved, or asked about, but not where
+/// the conflict policy keeps every occupied destination.
+///
+/// An edited file keeps its permission bits, though never setuid, setgid, or sticky, and a
+/// created one gets those the umask gives a new file. A symlink, directory, or other node at
+/// `dest` is an error, and so is a file that changed after `edit` read it; both are left alone.
+pub(crate) fn edit_text(
+    dest: &Path,
+    seeding: &Seeding<'_>,
+    edit: impl FnOnce(Option<&[u8]>) -> Result<Option<String>, Error>,
+) -> Result<SeedOutcome, Error> {
+    let resolver = &seeding.resolver;
+    let (mode, reporter) = (resolver.mode(), resolver.reporter());
+    let occupancy = Occupancy::at(dest, seeding.repository)?;
+    if !matches!(occupancy, Occupancy::Vacant) && resolver.conflicts().skips() {
+        report_kept(dest, mode, reporter);
+        return Ok(SeedOutcome::Kept);
+    }
+    let path = dest.to_path_buf();
+    let occupied = match occupancy {
+        Occupancy::Vacant => false,
+        Occupancy::Unmanaged(ExistingNode::File) => true,
+        Occupancy::Unmanaged(ExistingNode::Link { written, .. })
+        | Occupancy::Replaceable { written, .. } => {
+            return Err(Error::EditsSymlink { path, written });
+        }
+        Occupancy::Unmanaged(found) => return Err(Error::NotEditable { path, found }),
+    };
+    let read = || fs::read(dest).map_err(Error::reading(dest));
+    let original = match occupied {
+        true => {
+            let permissions = fs::symlink_metadata(dest)
+                .map(|existing| ordinary_permissions(&existing))
+                .map_err(Error::reading(dest))?;
+            Some((read()?, permissions))
+        }
+        false => None,
+    };
+
+    let Some(text) = edit(original.as_ref().map(|(bytes, _)| bytes.as_slice()))? else {
+        reporter.detail(1, &format!("unchanged {}", dest.display()));
+        return Ok(SeedOutcome::Matched);
+    };
+
+    let found = OccupiedDestination::Unmanaged(ExistingNode::File);
+    let replacing = match occupied {
+        true => match approve(dest, found, resolver)? {
+            Some(keep) => Some(keep),
+            None => return Ok(SeedOutcome::Kept),
+        },
+        false if directory::create_parents(dest, resolver)? => None,
+        false => return Ok(SeedOutcome::Kept),
+    };
+    let (bytes, permissions) = original.unzip();
+    let unchanged = || match bytes {
+        Some(bytes) if read()? != bytes => Err(Error::ChangedWhileEditing { path }),
+        _ => Ok(()),
+    };
+    if !install_text(dest, &text, permissions, replacing, resolver, unchanged)? {
+        return Ok(SeedOutcome::Kept);
+    }
+    let verb = match replacing {
+        Some(_) => Verb::Edit,
+        None => Verb::Create,
+    };
+    reporter.info(&format!("{} {}", verb.for_mode(mode), dest.display()));
+    Ok(SeedOutcome::Installed)
+}
+
+/// Stage `text` privately and publish it at `dest`, in place of what is there where the conflict
+/// policy settled on `replacing` it. Without `permissions`, the file gets those the umask gives a
+/// new one. `ready` runs once the file is staged, and its error leaves `dest` alone. Returns
+/// false, already reported, if a node appeared at a vacant `dest`. A dry run writes nothing and
+/// reports the replacement.
+fn install_text(
+    dest: &Path,
+    text: &str,
+    permissions: Option<fs::Permissions>,
+    replacing: Option<ExistingContent>,
+    resolver: &ConflictResolver<'_>,
+    ready: impl FnOnce() -> Result<(), Error>,
+) -> Result<bool, Error> {
+    let (mode, reporter) = (resolver.mode(), resolver.reporter());
+    if !mode.writes() {
+        if let Some(keep) = replacing {
+            resolver.replace(dest, keep, || Ok(()))?;
+        }
+        return Ok(true);
+    }
+    let make = |staging: &Path| {
+        let permissions = match permissions {
+            Some(permissions) => Some(permissions),
+            None => new_file_permissions(staging)?,
+        };
+        Ok((create_private_file(staging)?, permissions))
+    };
+    let installed = with_staging(
+        dest,
+        ContentKind::File,
+        reporter,
+        make,
+        |(mut file, permissions), staging| {
+            file.write_all(text.as_bytes())
+                .and_then(|()| match permissions {
+                    Some(permissions) => file.set_permissions(permissions),
+                    None => Ok(()),
+                })
+                .map_err(Error::writing(staging))?;
+            drop(file);
+            ready()?;
+            match replacing {
+                Some(keep) => resolver
+                    .replace(dest, keep, || {
+                        publish_vacated(staging, ContentKind::File, dest)
+                    })
+                    .map(|()| true),
+                None => publish(staging, ContentKind::File, dest),
+            }
+        },
+    )?;
+    if !installed {
+        report_kept(dest, mode, reporter);
+    }
+    Ok(installed)
+}
+
+/// The permissions these Unix bits name.
+#[cfg(unix)]
+fn permissions_of(bits: u32) -> Option<fs::Permissions> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    Some(fs::Permissions::from_mode(bits))
+}
+
+/// Unix permission bits do not apply on this platform.
+#[cfg(not(unix))]
+fn permissions_of(_bits: u32) -> Option<fs::Permissions> {
+    None
+}
+
+/// The permissions of `file`, without any setuid, setgid, or sticky bit: those were granted to
+/// what the file held, not to what replaces it.
+#[cfg(unix)]
+fn ordinary_permissions(file: &fs::Metadata) -> fs::Permissions {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fs::Permissions::from_mode(file.permissions().mode() & 0o777)
+}
+
+/// The permissions of `file`.
+#[cfg(not(unix))]
+fn ordinary_permissions(file: &fs::Metadata) -> fs::Permissions {
+    file.permissions()
+}
+
+/// The permissions the umask, or a default access list, gives a new file beside the destination.
+/// Creates and removes an empty one at `staging`, failing if that path is occupied: the umask
+/// cannot be read without changing it for the whole process.
+#[cfg(unix)]
+fn new_file_permissions(staging: &Path) -> io::Result<Option<fs::Permissions>> {
+    let probe = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(staging)?;
+    let given = probe.metadata().map(|probe| probe.permissions());
+    fs::remove_file(staging)?;
+    given.map(Some)
+}
+
+/// `None`: a staged file already has the permissions this platform gives a new one.
+#[cfg(not(unix))]
+fn new_file_permissions(_staging: &Path) -> io::Result<Option<fs::Permissions>> {
+    Ok(None)
+}
+
+/// Whether a file has exactly these Unix permission bits, and no setuid, setgid, or sticky bit.
+#[cfg(unix)]
+fn has_permissions(file: &fs::Metadata, bits: u32) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    file.permissions().mode() & 0o7777 == bits
+}
+
+/// Unix permission bits do not apply on this platform, so a file never lacks them.
+#[cfg(not(unix))]
+fn has_permissions(_file: &fs::Metadata, _bits: u32) -> bool {
+    true
+}
+
+/// What seeding may do at a destination.
+enum Eligible {
+    /// Install there: nothing is in the way.
+    Vacant,
+    /// Compare what is there with the seed, and replace it if it differs.
+    Occupied(OccupiedDestination),
+    /// Nothing: what is there is kept, whatever the seed holds. Already reported.
+    Kept,
+}
+
+/// What seeding `dest` may do there. An occupied destination is kept unless content refresh is
+/// enabled and the conflict policy could replace it.
+fn eligible(dest: &Path, seeding: &Seeding<'_>) -> Result<Eligible, Error> {
+    let resolver = &seeding.resolver;
+    let refreshing = seeding.refresh_content && !resolver.conflicts().skips();
+    Ok(match Occupancy::at(dest, seeding.repository)? {
+        Occupancy::Vacant => Eligible::Vacant,
+        _ if !refreshing => {
+            report_kept(dest, resolver.mode(), resolver.reporter());
+            Eligible::Kept
+        }
+        Occupancy::Replaceable { .. } => Eligible::Occupied(OccupiedDestination::Replaceable),
+        Occupancy::Unmanaged(found) => Eligible::Occupied(OccupiedDestination::Unmanaged(found)),
+    })
 }
 
 /// What a refresh finds at an occupied seed destination.
@@ -154,7 +449,7 @@ fn report_kept(dest: &Path, mode: RunMode, reporter: &Reporter) {
     );
 }
 
-/// Rebuild content and replace `dest` if it differs, returning whether replacement occurred.
+/// Rebuild content and replace `dest` if it differs, unless the conflict policy keeps it.
 /// Resolve conflicts only after the new content is complete. Dry runs build nothing and report
 /// a possible replacement without comparing content.
 fn refresh_seed<T>(
@@ -164,10 +459,14 @@ fn refresh_seed<T>(
     resolver: &ConflictResolver<'_>,
     make: impl FnOnce(&Path) -> io::Result<T>,
     fill: impl FnOnce(T, &Path) -> Result<(), Error>,
-) -> Result<bool, Error> {
+) -> Result<SeedOutcome, Error> {
     let (mode, reporter) = (resolver.mode(), resolver.reporter());
+    let settled = |replaced| match replaced {
+        true => SeedOutcome::Installed,
+        false => SeedOutcome::Kept,
+    };
     if !mode.writes() {
-        return settle(dest, existing, resolver, || Ok(()));
+        return settle(dest, existing, resolver, || Ok(())).map(settled);
     }
     with_staging(dest, kind, reporter, make, |node, staging| {
         fill(node, staging)?;
@@ -175,11 +474,12 @@ fn refresh_seed<T>(
             && same_content(staging, dest)?
         {
             reporter.detail(1, &format!("unchanged {}", dest.display()));
-            return Ok(false);
+            return Ok(SeedOutcome::Matched);
         }
         settle(dest, existing, resolver, || {
             publish_vacated(staging, kind, dest)
         })
+        .map(settled)
     })
 }
 
@@ -191,21 +491,31 @@ fn settle(
     resolver: &ConflictResolver<'_>,
     install: impl FnOnce() -> Result<(), Error>,
 ) -> Result<bool, Error> {
-    let keep = match existing {
-        OccupiedDestination::Replaceable => ExistingContent::Discard,
-        OccupiedDestination::Unmanaged(found) => match resolver.resolve(dest, &found)? {
-            ConflictDecision::Refuse => {
-                return Err(Error::DestinationExists {
-                    path: dest.to_path_buf(),
-                    found,
-                });
-            }
-            ConflictDecision::Skip => return Ok(false),
-            ConflictDecision::Replace(keep) => keep,
-        },
+    let Some(keep) = approve(dest, existing, resolver)? else {
+        return Ok(false);
     };
     resolver.replace(dest, keep, install)?;
     Ok(true)
+}
+
+/// Whether the conflict policy lets what is at `dest` be replaced, and what then becomes of it.
+/// `None` keeps it, already reported. Asks where the policy does, and moves nothing.
+fn approve(
+    dest: &Path,
+    existing: OccupiedDestination,
+    resolver: &ConflictResolver<'_>,
+) -> Result<Option<ExistingContent>, Error> {
+    match existing {
+        OccupiedDestination::Replaceable => Ok(Some(ExistingContent::Discard)),
+        OccupiedDestination::Unmanaged(found) => match resolver.resolve(dest, &found)? {
+            ConflictDecision::Refuse => Err(Error::DestinationExists {
+                path: dest.to_path_buf(),
+                found,
+            }),
+            ConflictDecision::Skip => Ok(None),
+            ConflictDecision::Replace(keep) => Ok(Some(keep)),
+        },
+    }
 }
 
 /// Whether the node at `built` and the node at `existing` hold the same
@@ -220,7 +530,8 @@ fn same_content(built: &Path, existing: &Path) -> Result<bool, Error> {
     }
     if ours.is_symlink() {
         let target = |path: &Path| fs::read_link(path).map_err(Error::reading(path));
-        return Ok(target(built)? == target(existing)?);
+        // Paths compare equal despite a trailing slash, which changes what a link resolves to.
+        return Ok(target(built)?.as_os_str() == target(existing)?.as_os_str());
     }
     if ours.permissions() != theirs.permissions() {
         return Ok(false);
@@ -489,7 +800,7 @@ fn publish(staging: &Path, kind: ContentKind, dest: &Path) -> Result<bool, Error
 fn discard(staging: &Path, kind: ContentKind, reporter: &Reporter) {
     let removed = match kind {
         ContentKind::File => fs::remove_file(staging),
-        ContentKind::Directory => fs::remove_dir_all(staging),
+        ContentKind::Directory => replace::remove_tree(staging),
     };
     match removed {
         Ok(()) => {}
@@ -567,6 +878,37 @@ mod tests {
         let staging = dir.join("staging");
         fs::write(&staging, "new").expect("the replacement");
         (dest, staging, Reporter::new(false))
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::metadata(path).expect("a node").permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_content_is_private_while_it_is_built() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (dest, reporter) = (dir.path().join("seed"), Reporter::new(false));
+
+        let tree = with_staging(
+            &dest,
+            ContentKind::Directory,
+            &reporter,
+            create_private_directory,
+            |(), staging| Ok(mode_of(staging)),
+        );
+        assert_eq!(tree.expect("a staged directory"), 0o700);
+        let file = with_staging(
+            &dest,
+            ContentKind::File,
+            &reporter,
+            create_private_file,
+            |_, staging| Ok(mode_of(staging)),
+        );
+        assert_eq!(file.expect("a staged file"), 0o600);
     }
 
     #[test]

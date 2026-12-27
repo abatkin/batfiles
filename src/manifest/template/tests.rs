@@ -4,6 +4,7 @@ use std::rc::Rc;
 use super::*;
 use crate::env::Environment;
 use crate::manifest::condition::HostNamespaces;
+use crate::vars::data::ScopeData;
 use crate::vars::name::VarName;
 use crate::vars::scope::{VarScope, VarValue};
 
@@ -18,8 +19,15 @@ fn vars(bindings: &[(&str, &str)]) -> Rc<VarScope> {
             )
         })
         .collect();
-    VarScope::layered(manifest, BTreeMap::new(), BTreeMap::new(), &[], &host(&[]))
-        .expect("literal values prime")
+    VarScope::layered(
+        manifest,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        &[],
+        ScopeData::default(),
+        &host(&[]),
+    )
+    .expect("literal values prime")
 }
 
 fn host(environment: &[(&str, &str)]) -> HostNamespaces {

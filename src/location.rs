@@ -7,6 +7,7 @@ use crate::error::Error;
 use crate::filesystem::paths;
 use crate::manifest::Manifest;
 use crate::manifest::disabled::DisabledItems;
+use crate::vars::data::MachineData;
 use crate::vars::dynamic::DynamicVarCache;
 use crate::vars::machine::MachineVars;
 
@@ -23,7 +24,7 @@ pub(crate) struct LocationInputs {
 /// Config and cache roots for machine-local state.
 #[derive(Debug)]
 pub(crate) struct MachineRoots {
-    /// The directory holding `vars.toml` and `disabled.toml`.
+    /// The directory holding `vars.toml`, `data.toml`, and `disabled.toml`.
     pub config_dir: PathBuf,
     /// The directory holding the disposable `dynamic-vars.toml` cache.
     pub cache_dir: PathBuf,
@@ -57,6 +58,11 @@ impl MachineRoots {
     /// Path to machine-local `vars.toml` under the config root.
     pub fn machine_vars_path(&self) -> PathBuf {
         self.config_dir.join(MachineVars::FILE_NAME)
+    }
+
+    /// Path to machine-local `data.toml` under the config root.
+    pub fn machine_data_path(&self) -> PathBuf {
+        self.config_dir.join(MachineData::FILE_NAME)
     }
 
     /// Path to `dynamic-vars.toml` under the cache root.

@@ -68,17 +68,8 @@ Use reserved example domains for illustrative network sources. Executable
 examples and tests use isolated homes, state, and local repositories or servers;
 they must not touch the reader's real dotfiles or require external services.
 
-Documentation on `main` describes that revision. Label behavior that is not
-yet in a stable release with a paragraph of its own, directly after the heading
-or the text it qualifies:
-
-```md
-**Unreleased:** `--ref` requires a build newer than 0.1.0.
-```
-
-Remove the labels when the release that ships those features is cut. A stable
-release cannot be tagged while any published page still carries the Unreleased
-label; see [release management](../../dist/README.md#a-stable-release).
+Documentation on `main` describes that revision as released: leave out version
+requirements, unreleased notices, and migration notes.
 Do not describe ideas from [enhancements](enhancements.md) as supported behavior.
 
 ## Building and previewing

@@ -166,7 +166,7 @@ batfiles vars eval <template> [--var <key=value>]... [--no-manifest-vars] [--no-
 Evaluate `<template>` as a leaf [`[vars]` value](../variables.md#variables)
 would be evaluated, and print the result alone on standard output. It reads the
 leaf's variables after [precedence](../environment.md#variable-precedence),
-`vars`, `facts`, and `env`, as [templates](../variables.md#templates) do. Text
+`vars`, `facts`, `env`, and [`data`](../variables.md#data), as [templates](../variables.md#templates) do. Text
 outside `${...}` is kept as written, so quote the template for the shell:
 
 ```sh
@@ -191,7 +191,7 @@ as a condition, this is false: `when` skips and `unless` includes
 | Option | Effect |
 | --- | --- |
 | `--var <key=value>` | Set a one-shot variable, as [execution commands](../cmdline.md#shared-action-execution-options) do; repeatable, the last value for a key wins |
-| `--no-manifest-vars` | Leave out the leaf's `[vars]`: read no repository and resolve no dynamic variable. `vars.toml`, `BATFILES_VAR_*`, `--var`, `facts`, and `env` remain |
+| `--no-manifest-vars` | Leave out the leaf's `[vars]` and `[data]`: read no repository and resolve no dynamic variable. `vars.toml`, `data.toml`, `BATFILES_VAR_*`, `--var`, `facts`, and `env` remain |
 | `--no-refresh` | Run no dynamic commands and write no cache; use cached values |
 
 Without `--no-manifest-vars` a manifest is required, and its dynamic

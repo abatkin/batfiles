@@ -122,7 +122,7 @@ workflow runs nothing that cannot be run locally:
 | --- | --- |
 | `release:rc` | Tags the checked-out commit, locally, as the next release candidate: `vX.Y.Z-rc.<n>`, one past every rc tag of `X.Y.Z` here or on `origin`. |
 | `release:stable` | Tags the checked-out commit, locally, as `vX.Y.Z`. |
-| `dist:tag TAG=v<version>` | Refuses a tag that is not a [version](#versions) the `Cargo.toml` version allows, and a stable one whose commit is not on `origin/main` or whose published documentation still carries an [Unreleased label](authoring.md#links-and-examples). Prints `version=` and `prerelease=` lines. |
+| `dist:tag TAG=v<version>` | Refuses a tag that is not a [version](#versions) the `Cargo.toml` version allows, and a stable one whose commit is not on `origin/main`. Prints `version=` and `prerelease=` lines. |
 | `dist:binary TARGET=<triple> [BASE=<url>] [CROSS=xwin] [VERSION=<version>]` | Builds the `dist` profile for one target, reporting `VERSION` (by default the `Cargo.toml` version), and stages it as `target/assets/batfiles-<triple>[.exe]`. `CROSS=xwin` builds a Windows target with `cargo xwin`. |
 | `dist:assemble VERSION=<version> BASE=<url> OUT=<dir> [IN=<dir>] [TARGETS="<triple> ..."]` | Writes one release's complete asset set from the staged binaries. |
 | `dist:mirror VERSION=<version>\|latest BASE=<url> OUT=<dir> [FROM=<base>]` | Copies a published release for [another base](#self-hosting). |
@@ -300,8 +300,7 @@ The deployment job is serialized and never cancels one already running. After
 acquiring that slot, it checks out current `main`, whichever branch a manual run
 names, installs the pinned tools, and builds and validates that one revision.
 A queued run therefore cannot publish older documentation over a newer main
-revision. The book follows main; unreleased behavior is
-labeled according to [authoring policy](authoring.md).
+revision.
 
 The job runs `dist:pages` with `FROM` set to the repository's releases URL,
 uploads and deploys the complete artifact, then runs `dist:verify` with `PAGES`

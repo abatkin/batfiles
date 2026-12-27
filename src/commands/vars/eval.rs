@@ -8,8 +8,10 @@ use crate::commands::Session;
 use crate::error::Error;
 use crate::manifest::check::ValueRule;
 use crate::manifest::condition::{self, Bindings, HostNamespaces};
+use crate::manifest::data::DataTable;
 use crate::manifest::template::{EnvAccess, Resolver, TemplateError, TemplateString};
 use crate::run::lock::RunLock;
+use crate::vars::data::{MachineData, ScopeData};
 use crate::vars::dynamic::CachePolicy;
 use crate::vars::env_overrides;
 use crate::vars::machine::MachineVars;
@@ -23,7 +25,7 @@ const FIELD: &str = "template";
 /// What `vars eval` was asked to do.
 pub(crate) struct EvalRequest<'a> {
     pub template: &'a str,
-    /// Leave the leaf's `[vars]` out, reading no repository.
+    /// Leave the leaf's `[vars]` and `[data]` out, reading no repository.
     pub no_manifest_vars: bool,
     /// Capture no dynamic variable and write no cache.
     pub no_refresh: bool,
@@ -34,8 +36,8 @@ pub(crate) struct EvalRequest<'a> {
 /// Print `request.template`, evaluated in the leaf's scope, on standard output, then say on
 /// standard error how a condition would take it.
 ///
-/// A template that does not parse fails before anything is read. Unless the leaf's `[vars]`
-/// are left out, the leaf's manifest is read and its dynamic variables are resolved as
+/// A template that does not parse fails before anything is read. Unless the leaf's manifest
+/// is left out, the leaf's manifest is read and its dynamic variables are resolved as
 /// [`vars list`](super::list) resolves them, under the run lock, held until this returns, when
 /// they may be captured. Each dynamic variable the template reads that `no_refresh` left uncaptured warns, whether or
 /// not the evaluation succeeds. Fails as a template field does when it cannot be evaluated.
@@ -58,12 +60,14 @@ pub(crate) fn run(request: &EvalRequest<'_>, session: &Session<'_>) -> Result<()
     let scope = if request.no_manifest_vars {
         let roots = session.machine_roots()?;
         let machine = MachineVars::load(&roots.machine_vars_path())?;
+        let data = MachineData::load(&roots.machine_data_path())?;
         let environment = env_overrides::overrides(env, reporter);
         VarScope::layered(
             BTreeMap::new(),
             machine.values,
             environment,
             request.vars,
+            ScopeData::leaf(&DataTable::default(), &data),
             &host,
         )?
     } else {

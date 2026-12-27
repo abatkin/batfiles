@@ -3,6 +3,7 @@ use crate::manifest::condition::HostNamespaces;
 use crate::output::Verbosity;
 use crate::run::inclusion::Inclusion;
 use crate::run::record::RunRecord;
+use crate::vars::data::ScopeData;
 use crate::vars::name::VarName;
 use crate::vars::scope::VarScope;
 
@@ -109,6 +110,7 @@ fn decided_with(
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
+        ScopeData::default(),
         &host,
     )
     .expect("literal values prime");
@@ -629,6 +631,7 @@ fn entry_disposition(
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
+        ScopeData::default(),
         &host,
     )
     .expect("literal values prime");

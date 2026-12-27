@@ -280,7 +280,7 @@ pub(crate) fn put_back(dest: &Path, aside: &Path, error: Error) -> (Error, bool)
 /// Remove a node renamed aside to be discarded, warning if it cannot be.
 pub(crate) fn remove_aside(aside: &Path, reporter: &Reporter) {
     let removed = match fs::symlink_metadata(aside) {
-        Ok(found) if found.is_dir() => fs::remove_dir_all(aside),
+        Ok(found) if found.is_dir() => remove_tree(aside),
         Ok(_) => fs::remove_file(aside),
         Err(error) => Err(error),
     };
@@ -290,6 +290,36 @@ pub(crate) fn remove_aside(aside: &Path, reporter: &Reporter) {
             aside.display()
         ));
     }
+}
+
+/// Remove a directory tree this run staged or set aside, including any read-only directories it
+/// was installed or was to be installed with.
+pub(crate) fn remove_tree(tree: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(tree) {
+        #[cfg(unix)]
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            unlock_directories(tree)?;
+            fs::remove_dir_all(tree)
+        }
+        removed => removed,
+    }
+}
+
+/// Give the owner full access to the directory `dir` and every directory beneath it. Follows no
+/// symlink beneath `dir`.
+#[cfg(unix)]
+fn unlock_directories(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        // The entry's own type: a symlink to a directory is not a directory here.
+        if entry.file_type()?.is_dir() {
+            unlock_directories(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// `now` in UTC as `YYYYMMDDTHHMMSSZ`, to the second.
@@ -334,6 +364,30 @@ mod tests {
 
     fn timestamp_at(seconds: u64) -> String {
         utc_timestamp(UNIX_EPOCH + Duration::from_secs(seconds))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unlocking_a_tree_leaves_what_its_symlinks_name_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = |path: &Path| fs::metadata(path).expect("a node").permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (tree, outside) = (dir.path().join("tree"), dir.path().join("outside"));
+        let locked = tree.join("locked");
+        for path in [&locked, &outside] {
+            fs::create_dir_all(path).expect("a directory");
+        }
+        std::os::unix::fs::symlink(&outside, locked.join("link")).expect("a link");
+        for path in [&locked, &outside] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o555)).expect("read-only");
+        }
+
+        unlock_directories(&tree).expect("an unlocked tree");
+        assert_eq!(mode(&locked), 0o700);
+        assert_eq!(mode(&outside), 0o555);
+        remove_tree(&tree).expect("a removed tree");
+        assert!(outside.is_dir(), "the link's target was removed");
     }
 
     #[test]

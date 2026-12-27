@@ -84,11 +84,13 @@ only a caller that may replace a symlink uses `Occupancy::at`.
 
 **15. Install complete content.** Build seeds in staging and publish after
 completion; a refresh builds and compares complete content before it sets
-anything aside. Create staging nodes privately and apply final permissions only
-when content is complete. Cleanup must not be required for correctness after
-interruption. Git clones use destination validation to reject incomplete
-checkouts on subsequent runs. State documents use their own atomic replacement
-path; their replacement policy differs from seeds.
+anything aside. A `template` or `edit-config` renders or edits and compares in
+memory, and stages only after the conflict policy, and any prompt, has approved the replacement. Create
+staging nodes privately and apply final permissions only when content is
+complete. Cleanup must not be required for correctness after interruption. Git
+clones use destination validation to reject incomplete checkouts on subsequent
+runs. State documents use their own atomic replacement path; their replacement
+policy differs from seeds.
 
 ## Source organization
 
@@ -117,8 +119,8 @@ path; their replacement policy differs from seeds.
 | `commands/` | Every command's entry point: it takes the parsed arguments and the `Session`, resolves roots, and takes the run lock if it writes state. `sync`, `clone`, and the apply commands then hand an `Invocation` to `run/`. |
 | `run/` | The pipeline `sync`, `clone`'s bootstrap, and the apply commands share; see [Execution](#execution). |
 | `action/` | Each action type's implementation, and dispatch. |
-| `manifest/` | The manifest and its declarations: items, conditions, templates, repository paths, entry filters, clone lists, and `disabled.toml`. |
-| `vars/` | Variable names, `vars.toml`, environment overrides, dynamic variables, and the resolved `VarScope`. |
+| `manifest/` | The manifest and its declarations: items, conditions, templates, structured data, repository paths, entry filters, clone lists, and `disabled.toml`. See [Expressions](#expressions). |
+| `vars/` | Variable names, `vars.toml`, environment overrides, dynamic variables, `data.toml` and each scope's data in `vars/data.rs`, and the resolved `VarScope`. |
 | `source/` | Downloads, archives, Git, and remote materialization: `source/remotes.rs` installs a file or archive remote from its URL or its verified release asset, and `source/remotes/releases.rs` resolves that release for it and records the resolution and its verification in the remote's stamp. `source/fetch.rs` holds the one HTTP client, for downloads and for `source/forge.rs`'s requests to a forge's release API. `source/digest.rs` holds the digest algorithms batfiles supports and the hashing a transfer does under them. `source/release/` resolves a release source and verifies its asset: `select.rs` chooses an asset by its name alone, `resolve.rs` asks the forge, `cache.rs` keeps accepted results in `releases.toml`, `checksums.rs` reads a publisher's checksum file, and `verify.rs` gathers what each check claims and verifies the transferred bytes against it. |
 | `filesystem/` | Path inspection, the write helpers, `RunMode`, and state-document replacement. |
 
@@ -153,6 +155,59 @@ Code names follow these terms beside the user-facing ones:
 - **Subject**: what selection decides a record or an entry on: its addresses and
   its gate.
 
+### Expressions
+
+Every expression is evaluated by `simple-expressions` against the `Bindings` in
+`manifest/condition.rs`, which hold a scope's variables and data and the host's
+namespaces, and with that module's truthiness and numeric coercions. What differs
+is the source an expression comes from and what its value may be:
+
+| Module | Evaluates |
+| --- | --- |
+| `manifest/condition.rs` | A condition or case guard, to a boolean. |
+| `manifest/template.rs` | An inline template string in a field, to text. |
+| `manifest/template/file.rs` | A template file's body, with its blocks and loops, to text. |
+| `manifest/template/typed.rs` | One expression, to a `DataValue` that keeps its types. |
+
+The `template` action renders a template file, and `edit-config` evaluates typed
+expressions. A template file is held to 256
+nested blocks, and each render to 100,000 loop iterations and 16 MiB of text. An
+interpolation is rendered whole before its size is checked, so the last limit
+bounds the output, not what one interpolation allocates. A byte-order mark is
+set aside before parsing and put back after, so a directive on the first line
+still stands alone.
+
+- **Variables read.** The variables an inline source names, which order
+  evaluation, come from its text: every branch counts. A template file's are not
+  listed: its body is rendered once its scope is complete. What an evaluation
+  actually read is recorded apart, by `Bindings::reads`. `data` is in neither.
+- **Permission to read `env`.** The three template modules take an `EnvAccess`
+  and refuse at the lookup, so a skipped branch needs no permission and a lookup
+  through another value still does.
+- **Errors.** They give a file's path, line, and column, or a position in the
+  field, without the library's source snippet. A parser's message may quote what
+  the author wrote where the error is, such as a literal, a name, or a directive.
+  An evaluation error never shows a value read from a variable, the environment,
+  or data, a computed key, or rendered text.
+- **Data.** `manifest/data.rs` accepts and holds values, and `vars/data.rs`
+  layers them by whole top-level key. An expression gets the library's own lists
+  and dictionaries, so its methods and loops work on them; only `data` itself is
+  a batfiles object, which is what lets `data.models` name a key.
+
+### Editing structured files
+
+`action/edit_config/` never serializes a file it has parsed. A format's module
+(`json.rs`, `toml.rs`, `yaml.rs`) uses a parser for structure and byte ranges
+only, and turns the text into the `Node` tree `document.rs` defines, refusing
+what the format forbids but the parser accepts. Changes become byte-range
+replacements and insertions against the original text. `Document::with` then
+parses the result again and compares the two trees: the assigned paths must hold
+their values and every other node must be the same, or the edit is refused. A value that parsers of a format read differently is `Opaque`:
+it equals no assigned value, and only itself when an edit is verified.
+
+`EditError` carries positions, declared paths, and fixed text. Never put a
+parser's message in it, since those quote the file.
+
 ### Execution
 
 `sync`, `clone`'s bootstrap, and the apply commands share one pipeline, which
@@ -167,13 +222,13 @@ Code names follow these terms beside the user-facing ones:
 | `run/assemble.rs` | Expansion and selection in one pass, and each opened inclusion's scope. |
 | `run/compose.rs` | What an opened inclusion contributes: its filters' verdicts, dropped nested inclusions, and the warnings composing it gives. |
 | `run/clone_list.rs` | A clone list read for one run, with each entry decided against the selection. |
-| `run/history.rs` | `runs.toml`: reading either layout, the run's generation, recording changes and successes in memory, and saving them once. |
+| `run/history.rs` | `runs.toml`: reading it, the run's generation, recording changes and successes in memory, and saving them once. |
 | `run/inclusion.rs` | An inclusion's identity, whether this machine opens it, and reading its manifest from a materialization. |
 | `run/selection.rs` | Targets and exclusions, decided on a record's or a clone-list entry's addresses and condition. |
-| `run/triggers.rs` | Whether a `run` action's trigger fires, comparing an `after` action's last success with its targets' last changes. |
+| `run/triggers.rs` | Whether an action's trigger fires, comparing an `after` action's last success with its targets' last changes. |
 | `vars/dynamic/` | Capturing dynamic variables by running their commands, and their cache. |
 | `vars/cases.rs` | A variable chosen by case: its guards in order, then only the chosen case's payload. |
-| `action/` | Dispatch of prepared install records. Each reports whether it changed something, which `run/triggers.rs` reads. |
+| `action/` | Dispatch of prepared install records. Each reports whether it changed something and whether it succeeded, separately, which `run/triggers.rs` records. |
 
 A run proceeds in this order:
 
@@ -204,7 +259,7 @@ A run proceeds in this order:
    Then warn about unmatched skips, and fail an apply command whose target
    names nothing, before any action writes.
 7. Walk the list once in declaration order: report exclusions and dispatch
-   admitted records, deciding each `run` action's trigger first and recording
+   admitted records, deciding each action's trigger first and recording
    each change and success. An admitted inclusion prints its heading and then
    walks the records it contributed, reading their repository paths from its
    remote's materialization, and records their changes as its own too.
@@ -321,7 +376,10 @@ the 404 page, and preserving the release installers. See
 
 Every action inspects the real filesystem and performs or reports its work.
 Keep `RunMode` checks at write helpers, after the inspection needed to report
-intent. Seed builders are never invoked in dry-run mode; Git is never launched.
+intent. The builders that fill a staging node are never invoked in dry-run mode;
+Git is never launched. A `template` is rendered, and an `edit-config` edit built
+and verified, before `filesystem/install.rs` reads the mode, so both modes make
+the same comparison.
 Actions must not implement an alternate dry-run path or simulate earlier writes.
 
 The user-visible contract, including source validation, shared destinations,

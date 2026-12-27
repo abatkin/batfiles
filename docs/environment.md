@@ -4,6 +4,7 @@ Environment parsing, precedence, host inputs, and subprocess execution.
 
 [Locations](#location-selection) · [Skips](#run-only-skips) ·
 [Bootstrap](#bootstrap-enable-and-disable-lists) · [Variables](#variable-precedence) ·
+[Data](#data-precedence) ·
 [Dynamic commands](#how-dynamic-commands-are-run) · [Host facts](#host-facts) ·
 [Host environment](#host-environment) · [Color](#color) ·
 [Releases](#release-base) · [Git](#variables-passed-on-to-git)
@@ -17,9 +18,9 @@ Windows names are uppercased at capture. Values are never case-folded.
 |-----------------------|-------------------|-----------------------------------------------------------------------------------|
 | `BATFILES_DIR`        | `--batfiles-dir`  | Selects the leaf repository.                                                      |
 | `BATFILES_HOME`       | `--home-dir`      | Selects the destination home directory.                                           |
-| `BATFILES_CONFIG_DIR` | `--config-dir`    | Selects the directory containing `vars.toml` and `disabled.toml`.                 |
+| `BATFILES_CONFIG_DIR` | `--config-dir`    | Selects the directory containing `vars.toml`, `data.toml`, and `disabled.toml`.    |
 | `BATFILES_CACHE_DIR`  | `--cache-dir`     | Selects the directory containing the dynamic-variable cache, `dynamic-vars.toml`. |
-| `BATFILES_STATE_DIR`  | `--state-dir`     | Selects the directory containing the `run`-action record, `runs.toml`.            |
+| `BATFILES_STATE_DIR`  | `--state-dir`     | Selects the directory containing the action history, `runs.toml`.                 |
 
 See [location selection](#location-selection) for precedence and which roots
 each command resolves.
@@ -167,6 +168,37 @@ overridden declaration then never runs.
 Malformed or unreadable `vars.toml` fails merging; so does a malformed dynamic
 cache when a declaration in force needs it. Inspect values and origins with
 [`vars list` or `-vv`](commands/vars.md#vars-list).
+
+## Data precedence
+
+Each scope has its own [data](variables.md#data), whose layers override those
+above them in its row:
+
+| Scope | Defaults | Overrides |
+| --- | --- | --- |
+| Leaf | Leaf `[data]` | Machine-local [`data.toml`](state.md#datatoml-machine-local-data) |
+| Each opened inclusion | Included manifest's `[data]` | That inclusion's [`data` and `pass-data`](actions/include-remote.md#data-for-one-inclusion) |
+
+A higher layer adds a top-level key or replaces its **whole** value, with any
+type or an empty array or table. Tables are never merged and arrays never
+joined. If the manifest gives `[data.models]` the keys `best` and `worst`, this
+`data.toml` leaves `models` holding only `best`, and every other top-level key
+as it was:
+
+```toml
+models.best = "some-okay-model"
+```
+
+A dotted key, an inline table, and a table header are the same value, and
+replace alike.
+
+An inclusion's data starts from its own manifest's, so a repository's `data`
+means the same included as alone. Unlike variables, no leaf or machine data
+reaches an inclusion unless `pass-data` names it, and nothing an inclusion holds
+reaches the leaf, its own gate, or another inclusion, even of the same remote.
+
+No option, environment variable, or command sets data. To choose between values
+for one run, [index data with a variable](variables.md#choosing-data-with-a-variable).
 
 ## How dynamic commands are run
 

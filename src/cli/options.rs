@@ -17,7 +17,8 @@ pub(crate) struct ExecutionOptions {
     #[arg(long)]
     pub refresh_vars: bool,
 
-    /// Copy and fetch seeds again over what is already at their destinations
+    /// Copy, render, and fetch seeds again over what is already at their destinations, and assign
+    /// every `edit-config` value that differs
     #[arg(long)]
     pub refresh_content: bool,
 

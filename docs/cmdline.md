@@ -45,9 +45,9 @@ directory and does not use any selected roots.
 | `--color <auto\|always\|never>` | Control colored output. Defaults to `auto`; see [color selection](environment.md#color).                          |
 | `--batfiles-dir <path>`         | Select the leaf repository. See [location selection](environment.md#location-selection) for its fallbacks.                         |
 | `--home-dir <path>`             | Select the destination home directory. Defaults to the current user's home directory.                             |
-| `--config-dir <path>`           | Select the directory containing `vars.toml` and `disabled.toml`. Defaults to the XDG config location.             |
+| `--config-dir <path>`           | Select the directory containing `vars.toml`, `data.toml`, and `disabled.toml`. Defaults to the XDG config location. |
 | `--cache-dir <path>`            | Select the directory containing `dynamic-vars.toml` and the [run lock](state.md#run-lock). Defaults to the XDG cache location. |
-| `--state-dir <path>`            | Select the directory containing [`runs.toml`](state.md#runstoml-run-action-history). Defaults to the XDG state location. |
+| `--state-dir <path>`            | Select the directory containing [`runs.toml`](state.md#runstoml-action-history). Defaults to the XDG state location. |
 
 `-v` prints the roots the command resolves, unchanged destinations, and action
 headings and exclusions. `-vv` also prints the [effective variables](commands/vars.md#vars-list).
@@ -65,7 +65,7 @@ synchronization.
 |---------------------|---------------------------------------------------------------------------------|
 | `--var <key=value>` | Set a one-shot variable. Repeatable; the last value for a key wins.             |
 | `--refresh-vars`    | Capture every dynamic variable again, even where its cached value is fresh.     |
-| `--refresh-content` | Install copies and fetched seeds again over what is at their destinations.     |
+| `--refresh-content` | Compare copies, rendered files, assigned values, and fetched seeds with what is at their destinations, and install those that differ. |
 | `--no-overwrite`    | Skip anything in a destination's way instead of backing it up and replacing it. |
 | `--interactive`     | Ask at each destination in the way: back up and replace, overwrite, or skip.    |
 
@@ -80,8 +80,9 @@ such as `--var profile=`, overrides lower layers. See
 [Conflicts and backups](safety.md#conflicts-and-backups) defines destination
 handling and its output. `--no-overwrite` and `--interactive` are mutually
 exclusive, and `--interactive` cannot accompany `--dry-run`.
-`--refresh-content` affects only `copy`, `copy-dir`, `fetch-file`, and
-`fetch-archive`; see [refreshing seeds](safety.md#refreshing-seeds).
+`--refresh-content` affects only `copy`, `copy-dir`, `template`, `edit-config`,
+`fetch-file`, and `fetch-archive`, and does not make one [due](triggers.md#commands-that-override-a-trigger);
+see [refreshing seeds](safety.md#refreshing-seeds).
 
 ## Output streams
 
@@ -136,7 +137,7 @@ Persistent names matching nothing are always silent.
 | `--skip-action` / `BATFILES_SKIP_ACTIONS` | Honor | Option rejected; environment ignored | Honor |
 | `--skip-group` / `BATFILES_SKIP_GROUPS` | Honor | Option rejected; environment ignored | Option rejected; environment ignored |
 | The action's `when` / `unless` | Evaluate if otherwise selected | Do not evaluate | Evaluate if otherwise selected |
-| A `run` action's [`trigger`](actions/run.md#triggers) | Honor | Waive | Honor |
+| An action's [`trigger`](triggers.md#commands-that-override-a-trigger) | Honor | Waive; `missing` still seeds only vacant destinations | Honor |
 | A contributed `run` action's missing [`allow-commands`](actions/run.md#in-an-included-manifest) | Honor | Honor; naming the action fails | Honor |
 
 `clone` follows the `sync` column. Waivers affect only this invocation and never
@@ -247,9 +248,8 @@ reasons:
 warning: run corp.setup - skipped: remote `corporate` does not set `allow-commands = true`, so the `run` actions it contributes do not run
 ```
 
-A `run` action that is selected but whose [trigger](actions/run.md#triggers)
-does not fire is not excluded: `-v` prints `not run:` and the reason under its
-heading.
+An action that is selected but whose [trigger](triggers.md#triggers) does not
+fire is not excluded: `-v` prints `not run:` and the reason under its heading.
 
 A condition that [cannot be evaluated](variables.md#when-a-condition-cannot-be-evaluated)
 warns at every verbosity, without the `- skipped:` frame. The warning identifies
@@ -278,7 +278,9 @@ original filesystem; earlier reported writes are not simulated.
 Bookkeeping still runs, including the [run lock](state.md#run-lock) and
 [dynamic-variable evaluation](state.md#when-declarations-are-evaluated).
 [Templates](variables.md#when-a-template-is-evaluated) are evaluated, and
-reports show their resolved values.
+reports show their resolved values, but never a
+[template file's](variables.md#template-files) text or a value an
+[`edit-config`](actions/edit-config.md) assigns.
 Dynamic commands are arbitrary programs and can themselves change files or
 contact the network, and their captures are saved in the cache. A dry run
 resolves release sources without downloading assets. The
@@ -293,10 +295,12 @@ one for a whole installed tree. Exclusion reports are identical in both modes.
 
 | Operation | Dry-run inspection and limits |
 | --- | --- |
-| Local source | Validate presence/readability before considering the destination, even if it would be kept |
+| Local source of a due action | Validate presence/readability before considering the destination, even if it would be kept |
 | Occupied destination | Apply the same inspection policy and report each proposed backup name; never prompt |
-| Seed | Report keeping an occupied destination, or the intended copy/download |
-| `--refresh-content` | Build and fetch nothing; report the refresh that differing content would require, without testing equality |
+| Seed whose [trigger](triggers.md#triggers) is `missing` | Report keeping an occupied destination, or the intended copy/render/download |
+| `template` whose destination is vacant or may be replaced | Render it in memory, failing on any error in it, and compare text and [permissions](actions/template.md#permissions); report a match as unchanged, or the install or refresh |
+| `edit-config` whose destination may be created or replaced | Work out every value it would assign and the whole edited text in memory, failing as a real run would; report a match as unchanged, or the paths and the edit |
+| Any other seed under `--refresh-content`, or due under another trigger | Build and fetch nothing; report the refresh that differing content would require, without testing equality |
 | Git clone/update | Run no Git, including read-only commands; report cloning at a vacant destination or updating a directory |
 | File/archive remote | Resolve a [release source](remotes.md#resolving-a-release), asking its forge only for metadata, then inspect node and stamp to decide whether to fetch, refetch, keep, or refuse |
 | Source inside a remote | Read the existing materialization, however stale; fail if missing or excluded |
@@ -348,8 +352,8 @@ plan. Materialize the remote and repeat the command to see the remaining work.
 
 An action failure stops `sync` or an apply command with status 1. Earlier
 changes remain; nothing is rolled back, and
-[`runs.toml`](state.md#runstoml-run-action-history) still records them for
-[`after` triggers](actions/run.md#what-changed-means). A `run` action with
+[`runs.toml`](state.md#runstoml-action-history) still records them for
+[`after` triggers](triggers.md#what-changed-means). A `run` action with
 [`allow-failure`](actions/run.md#failure) warns instead, and the run continues. A
 [failed template](variables.md#when-a-template-cannot-be-used) is an action
 failure, in dry runs too. Directory-wide actions likewise stop at the first

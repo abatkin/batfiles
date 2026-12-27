@@ -2,6 +2,9 @@
 //! with `${...}` expressions in them. A template is parsed when its manifest loads and evaluated
 //! against the same [`Bindings`] a condition on its record uses, only when its value is needed.
 
+pub(crate) mod file;
+pub(crate) mod typed;
+
 use std::any::Any;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -20,7 +23,10 @@ use simple_expressions::types::value::Value;
 use crate::error::Error;
 use crate::manifest::check::{ValueError, ValueRule};
 use crate::manifest::condition::{self, Bindings, COERCIONS, EvalError, Position, SyntaxError};
+use crate::manifest::data::DataValue;
 use crate::manifest::item::ItemId;
+use crate::manifest::template::file::FileTemplate;
+use crate::manifest::template::typed::TypedExpression;
 
 /// The reserved namespace of host environment variables.
 const ENV: &str = "env";
@@ -52,8 +58,8 @@ impl TemplateString {
     }
 
     /// The variables the value's expressions read by name, such as `profile` in `${profile}`
-    /// and `x` in `${vars.x}`, sorted. `env` and `facts` are not variables. None if it does not
-    /// parse.
+    /// and `x` in `${vars.x}`, sorted. `env`, `facts`, and `data` are not variables. None if it
+    /// does not parse.
     pub fn variables(&self) -> BTreeSet<&str> {
         self.parsed
             .iter()
@@ -189,8 +195,8 @@ struct DeniedEnv {
 impl DeniedEnv {
     fn refusal(&self) -> ExpressionError {
         ErrorKind::Custom(format!(
-            "reads `env`, which a template in an included manifest may do only if the leaf's \
-             `[remotes.{}]` sets `allow-env-templates = true`",
+            "reads `env`, which a template or expression in an included manifest may do only if \
+             the leaf's `[remotes.{}]` sets `allow-env-templates = true`",
             self.remote
         ))
         .into()
@@ -223,7 +229,8 @@ impl Object for DeniedEnv {
     }
 }
 
-/// Resolves one record's template fields, naming the record as `record` in failures.
+/// Resolves one record's template fields and expressions, naming the record as `record` in
+/// failures, and renders a template file it names in the same scope.
 pub(crate) struct Resolver<'a, 'b> {
     record: &'a str,
     scope: TemplateScope<'a, 'b>,
@@ -272,6 +279,29 @@ impl<'a, 'b> Resolver<'a, 'b> {
         value
             .map(|value| self.field(field, value, rule))
             .transpose()
+    }
+
+    /// The value of `expression`, written in `field`, reading what the record's template fields
+    /// read. Failures are [`Error::Template`].
+    pub fn value(
+        &self,
+        field: &'static str,
+        expression: &TypedExpression,
+    ) -> Result<DataValue, Error> {
+        expression
+            .evaluate(&self.scope)
+            .map_err(|source| Error::Template {
+                record: self.record.to_owned(),
+                field,
+                template: expression.source().to_owned(),
+                source: Box::new(source),
+            })
+    }
+
+    /// The text `body` renders to, reading what the record's fields read, `env` included. Fails
+    /// with [`Error::TemplateFile`], producing no text.
+    pub fn file(&self, body: &FileTemplate) -> Result<String, Error> {
+        body.render(&self.scope)
     }
 }
 

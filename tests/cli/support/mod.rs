@@ -7,6 +7,7 @@ mod forge;
 mod git;
 mod http;
 mod manifests;
+mod runs;
 #[path = "../../common/stand_in.rs"]
 mod stand_in;
 mod tls;
@@ -34,6 +35,7 @@ pub(crate) use manifests::{
     one_copy, one_copy_dir, one_create_dir, one_symlink, one_symlink_dir, rejected,
     seeded_repository_in_the_home,
 };
+pub(crate) use runs::{fails, ok, runs_document, runs_toml, succeeded, write_runs};
 pub(crate) use stand_in::stand_in as compiled_stand_in;
 pub(crate) use tls::{Authority, Groups, HttpsServer};
 pub(crate) use tree::Tree;

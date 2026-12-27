@@ -3,6 +3,7 @@
 
 mod support;
 
+mod action_triggers;
 mod apply;
 mod bootstrap;
 mod clone;
@@ -10,9 +11,11 @@ mod clone_list_addresses;
 mod clone_lists;
 mod conditions;
 mod create_dir_and_copy;
+mod data;
 mod decompressing;
 mod disabled;
 mod documentation;
+mod edit_config;
 mod fetch_actions;
 mod git_clone_action;
 mod git_remotes;
@@ -21,6 +24,7 @@ mod https;
 mod inclusion;
 mod inclusion_addresses;
 mod inclusion_clone_lists;
+mod inclusion_data;
 mod inclusion_filters;
 mod inclusion_vars;
 mod init;
@@ -31,6 +35,7 @@ mod run_launch;
 mod run_lock;
 mod selection;
 mod surface;
+mod template_action;
 mod templates;
 mod unzipping;
 mod update;

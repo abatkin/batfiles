@@ -34,7 +34,8 @@ pub(crate) enum VarsCommand {
         /// The template, such as `me@${profile}.example.com`
         template: String,
 
-        /// Leave out the leaf's [vars]; read no repository
+        /// Skip the repository's [vars] and [data]. Machine-local vars.toml and data.toml still
+        /// apply
         #[arg(long)]
         no_manifest_vars: bool,
 

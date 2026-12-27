@@ -121,6 +121,27 @@ A `[vars]` value is a template too, so a variable can be built from others,
 such as `email = "me@${profile}.example.com"`, and a machine that sets
 `profile` changes `email` with it. See [variables](../variables.md#variables).
 
+A field takes only `${...}`. A file rendered by a
+[`template`](../actions/template.md) action also takes conditionals, loops, and
+comments:
+
+```text
+{# Not written to the installed file. #}
+{% if work %}
+proxy = proxy.example.com
+{% endif %}
+{% for name in data.hosts %}
+host = ${name}
+{% endfor %}
+```
+
+The [template file reference](../variables.md#template-files) covers the other
+forms, including loops with positions or keys and the order they run in, along
+with whitespace, escaping, encoding, and limits. See also
+[what counts as true](../variables.md#truthiness) and
+[reading nested data](../variables.md#reading-data). For a complete example, see
+[keep a setting in sync across files](settings.md).
+
 ## Set bootstrap defaults
 
 A repository can initially disable a group until a user opts into it:

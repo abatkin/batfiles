@@ -3,14 +3,17 @@
 mod children;
 mod copy;
 mod create_dir;
+pub(crate) mod edit_config;
 mod fetch_archive;
 mod fetch_file;
 mod git_clone;
 mod git_clone_list;
 mod run;
 mod symlink;
+mod template;
 
 use crate::error::Error;
+use crate::filesystem::install::SeedOutcome;
 use crate::manifest::actions::Action;
 use crate::manifest::item::ItemId;
 use crate::manifest::remote::Tree;
@@ -29,36 +32,79 @@ pub(crate) enum PreparedAction<'a> {
     CloneList(PreparedList<'a>),
 }
 
-/// Execute a prepared action.
+/// What a dispatched action did.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Applied {
+    /// Whether it changed something: it installed, replaced, or edited a node, created its directory,
+    /// cloned or moved a checkout, or ran its command successfully.
+    pub changed: bool,
+    /// Whether an action with a trigger did all of its work: its command succeeded, or each of its
+    /// destinations was installed or compared and found to match.
+    pub succeeded: bool,
+}
+
+/// For an action whose success is a change, or which has no trigger to satisfy.
+impl From<bool> for Applied {
+    fn from(changed: bool) -> Self {
+        Self {
+            changed,
+            succeeded: changed,
+        }
+    }
+}
+
+impl From<SeedOutcome> for Applied {
+    fn from(outcome: SeedOutcome) -> Self {
+        Self {
+            changed: outcome == SeedOutcome::Installed,
+            succeeded: outcome != SeedOutcome::Kept,
+        }
+    }
+}
+
+/// Execute a prepared action, whose trigger, if it has one, has fired.
 ///
-/// `tree` is the tree the record came from. Symlink and copy actions resolve sources against
-/// it, and a `run` action's command runs in its root; clone lists are already prepared. Each
+/// `tree` is the tree the record came from. Symlink, copy, and template actions resolve sources
+/// against it, and a `run` action's command runs in its root; clone lists are already prepared. Each
 /// action resolves its template fields with `fields` once, before it does anything else.
-///
-/// Return whether the action changed something: it installed or replaced a node, created its
-/// directory, cloned or moved a checkout, or ran its command successfully.
 pub(crate) fn dispatch(
     prepared: &PreparedAction<'_>,
     tree: Tree<&ItemId>,
     fields: &Resolver<'_, '_>,
     context: &RunContext,
-) -> Result<bool, Error> {
+) -> Result<Applied, Error> {
     let action = match prepared {
         PreparedAction::CloneList(list) => {
-            return git_clone_list::git_clone_list(list, fields, context);
+            return git_clone_list::git_clone_list(list, fields, context).map(Applied::from);
         }
         PreparedAction::Declared(action) => action,
     };
     match action {
-        Action::Symlink(action) => symlink::link(action, tree, fields, context),
-        Action::SymlinkDir(action) => symlink::link_dir(action, tree, fields, context),
-        Action::CreateDir(action) => create_dir::create_dir(action, fields, context),
-        Action::Copy(action) => copy::copy(action, tree, fields, context),
+        Action::Symlink(action) => symlink::link(action, tree, fields, context).map(Applied::from),
+        Action::SymlinkDir(action) => {
+            symlink::link_dir(action, tree, fields, context).map(Applied::from)
+        }
+        Action::CreateDir(action) => {
+            create_dir::create_dir(action, fields, context).map(Applied::from)
+        }
+        Action::Copy(action) => copy::copy(action, tree, fields, context).map(Applied::from),
         Action::CopyDir(action) => copy::copy_dir(action, tree, fields, context),
-        Action::FetchFile(action) => fetch_file::fetch_file(action, fields, context),
-        Action::FetchArchive(action) => fetch_archive::fetch_archive(action, fields, context),
-        Action::GitClone(action) => git_clone::git_clone(action, fields, context),
-        Action::Run(action) => run::run(action, tree, fields, context),
+        Action::Template(action) => {
+            template::template(action, tree, fields, context).map(Applied::from)
+        }
+        Action::EditConfig(action) => {
+            edit_config::edit_config(action, fields, context).map(Applied::from)
+        }
+        Action::FetchFile(action) => {
+            fetch_file::fetch_file(action, fields, context).map(Applied::from)
+        }
+        Action::FetchArchive(action) => {
+            fetch_archive::fetch_archive(action, fields, context).map(Applied::from)
+        }
+        Action::GitClone(action) => {
+            git_clone::git_clone(action, fields, context).map(Applied::from)
+        }
+        Action::Run(action) => run::run(action, tree, fields, context).map(Applied::from),
         Action::IncludeRemote(_) => {
             unreachable!("an inclusion is expanded during assembly and never dispatched")
         }

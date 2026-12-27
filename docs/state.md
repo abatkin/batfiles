@@ -1,6 +1,6 @@
 # Local state files
 
-Machine choices, dynamic captures, run-action history, and what each fetched
+Machine choices, dynamic captures, action history, and what each fetched
 remote holds live in these files. Directory selection
 and defaults are defined by [location precedence](environment.md#location-selection).
 
@@ -8,10 +8,11 @@ and defaults are defined by [location precedence](environment.md#location-select
 | --- | --- | --- | --- |
 | [`disabled.toml`](#disabledtoml-disabled-actions-and-groups) | Config | Persistent action/group choices | Clears choices |
 | [`vars.toml`](#varstoml-machine-local-variables) | Config | Machine variable values | Clears values |
-| [`dynamic-vars.toml`](#dynamic-varstoml-dynamic-variable-cache) | Cache | Captured command results and release tags | Yes; regenerated |
+| [`data.toml`](#datatoml-machine-local-data) | Config | Machine data values | Clears values |
+| [`dynamic-vars.toml`](#dynamic-varstoml-dynamic-variable-cache) | Cache | Captured command results | Yes; regenerated |
 | [`releases.toml`](#releasestoml-release-cache) | Cache | Saved release resolutions | Yes; resolved again |
 | [`run.lock`](#run-lock) | Cache | Empty advisory-lock file | Only while no run is active |
-| [`runs.toml`](#runstoml-run-action-history) | State | When actions and remotes last changed, and when each stateful `run` action last succeeded | Yes; stateful `run` commands run again and `every` intervals restart |
+| [`runs.toml`](#runstoml-action-history) | State | When actions and remotes last changed, and when each action with a stateful [trigger](triggers.md#triggers) last succeeded | Yes; those actions are due again and `every` intervals restart |
 | [`remotes/<id>.batfiles-source`](#materialization-stamps) | Leaf repository | What a file or archive remote's materialization was fetched from | No; `sync` refuses the materialization until it is moved aside |
 
 Documents follow [manifest reading rules](repoformat.md#reading-the-manifest),
@@ -84,6 +85,23 @@ Setting an identical value or unsetting an absent key succeeds without rewriting
 or creating the document or its directory. Removing the last key keeps an empty file. Deleting
 `vars.toml` removes machine values without altering installed content.
 Argument validation and output belong to the [command reference](commands/vars.md#what-the-three-of-them-share).
+
+## `data.toml`: machine-local data
+
+Maintained by hand; batfiles only reads it. Its keys replace the leaf manifest's
+[`[data]`](variables.md#data) keys, as
+[data precedence](environment.md#data-precedence) describes.
+
+```toml
+debug = true
+models = ["model-c"]
+```
+
+The document is the mapping itself, with no `[data]` header: a `[data]` table
+here is a key named `data`. Values follow the
+[rules for `[data]`](variables.md#data), and an unsupported one fails the whole
+document. Every command that works out the leaf's variables reads the file, and
+fails if it exists but cannot be read.
 
 ## `dynamic-vars.toml`: dynamic-variable cache
 
@@ -318,22 +336,20 @@ not be asked.
 ### Lifecycle
 
 A missing file is an empty cache. A run that resolves no release remotes
-leaves the file untouched. Batfiles writes the file when a forge answers
-or when it reads a legacy `download` string on a payload or checksum
-asset. It ignores the string and drops all such fields on save, even when
-reusing a fresh entry. The [release resolution rules](remotes.md#resolving-a-release)
-determine when a dry run updates an entry or keeps its original `resolved-at`.
+leaves the file untouched. Batfiles writes the file when a forge answers.
+The [release resolution rules](remotes.md#resolving-a-release) determine when a
+dry run updates an entry or keeps its original `resolved-at`.
 
 A remote whose materialization fails keeps the entries it had before the run,
 so a later run does not fall back on the failed replacement. Only writing the
 cache can evict entries. You can safely delete the file. The next `sync` asks
 each forge again, which counts against its rate limit.
 
-## `runs.toml`: run-action history
+## `runs.toml`: action history
 
-Records what [`run` action triggers](actions/run.md#triggers) read: when each
-action and remote last [changed](actions/run.md#what-changed-means), and when
-each `run` action whose trigger keeps state last succeeded. Only `sync`,
+Records what [triggers](triggers.md#triggers) read: when each action and remote
+last [changed](triggers.md#what-changed-means), and when each action whose
+trigger is `once`, `every`, or `after` last [succeeded](triggers.md#success). Only `sync`,
 `clone`, and the apply commands read or write it.
 
 ### Generations
@@ -372,11 +388,11 @@ last-changed = 12
 | Record field | Type | Meaning |
 | --- | --- | --- |
 | `last-changed` | non-negative integer | The generation of the last run in which the action or remote changed. Absent means never. |
-| `last-success` | RFC 3339 string or offset datetime | Actions only: when the command last exited 0. Absent means never. |
-| `success-generation` | non-negative integer | Actions only: the generation of that success. Absent means `after` treats the command as never having succeeded. |
+| `last-success` | RFC 3339 timestamp string | Actions only: when the action last succeeded. Absent means never. |
+| `success-generation` | non-negative integer | Actions only: the generation of that success. Absent means `after` treats the action as never having succeeded. |
 
 Every record field is optional. Unknown fields, keys that are not addresses or
-IDs, and datetimes without an offset are invalid.
+IDs, and times written as anything but such a string are invalid.
 
 Only an action or remote with an ID gets a record. A child an inclusion
 contributes is recorded under its qualified address, and its change is also
@@ -394,34 +410,17 @@ its inclusion's.
   nothing does not write. A process killed outright loses what its run
   recorded. A dry run records and writes nothing.
 - A write that fails warns; it does not change the command's exit status.
-  Losing a success can repeat a command; losing a change can leave an `after`
-  command unrun until its target next changes.
+  Losing a success can repeat an action; losing a change can leave an `after`
+  action undone until its target next changes.
 - A future `last-success` counts as age zero.
 - Records whose address or ID matches nothing current are retained, as in
   `disabled.toml`, so a skipped, excluded, or unreached follower still sees the
   changes it has not handled. Renaming an action's ID starts it fresh. Changing
-  its command resets nothing.
-- Deleting the file breaks nothing: stateful `run` commands run again, since
-  none has succeeded, and `every` intervals restart.
-
-### The earlier layout
-
-A document without a top-level `generation` value is read in the earlier
-layout, which keyed `run` actions directly by address:
-
-```toml
-[mise-install]
-last-success = "2026-06-19T12:00:00Z"
-
-["corp.rebuild-cache"]
-last-success = "2026-06-18T08:00:00Z"
-pending = true
-```
-
-It is read as generation 0. Its successes keep their times, and count as
-generation 0 for `after`, which has no change older than them. An entry with
-`pending = true` keeps its time but no generation, so an `after` command runs
-once more. The next save writes the current layout.
+  its other fields resets nothing.
+- Deleting the file breaks nothing: actions with `once`, `every`, and `after`
+  triggers are due again, since none has succeeded, and `every` intervals
+  restart. A file action among them then compares its destination, so it can
+  back up and replace local edits.
 
 ## Materialization stamps
 

@@ -63,14 +63,25 @@ for more:
 - Repository-path `source` and `source-dir`. These are checked against declared
   remotes at load, which a templated remote reference would defer.
 
+## Membership in a managed list
+
+An [`edit-config`](../actions/edit-config.md#assignments) assignment replaces a
+whole list. An `operation` on the assignment could instead make its value a
+member of the list the file has: `"present"` wherever it is, `"first"`, or
+`"last"`, keeping the relative order of every other item and changing nothing
+when repeated. Decide what a value the list already repeats means, whether one
+path may take several operations and in what order they apply, and what a
+`missing` trigger means for a list that exists. Editing one item would also need
+each format to add and move items as it does keys.
+
 ## Resolve action fields during preparation
 
 An action's [template fields](../variables.md#template-fields) are evaluated
 when it is dispatched, so a broken field template fails its record after
 earlier actions have written. Every variable is settled when its scope is
 built, so the fields could be resolved during preparation instead, failing
-before any action writes. A `run` action's fields, evaluated only when its
-trigger fires, need deciding.
+before any action writes. The fields of an action with a
+[trigger](../triggers.md#triggers), evaluated only when that fires, need deciding.
 
 ## Per-inclusion variable listings
 
@@ -84,9 +95,9 @@ does not do today.
 
 Consider separate documentation editions if users need to stay on multiple
 supported releases. The [current site](distribution.md#the-pages-workflow)
-publishes one book from main and labels unreleased behavior. Versioned editions
-would need a policy for corrections, stable URLs, search scope, and retaining
-old editions without publishing stale installer entry points.
+publishes one book from main. Versioned editions would need a policy for
+corrections, stable URLs, search scope, and retaining old editions without
+publishing stale installer entry points.
 
 ## A stateless "once" for `run` actions
 
@@ -94,9 +105,9 @@ A `creates = "<path>"` field on a [`run` action](../actions/run.md#run) that
 skips the command while the path exists, as a "once" that needs no `id` or
 `runs.toml` entry and that deleting the path resets.
 
-## Forcing `run` actions to run again
+## Forcing triggered actions to run again
 
-A `sync` option that waives every `run` action's trigger for one run, as
+A `sync` option that waives every action's trigger for one run, as
 `apply-action` waives one. Today a re-run takes `apply-action` per action, or
 renaming its `id`.
 
@@ -144,8 +155,9 @@ token in a helper stop failing every release request until the user removes it.
 ## Refetching a seed when its URL changes
 
 A `fetch-file` or `fetch-archive` seed whose `source` is a template keeps what
-it first installed until `--refresh-content`, even after the URL resolves
-differently. An opt-in field could reinstall it when its resolved URL changes,
+it first installed until `--refresh-content`, or until its
+[trigger](../triggers.md#triggers) next has it checked, even after the URL
+resolves differently. An opt-in field could reinstall it when its resolved URL changes,
 as a file or archive remote does.
 
 ## Checking macOS's trust store in CI

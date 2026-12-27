@@ -7,14 +7,17 @@ use serde::Deserialize;
 use super::DeclarationName;
 use super::ReadAs;
 use super::check::{
-    ManifestError, SourceShape, ValueRule, check_archive_root, check_child_filter,
-    check_inclusion_filters, check_inclusion_remote, check_inclusion_vars, check_optional_template,
-    check_run, check_source, check_template,
+    ManifestError, SourceShape, ValueRule, check_archive_root, check_child_filter, check_edit,
+    check_inclusion_data, check_inclusion_filters, check_inclusion_remote, check_inclusion_vars,
+    check_optional_template, check_run, check_source, check_template, check_trigger,
 };
 use super::duration::FriendlyDuration;
+use super::file_mode::FileMode;
 use super::remote::Remote;
 use super::trigger::{EnvName, RunCommand, Trigger};
+use crate::manifest::assignment::{Assignment, ConfigFormat};
 use crate::manifest::condition::{Condition, Gate};
+use crate::manifest::data::DataTable;
 use crate::manifest::entry_filter::GlobFilter;
 use crate::manifest::item::{ItemAddress, ItemId, ItemIdList};
 use crate::manifest::repo_path::RepoPath;
@@ -30,6 +33,8 @@ pub(crate) enum Action {
     CreateDir(CreateDirAction),
     Copy(CopyAction),
     CopyDir(CopyDirAction),
+    Template(TemplateAction),
+    EditConfig(EditConfigAction),
     FetchFile(FetchFileAction),
     FetchArchive(FetchArchiveAction),
     GitClone(GitCloneAction),
@@ -47,6 +52,8 @@ impl Action {
             Self::CreateDir(it) => ("create-dir", &it.id, &it.group, &it.when, &it.unless),
             Self::Copy(it) => ("copy", &it.id, &it.group, &it.when, &it.unless),
             Self::CopyDir(it) => ("copy-dir", &it.id, &it.group, &it.when, &it.unless),
+            Self::Template(it) => ("template", &it.id, &it.group, &it.when, &it.unless),
+            Self::EditConfig(it) => ("edit-config", &it.id, &it.group, &it.when, &it.unless),
             Self::FetchFile(it) => ("fetch-file", &it.id, &it.group, &it.when, &it.unless),
             Self::FetchArchive(it) => ("fetch-archive", &it.id, &it.group, &it.when, &it.unless),
             Self::GitClone(it) => ("git-clone", &it.id, &it.group, &it.when, &it.unless),
@@ -63,7 +70,7 @@ impl Action {
         }
     }
 
-    /// Validate paths, URLs, digests, archive roots, Git refs, and `run` triggers, using
+    /// Validate paths, URLs, digests, archive roots, Git refs, and triggers, using
     /// `record` in diagnostics. Source and `after` remotes must appear in `remotes`, and an
     /// `after` action must be declared earlier than this one, at `positions`. Check an
     /// inclusion's remote declaration only for [`ReadAs::Leaf`].
@@ -75,7 +82,7 @@ impl Action {
         read_as: ReadAs,
     ) -> Result<(), ManifestError> {
         match self {
-            Self::Run(action) => check_run(action, record, positions, remotes, read_as),
+            Self::Run(action) => check_run(action, record),
             Self::Symlink(action) => {
                 check_source(&action.source, SourceShape::Any, record, remotes)?;
                 check_template(&action.dest, "dest", ValueRule::Destination, record)
@@ -96,6 +103,14 @@ impl Action {
             Self::CopyDir(action) => {
                 check_source(&action.source_dir, SourceShape::Directory, record, remotes)?;
                 check_template(&action.dest_dir, "dest-dir", ValueRule::Destination, record)
+            }
+            Self::Template(action) => {
+                check_source(&action.source, SourceShape::Any, record, remotes)?;
+                check_template(&action.dest, "dest", ValueRule::Destination, record)
+            }
+            Self::EditConfig(action) => {
+                check_template(&action.dest, "dest", ValueRule::Destination, record)?;
+                check_edit(action, record)
             }
             Self::FetchFile(action) => {
                 check_template(&action.source, "source", ValueRule::Url, record)?;
@@ -133,22 +148,48 @@ impl Action {
                     check_inclusion_remote(&action.remote, record, remotes)?;
                 }
                 check_inclusion_filters(action, record)?;
-                check_inclusion_vars(action, record)
+                check_inclusion_vars(action, record)?;
+                check_inclusion_data(action, record)
             }
+        }?;
+        match self.trigger() {
+            Some(trigger) => check_trigger(trigger, self.id(), record, positions, remotes, read_as),
+            None => Ok(()),
+        }
+    }
+
+    /// When the action does its work, for the types that take a `trigger`.
+    pub fn trigger(&self) -> Option<&Trigger> {
+        match self {
+            Self::Copy(action) => Some(&action.trigger),
+            Self::CopyDir(action) => Some(&action.trigger),
+            Self::Template(action) => Some(&action.trigger),
+            Self::EditConfig(action) => Some(&action.trigger),
+            Self::FetchFile(action) => Some(&action.trigger),
+            Self::FetchArchive(action) => Some(&action.trigger),
+            Self::Run(action) => Some(&action.trigger),
+            Self::Symlink(_)
+            | Self::SymlinkDir(_)
+            | Self::CreateDir(_)
+            | Self::GitClone(_)
+            | Self::GitCloneList(_)
+            | Self::IncludeRemote(_) => None,
         }
     }
 
     /// The repository path this record installs from, if any. Fetching
-    /// actions and `git-clone` name an external source instead; `create-dir`
-    /// and `include-remote` have none.
+    /// actions and `git-clone` name an external source instead; `create-dir`,
+    /// `edit-config`, and `include-remote` have none.
     pub fn source(&self) -> Option<&RepoPath> {
         match self {
             Self::Symlink(action) => Some(&action.source),
             Self::SymlinkDir(action) => Some(&action.source_dir),
             Self::Copy(action) => Some(&action.source),
             Self::CopyDir(action) => Some(&action.source_dir),
+            Self::Template(action) => Some(&action.source),
             Self::GitCloneList(action) => Some(&action.source),
             Self::CreateDir(_)
+            | Self::EditConfig(_)
             | Self::FetchFile(_)
             | Self::FetchArchive(_)
             | Self::GitClone(_)
@@ -325,6 +366,9 @@ pub(crate) struct CopyAction {
     pub include: Option<GlobFilter>,
     /// Entries of a directory source not to copy.
     pub exclude: Option<GlobFilter>,
+    /// When to check the destination; the default seeds it only while it is vacant.
+    #[serde(default = "Trigger::missing")]
+    pub trigger: Trigger,
 }
 
 /// `copy-dir`: one copy per direct child of a directory, all of them into one
@@ -349,6 +393,51 @@ pub(crate) struct CopyDirAction {
     pub include: Option<GlobFilter>,
     /// Entries under `source-dir` not to copy, at any depth.
     pub exclude: Option<GlobFilter>,
+    /// When to check the children's destinations; the default seeds only vacant ones.
+    #[serde(default = "Trigger::missing")]
+    pub trigger: Trigger,
+}
+
+/// `template`: seed a destination with a text file rendered from a repository template.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) struct TemplateAction {
+    pub id: Option<ItemId>,
+    pub group: Option<ItemId>,
+    pub when: Option<Condition>,
+    pub unless: Option<Condition>,
+    /// The template file, within the repository that declared the action or within a remote it
+    /// names.
+    pub source: RepoPath,
+    /// Exact destination path, resolved against the selected home at execution.
+    pub dest: TemplateString,
+    /// The permissions the file is installed with. Absent, a replaced file keeps its own and a
+    /// new one gets the umask's.
+    pub mode: Option<FileMode>,
+    /// When to check the destination; the default seeds it only while it is vacant.
+    #[serde(default = "Trigger::missing")]
+    pub trigger: Trigger,
+}
+
+/// `edit-config`: assign values at chosen paths in a structured file, and leave the rest of it as
+/// it is.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) struct EditConfigAction {
+    pub id: Option<ItemId>,
+    pub group: Option<ItemId>,
+    pub when: Option<Condition>,
+    pub unless: Option<Condition>,
+    /// The file to edit or create, resolved against the selected home at execution.
+    pub dest: TemplateString,
+    /// The file's format. Absent, the destination's extension names it.
+    pub format: Option<ConfigFormat>,
+    /// The values to assign. Never empty once validated, and no two paths overlap.
+    pub values: Vec<Assignment>,
+    /// When to compare the destination with the values. `missing` assigns only the paths that
+    /// have no value yet.
+    #[serde(default = "Trigger::always")]
+    pub trigger: Trigger,
 }
 
 /// `fetch-file`: seed a destination with a downloaded file.
@@ -371,6 +460,9 @@ pub(crate) struct FetchFileAction {
     /// Whether the download is a gzip, bzip2, xz, or zstd stream whose contents are the file.
     #[serde(default)]
     pub decompress: bool,
+    /// When to check the destination; the default seeds it only while it is vacant.
+    #[serde(default = "Trigger::missing")]
+    pub trigger: Trigger,
 }
 
 /// `fetch-archive`: seed a destination directory with a downloaded archive's contents.
@@ -396,6 +488,9 @@ pub(crate) struct FetchArchiveAction {
     pub exclude: Option<GlobFilter>,
     /// Files to make executable, by their path with the root stripped.
     pub executable: Option<GlobFilter>,
+    /// When to check the destination; the default seeds it only while it is vacant.
+    #[serde(default = "Trigger::missing")]
+    pub trigger: Trigger,
 }
 
 /// `git-clone`: clone a repository or update an existing clone.
@@ -461,6 +556,15 @@ pub(crate) struct IncludeRemoteAction {
     /// Each a template, evaluated in the leaf's scope when the inclusion opens.
     #[serde(default)]
     pub vars: BTreeMap<VarName, TemplateString>,
+
+    /// Literal data replacing whole top-level keys of the included manifest's `[data]`, for
+    /// contributed records only.
+    #[serde(default)]
+    pub data: DataTable,
+
+    /// Top-level keys of the leaf's effective data to replace them with too, exactly as named.
+    #[serde(default)]
+    pub pass_data: Vec<String>,
 }
 
 /// `run`: run a command, as often as its trigger says.
@@ -479,7 +583,7 @@ pub(crate) struct RunAction {
     /// Variables to set for the command, on top of the inherited environment.
     #[serde(default)]
     pub env: BTreeMap<EnvName, TemplateString>,
-    #[serde(default)]
+    #[serde(default = "Trigger::always")]
     pub trigger: Trigger,
     /// How long the command may run. Never zero: rejected as the document is read.
     #[serde(default, deserialize_with = "positive_timeout")]
@@ -542,6 +646,14 @@ mod tests {
             (
                 "type = \"copy-dir\"\nsource-dir = \"a\"\ndest-dir = \"~/b\"\n",
                 "copy-dir",
+            ),
+            (
+                "type = \"template\"\nsource = \"a\"\ndest = \"~/b\"\n",
+                "template",
+            ),
+            (
+                "type = \"edit-config\"\ndest = \"~/b.json\"\nvalues = [{ path = [\"a\"], value = 1 }]\n",
+                "edit-config",
             ),
             (
                 "type = \"fetch-file\"\nsource = \"https://e.example/a\"\ndest = \"~/b\"\n",

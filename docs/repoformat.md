@@ -26,7 +26,8 @@ when its inclusion opens, after the leaf's variables have resolved.
 - Missing or unreadable manifests fail the command. Missing [state files](state.md)
   are instead empty documents.
 - Malformed TOML or invalid schema fails with the file and position; the file
-  is left untouched.
+  is left untouched. A manifest's or [`data.toml`](state.md#datatoml-machine-local-data)'s
+  error does not quote the lines around the mistake, which may hold private values.
 - Unknown record fields, invalid value shapes, and cross-record violations
   such as duplicate IDs are load errors. Action diagnostics use one-based
   positions in the manifest; default-disabled candidates are named by kind and
@@ -36,7 +37,7 @@ when its inclusion opens, after the leaf's variables have resolved.
 
 ## Top-level schema
 
-All five sections are optional. There is no format-version field.
+All six sections are optional. There is no format-version field.
 
 ```toml
 [remotes]                  # map<ID, Remote>
@@ -47,25 +48,28 @@ All five sections are optional. There is no format-version field.
 
 [vars]                     # map<variable name, string | dynamic variable | case declaration>
 
+[data]                     # map<key, any value but dates, times, NaN, and infinities>
+
 [default-disabled]         # leaf bootstrap policy
 actions = []               # list<address | Candidate>
 groups = []                # list<address | Candidate>
 ```
 
-Records are closed. Only documented fields and variants are accepted.
+Records are closed. Only documented fields and variants are accepted. `[data]`
+is the exception: its keys are any TOML keys, at any depth.
 Choose the keys in `[remotes]`, `[forges]` and `[vars]` according to the
 [name and ID rules](#names-and-ids).
 
 See [remotes](remotes.md#remotes) and [forges](remotes.md#forges) for external
-content, and [variables](variables.md#variables), [conditions](variables.md#conditions)
-and [templates](variables.md#templates) for machine-specific values and choices.
+content, and [variables](variables.md#variables), [data](variables.md#data),
+[conditions](variables.md#conditions) and [templates](variables.md#templates) for machine-specific values and choices.
 
 ## Names and IDs
 
 | Kind | Syntax | Constraints |
 | --- | --- | --- |
 | Action ID, group, remote ID, forge ID | `[A-Za-z0-9][A-Za-z0-9_-]*` | No whitespace, dots, or commas |
-| Variable name | `[A-Za-z_][A-Za-z0-9_]*` | Cannot be `facts`, `env`, `vars`, `true`, or `false` |
+| Variable name | `[A-Za-z_][A-Za-z0-9_]*` | Cannot be `facts`, `env`, `vars`, `data`, `true`, or `false` |
 
 Action IDs must be unique within a repository; a duplicate error names both
 records. Remote IDs must also be distinct ignoring case on every platform,
@@ -79,9 +83,9 @@ Variable names are case-sensitive. `_hidden` is a variable name but not an ID;
 ## Sources and destinations
 
 A **repository path** identifies content within the declaring repository or a
-declared remote. `symlink`, `copy`, and `git-clone-list` use one as `source`;
-`symlink-dir` and `copy-dir` use one as `source-dir`.
-Fetching actions and `git-clone` have their own source syntax.
+declared remote. `symlink`, `copy`, `template`, and `git-clone-list` use one as
+`source`; `symlink-dir` and `copy-dir` use one as `source-dir`. Fetching actions
+and `git-clone` have their own source syntax.
 
 ```toml
 source = "files/zshrc"                             # declaring repository
@@ -106,8 +110,9 @@ The structured form is closed and requires `remote`; omitting `path` means
 
 Diagnostics identify the source tree. Sources are checked when an action runs,
 including dry runs. A final broken symlink counts as present for linking; copies
-must read its target. `source-dir` must resolve to a directory. Clone-list
-sources are read during [preparation](cmdline.md#clone-list-preparation).
+and templates must read its target. `source-dir` must resolve to a directory.
+Clone-list sources are read during
+[preparation](cmdline.md#clone-list-preparation).
 
 `dest` and `dest-dir` are [template strings](variables.md#templates) whose resolved values
 use the selected home as their relative base:
@@ -165,7 +170,7 @@ and malformed globs are load errors. Patterns matching nothing are not errors;
 ## Actions
 
 [symlink](actions/symlink.md#symlink) · [symlink-dir](actions/symlink-dir.md#symlink-dir) · [create-dir](actions/create-dir.md#create-dir) ·
-[copy](actions/copy.md#copy) · [copy-dir](actions/copy-dir.md#copy-dir) · [fetch-file](actions/fetch-file.md#fetch-file) ·
+[copy](actions/copy.md#copy) · [copy-dir](actions/copy-dir.md#copy-dir) · [template](actions/template.md#template) · [edit-config](actions/edit-config.md#edit-config) · [fetch-file](actions/fetch-file.md#fetch-file) ·
 [fetch-archive](actions/fetch-archive.md#fetch-archive) · [git-clone](actions/git-clone.md#git-clone) ·
 [git-clone-list](actions/git-clone-list.md#git-clone-list) · [include-remote](actions/include-remote.md#include-remote) ·
 [run](actions/run.md#run)
@@ -175,7 +180,7 @@ required `type` field.
 
 | Field   | Type               | Required | Description                                                            |
 |---------|--------------------|:--------:|------------------------------------------------------------------------|
-| `type`  | action-type string |   yes    | Selects the action variant. `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `fetch-file`, `fetch-archive`, `git-clone`, `git-clone-list`, `include-remote`, and `run` are the ones that exist. |
+| `type`  | action-type string |   yes    | Selects the action variant. `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `template`, `edit-config`, `fetch-file`, `fetch-archive`, `git-clone`, `git-clone-list`, `include-remote`, and `run` are the ones that exist. |
 | `id`    | `ID`               |    no    | Makes the action addressable.                                          |
 | `group` | `ID`               |    no    | Places the action in one group. See [groups](#groups).                 |
 | `when`  | condition          |    no    | Runs the action only where the condition is true. See [conditions](variables.md#conditions). |
@@ -188,7 +193,9 @@ variant is an error when the manifest is read: for example, `symlink` takes
 
 `symlink` and `copy` install one file or directory at one destination.
 `symlink-dir` and `copy-dir` install each direct child into a destination
-directory. Choose the type explicitly; it is not inferred from the source's
+directory. `template` renders one text file, and `edit-config` assigns values
+inside one.
+Choose the type explicitly; it is not inferred from the source's
 filesystem type. To download and unpack an archive, use
 [`fetch-archive`](actions/fetch-archive.md#fetch-archive); [`fetch-file`](actions/fetch-file.md#fetch-file) installs the
 downloaded bytes as one file.
@@ -197,6 +204,9 @@ downloaded bytes as one file.
 nothing of their own. An inclusion names a [remote](remotes.md#remotes) and takes what that
 repository's manifest declares, at its position in this list; a `run` action
 runs a command, as often as its trigger says.
+
+`run`, `copy`, `copy-dir`, `template`, `edit-config`, `fetch-file`, and
+`fetch-archive` share a `trigger` field, which says when the action does its work; see [triggers](triggers.md#triggers).
 
 ### Groups
 

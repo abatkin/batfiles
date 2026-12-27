@@ -5,9 +5,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::Applied;
 use super::children::{ChildInstall, for_each_child};
 use crate::error::Error;
-use crate::filesystem::install::{self, ContentKind};
+use crate::filesystem::install::{self, ContentKind, SeedOutcome, Seeding};
 use crate::filesystem::paths;
 use crate::manifest::actions::{CopyAction, CopyDirAction};
 use crate::manifest::check::ValueRule;
@@ -22,38 +23,39 @@ use crate::run::context::RunContext;
 /// it, together with every directory holding one.
 type SelectedPaths = BTreeSet<PathBuf>;
 
-/// Carry out one `copy` action: one file or one directory, at one destination. Return whether
-/// it installed or replaced the copy.
+/// Carry out one `copy` action: one file or one directory, at one destination.
 pub(super) fn copy(
     action: &CopyAction,
     tree: Tree<&ItemId>,
     fields: &Resolver<'_, '_>,
     context: &RunContext,
-) -> Result<bool, Error> {
+) -> Result<SeedOutcome, Error> {
     let dest = context.destination(&fields.field("dest", &action.dest, ValueRule::Destination)?);
     let source = context.source(tree, &action.source)?;
     let kind = kind_of_source(&source)?;
+    let seeding = context.seeding(&action.trigger);
     let Some(mut filter) = EntryFilter::new(action.include.as_ref(), action.exclude.as_ref())
     else {
-        return seed(&source, kind, &dest, &Copied::All, context);
+        return seed(&source, kind, &dest, &Copied::All, &seeding);
     };
     if let ContentKind::File = kind {
         return Err(Error::FilteredSourceIsAFile { path: source });
     }
     let selected = select(&source, &mut filter)?;
-    let changed = seed(&source, kind, &dest, &Copied::root(&selected), context)?;
+    let outcome = seed(&source, kind, &dest, &Copied::root(&selected), &seeding)?;
     filter.report_unmatched(&source.display().to_string(), context.reporter());
-    Ok(changed)
+    Ok(outcome)
 }
 
 /// Carry out one `copy-dir` action: one copy per direct child of a directory,
-/// all of them in one destination directory. Return whether it installed or replaced a child.
+/// all of them in one destination directory. It changed something if it created that directory or
+/// installed a child, and succeeded if it left every selected child installed or matching.
 pub(super) fn copy_dir(
     action: &CopyDirAction,
     tree: Tree<&ItemId>,
     fields: &Resolver<'_, '_>,
     context: &RunContext,
-) -> Result<bool, Error> {
+) -> Result<Applied, Error> {
     let dest_dir = fields.field("dest-dir", &action.dest_dir, ValueRule::Destination)?;
     let dest_dir = context.destination(&dest_dir);
     let source_dir = context.source_directory(tree, &action.source_dir)?;
@@ -64,6 +66,8 @@ pub(super) fn copy_dir(
         Some(filter) => Some(select(&source_dir, filter)?),
         None => None,
     };
+    let seeding = context.seeding(&action.trigger);
+    let mut any_kept = false;
     let children = for_each_child(
         context,
         &ChildInstall {
@@ -85,13 +89,18 @@ pub(super) fn copy_dir(
                 },
                 None => Copied::All,
             };
-            seed(source, kind_of_child(source)?, dest, &copied, context)
+            let outcome = seed(source, kind_of_child(source)?, dest, &copied, &seeding)?;
+            any_kept |= outcome == SeedOutcome::Kept;
+            Ok(outcome == SeedOutcome::Installed)
         },
     )?;
     if let Some(filter) = &filter {
         filter.report_unmatched(&source_dir.display().to_string(), context.reporter());
     }
-    Ok(children.changed)
+    Ok(Applied {
+        changed: children.changed,
+        succeeded: children.enumerated && !any_kept,
+    })
 }
 
 /// Which of a copied directory's contents are copied.
@@ -167,34 +176,38 @@ fn select_under(
 }
 
 /// Seed `dest` with a copy of `source`, using its classified content kind and copying what
-/// `copied` says of a directory. Return whether it installed or replaced the copy.
+/// `copied` says of a directory.
 fn seed(
     source: &Path,
     kind: ContentKind,
     dest: &Path,
     copied: &Copied,
-    context: &RunContext,
-) -> Result<bool, Error> {
+    seeding: &Seeding<'_>,
+) -> Result<SeedOutcome, Error> {
     let seed = install::SeedDescription {
         verb: Verb::Copy,
         origin: source.display().to_string(),
         source: Some(source),
     };
     match kind {
-        ContentKind::File => install::seed_file(seed, dest, &context.seeding(), |into, staging| {
+        ContentKind::File => install::seed_file(seed, dest, seeding, |into, staging| {
             copy_file(source, into, staging)
         }),
-        ContentKind::Directory => {
-            install::seed_directory(seed, dest, &context.seeding(), |staging| {
-                copy_children(source, staging, copied)
-            })
-        }
+        ContentKind::Directory => install::seed_directory(seed, dest, seeding, |staging| {
+            copy_children(source, staging, copied)
+        }),
     }
 }
 
 /// Classify a source the manifest named, following a final symlink.
 fn kind_of_source(source: &Path) -> Result<ContentKind, Error> {
-    let found = fs::metadata(source).map_err(|error| {
+    classify(&metadata_of_source(source)?, source)
+}
+
+/// Inspect a source the manifest named, following a final symlink. A broken link is a missing
+/// source.
+pub(super) fn metadata_of_source(source: &Path) -> Result<fs::Metadata, Error> {
+    fs::metadata(source).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             Error::SourceMissing {
                 path: source.to_path_buf(),
@@ -205,8 +218,7 @@ fn kind_of_source(source: &Path) -> Result<ContentKind, Error> {
                 source: error,
             }
         }
-    })?;
-    classify(&found, source)
+    })
 }
 
 /// Classify a copied directory child without following symlinks.
