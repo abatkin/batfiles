@@ -43,6 +43,12 @@ unless the table names one: `missing` for `copy` and `template`, and `always` fo
 `edit-config`. For a worked example of the last two, see
 [keep a setting in sync across files](settings.md).
 
+To try `symlink`, `symlink-dir`, and `copy` together without touching your own
+files, follow the
+[simple-dotfiles sample](https://github.com/batfiles-samples/simple-dotfiles#try-it-in-a-temporary-directory).
+Its [manifest](https://github.com/batfiles-samples/simple-dotfiles/blob/main/batfiles.toml)
+explains each choice.
+
 ## Seed an editable configuration
 
 ```toml
