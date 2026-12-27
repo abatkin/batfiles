@@ -30,37 +30,6 @@ pub(crate) fn read_or_default<T: DeserializeOwned + Default>(path: &Path) -> Res
     }
 }
 
-/// Like [`read`], but report a parse error's position without quoting the document, which may
-/// hold private values.
-pub(crate) fn read_without_excerpt<T: DeserializeOwned>(path: &Path) -> Result<T, Error> {
-    let text = fs::read_to_string(path).map_err(Error::reading(path))?;
-    toml::from_str(&text).map_err(|mut source| {
-        source.set_input(None);
-        let path = path.to_path_buf();
-        let Some(prefix) = source.span().and_then(|span| text.get(..span.start)) else {
-            return Error::Parse { path, source };
-        };
-        let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
-        let column = prefix.chars().rev().take_while(|&c| c != '\n').count() + 1;
-        Error::ParseAt {
-            path,
-            line,
-            column,
-            source: Box::new(source),
-        }
-    })
-}
-
-/// [`read_without_excerpt`], returning `T::default()` if the file is missing.
-pub(crate) fn read_or_default_without_excerpt<T: DeserializeOwned + Default>(
-    path: &Path,
-) -> Result<T, Error> {
-    match read_without_excerpt(path) {
-        Err(error) if error.is_not_found() => Ok(T::default()),
-        other => other,
-    }
-}
-
 /// Serialize and atomically replace a document, creating missing parents.
 /// Existing permissions are applied before writing content. Cleanup is
 /// best-effort; no fsync or lock is used.

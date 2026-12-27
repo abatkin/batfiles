@@ -326,8 +326,7 @@ belong to other inputs and count as absent.
 
 A key that is not a remote ID, two entries of one key with the same `from`, an
 unknown field, or a malformed value makes the document malformed, and a command
-that needs it fails. Parse errors include the line and column when available
-and omit the source excerpt. An entry without the `checksums` file its remote's source
+that needs it fails. An entry without the `checksums` file its remote's source
 names fails that remote, naming it and the file. A remote keeps at most eight entries in the file: when the
 cache is written, the eight with the newest `resolved-at` stay. Using an entry
 does not renew its timestamp, including when it is used because the forge could

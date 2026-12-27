@@ -523,10 +523,7 @@ fn a_malformed_cache_is_refused() {
         (
             format!(
                 "[[tool]]\n{}",
-                entry.replace(
-                    "size = 4",
-                    "size = 4, link = \"https://example.invalid/?sig=SECRET\""
-                )
+                entry.replace("size = 4", "size = 4, link = \"x\"")
             ),
             "unknown field `link`",
         ),
@@ -548,7 +545,6 @@ fn a_malformed_cache_is_refused() {
             .expect_err("the cache is refused")
             .to_string();
         assert!(message.contains(expected), "{expected}: {message}");
-        assert!(!message.contains("SECRET"));
     }
 }
 

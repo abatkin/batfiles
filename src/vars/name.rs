@@ -69,7 +69,7 @@ impl TryFrom<String> for VarName {
     }
 }
 
-/// The error names the rejected name, which a document's own errors do not quote.
+/// The error names the rejected name.
 impl<'de> Deserialize<'de> for VarName {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let name = String::deserialize(deserializer)?;
