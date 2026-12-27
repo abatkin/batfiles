@@ -53,7 +53,7 @@ impl FileTemplate {
         }
         let limits = EvalLimits::default()
             .with_max_iterations(MAX_ITERATIONS)
-            .with_max_output_bytes(MAX_OUTPUT_BYTES);
+            .with_max_output_bytes(MAX_OUTPUT_BYTES - if bom { BOM.len_utf8() } else { 0 });
         Ok(Self {
             path: path.to_path_buf(),
             bom,
