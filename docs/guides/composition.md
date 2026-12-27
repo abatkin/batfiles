@@ -101,6 +101,12 @@ Included dynamic commands are disabled unless the leaf explicitly sets
 `allow-dynamic-vars = true` on the Git remote. See
 [inclusion variables](../actions/include-remote.md#variables-for-one-inclusion).
 
+The [shared-dotfiles sample](https://github.com/batfiles-samples/shared-dotfiles#included-from-another-repository)
+is one repository that works on its own and included. Its
+[example](https://github.com/batfiles-samples/shared-dotfiles/blob/main/examples/leaf/batfiles.toml)
+includes it without permissions, with chosen groups and its own variables, and
+with every [permission](../remotes.md#git), so you can compare the results.
+
 ## Hand data to an inclusion
 
 An included manifest uses its own [`[data]`](../variables.md#data), as it does
