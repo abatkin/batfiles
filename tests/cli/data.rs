@@ -302,10 +302,10 @@ remote = "corporate"
 fn data_must_be_a_table() {
     for (value, what) in [
         ("[1]", "sequence"),
-        ("\"DO-NOT-SHOW\"", "a string"),
-        ("12345", "an integer"),
-        ("1.5", "a float"),
-        ("true", "a boolean"),
+        ("\"text\"", "string \"text\""),
+        ("12345", "integer `12345`"),
+        ("1.5", "floating point `1.5`"),
+        ("true", "boolean `true`"),
         ("2026-12-23", "a date or time"),
         ("12:12:00", "a date or time"),
         ("2026-12-23T12:12:00Z", "a date or time"),
@@ -316,40 +316,37 @@ fn data_must_be_a_table() {
                 error.contains(&format!("invalid type: {what}, expected a table of data")),
                 "{before}{value}: {error}"
             );
-            assert!(!error.contains(value), "{before}{value}: {error}");
         }
     }
 }
 
 #[test]
-fn an_error_in_data_names_its_place_without_quoting_the_document() {
-    // An unsupported value and malformed TOML, each beside a value no error may show.
+fn an_error_in_data_names_its_place_and_quotes_the_line() {
+    // An unsupported value, a missing one, and one with no quotes.
     for (value, problem) in [
         ("2026-12-23", "`access.since` holds a date or time"),
         ("", "invalid"),
-        ("DO-NOT-SHOW", ""),
+        ("unquoted", ""),
     ] {
-        let line = format!("access = {{ token = \"DO-NOT-SHOW\", since = {value} }}\n");
+        let line = format!("access = {{ kind = \"token\", since = {value} }}");
 
         let tree = leaf("");
-        tree.write_machine_data(&format!("\n{line}"));
+        tree.write_machine_data(&format!("\n{line}\n"));
         let in_machine_file = refused(&tree, "x");
         assert!(in_machine_file.contains("data.toml"), "{in_machine_file}");
 
-        let in_manifest = rejected(&format!("[data]\n{line}"));
+        let in_manifest = rejected(&format!("[data]\n{line}\n"));
         for error in [&in_machine_file, &in_manifest] {
             assert!(
-                error.contains("at line 2, column ") && error.contains(problem),
+                error.contains("at line 2, column ")
+                    && error.contains(&format!("2 | {line}\n"))
+                    && error.contains(problem),
                 "{line}: {error}"
             );
         }
 
-        let in_inclusion = rejected(&format!("{INCLUSION}\n[actions.data]\n{line}"));
+        let in_inclusion = rejected(&format!("{INCLUSION}\n[actions.data]\n{line}\n"));
         assert!(in_inclusion.contains("at line "), "{in_inclusion}");
-
-        for error in [in_machine_file, in_manifest, in_inclusion] {
-            assert!(!error.contains("DO-NOT-SHOW"), "{line}: {error}");
-        }
     }
 }
 

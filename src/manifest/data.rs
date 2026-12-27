@@ -124,8 +124,7 @@ impl DataTable {
 }
 
 /// Dates, times, NaN, and infinities are refused at any depth, naming the key that holds them,
-/// and so is anything but a table in place of the whole. An error names types and keys, never a
-/// value.
+/// and so is anything but a table in place of the whole.
 impl<'de> Deserialize<'de> for DataTable {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct TableVisitor;
@@ -143,7 +142,10 @@ impl<'de> Deserialize<'de> for DataTable {
                     None => None,
                     Some(VisitMap::Key(key)) => Some(key.into_owned()),
                     Some(VisitMap::Datetime(_)) => {
-                        return Err(self.not_a_table("a date or time"));
+                        return Err(de::Error::invalid_type(
+                            Unexpected::Other("a date or time"),
+                            &self,
+                        ));
                     }
                 };
                 let mut entries = BTreeMap::new();
@@ -154,33 +156,9 @@ impl<'de> Deserialize<'de> for DataTable {
                 }
                 Ok(DataTable(entries))
             }
-
-            // The default for each of these quotes the value.
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<DataTable, E> {
-                Err(self.not_a_table("a string"))
-            }
-
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<DataTable, E> {
-                Err(self.not_a_table("a boolean"))
-            }
-
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<DataTable, E> {
-                Err(self.not_a_table("an integer"))
-            }
-
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<DataTable, E> {
-                Err(self.not_a_table("a float"))
-            }
         }
 
-        impl TableVisitor {
-            fn not_a_table<E: de::Error>(&self, what: &str) -> E {
-                E::invalid_type(Unexpected::Other(what), self)
-            }
-        }
-
-        // Asking for a map would let a buffered value report itself, quoted.
-        deserializer.deserialize_any(TableVisitor)
+        deserializer.deserialize_map(TableVisitor)
     }
 }
 

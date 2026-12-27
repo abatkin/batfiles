@@ -265,7 +265,7 @@ impl ReleaseCache {
     /// Load the cache, treating a missing file as an empty one. A malformed one fails and is
     /// left alone.
     pub fn load(path: &Path) -> Result<Self, Error> {
-        tomlfile::read_or_default_without_excerpt(path)
+        tomlfile::read_or_default(path)
     }
 
     /// Rewrite a changed cache, keeping the newest [`KEPT_PER_REMOTE`] entries under each remote.

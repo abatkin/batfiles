@@ -133,7 +133,7 @@ impl Manifest {
     }
 
     fn load_as(path: &Path, read_as: ReadAs) -> Result<Self, CrateError> {
-        let manifest: Self = tomlfile::read_without_excerpt(path)?;
+        let manifest: Self = tomlfile::read(path)?;
         manifest
             .validate(read_as)
             .map_err(|source| CrateError::InvalidManifest {
