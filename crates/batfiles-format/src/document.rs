@@ -1,0 +1,195 @@
+//! The document a manifest's text is read into: its sections, records, and fields in the order
+//! they were written, each with the comments that belong to it and its place in the text.
+
+use std::ops::Range;
+
+use serde::Deserialize;
+use toml_datetime::Datetime;
+
+use crate::path::{FieldPath, Part, Step};
+use crate::read::{self, ReadError};
+use crate::toml::{self, SyntaxError};
+
+/// A manifest as written, valid or not. Every field may be edited but those of `[data]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Document {
+    /// The sections, by name.
+    pub sections: Table,
+    /// The lines after the last record.
+    pub closing: Vec<Line>,
+}
+
+/// A value, with the comments that belong to the field, record, or list item it is the value of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Value {
+    pub kind: Kind,
+    pub comments: Comments,
+    /// Where it was read from: a record's header, or the value itself. Editing leaves it.
+    pub(crate) span: Option<Range<usize>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    String(String),
+    Integer(i64),
+    Float(f64),
+    Boolean(bool),
+    Datetime(Datetime),
+    List(List),
+    Table(Table),
+    /// The `[data]` section.
+    Data(Data),
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct List {
+    pub items: Vec<Value>,
+    /// The lines between the last item and the closing bracket.
+    pub closing: Vec<Line>,
+}
+
+/// Fields in the order they were written, each key once.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Table {
+    pub entries: Vec<Entry>,
+    /// The lines between the last field and the closing brace.
+    pub closing: Vec<Line>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    pub key: String,
+    pub value: Value,
+    pub(crate) key_span: Option<Range<usize>>,
+}
+
+/// The `[data]` section, which is read but never edited, so that its two forms always agree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Data {
+    pub(crate) table: Table,
+    pub(crate) text: String,
+}
+
+impl Data {
+    /// Everything that declares data, exactly as written, comments and blank lines included:
+    /// a TOML document of its own, without the sections written between its parts. The comments
+    /// are only here, and not on the section's values.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// The comments and blank lines that go with a value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Comments {
+    /// The lines above it.
+    pub above: Vec<Line>,
+    /// The comment after it on its last line, or on its header's.
+    pub beside: Option<String>,
+}
+
+/// A line that holds no value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    Blank,
+    /// A comment, from its `#` to the end of its line.
+    Comment(String),
+}
+
+impl Document {
+    /// Read the text of a `batfiles.toml`.
+    pub fn from_toml(text: &str) -> Result<Self, SyntaxError> {
+        toml::read(text)
+    }
+
+    /// Build a `T` from the document. An enum is read from a string that names its variant, or
+    /// from a table whose `type` field does, with the table's other fields as its content.
+    pub fn read<'de, T: Deserialize<'de>>(&'de self) -> Result<T, ReadError> {
+        read::from_table(&self.sections)
+    }
+
+    /// The value at `path`, to edit. None if nothing is there, or if it is in `[data]`.
+    pub fn get_mut(&mut self, path: &FieldPath) -> Option<&mut Value> {
+        let (first, rest) = path.steps().split_first()?;
+        let Step::Key(section) = first else {
+            return None;
+        };
+        let start = self.sections.get_mut(section)?;
+        let value = rest
+            .iter()
+            .try_fold(start, |value, step| match (&mut value.kind, step) {
+                (Kind::Table(table), Step::Key(key)) => table.get_mut(key),
+                (Kind::List(list), Step::Index(index)) => list.items.get_mut(*index),
+                _ => None,
+            })?;
+        (!matches!(value.kind, Kind::Data(_))).then_some(value)
+    }
+
+    /// Where `part` of the field at `path` was read from, as a byte range of the text. A field
+    /// that is not there is located at the nearest record that would hold it, and one with no
+    /// place of its own at the start.
+    pub fn span(&self, path: &FieldPath, part: Part) -> Range<usize> {
+        let mut span = 0..0;
+        let mut key_span = None;
+        let mut fields = Some(&self.sections);
+        let mut items: Option<&List> = None;
+        for step in path.steps() {
+            let next = match step {
+                Step::Key(key) => fields
+                    .and_then(|table| table.entry(key))
+                    .map(|entry| (entry.key_span.clone(), &entry.value)),
+                Step::Index(index) => items
+                    .and_then(|list| list.items.get(*index))
+                    .map(|item| (None, item)),
+            };
+            let Some((next_key, value)) = next else {
+                return span;
+            };
+            key_span = next_key;
+            span = value.span.clone().unwrap_or(span);
+            fields = value.kind.as_table();
+            items = value.kind.as_list();
+        }
+        match (part, key_span) {
+            (Part::Key, Some(key_span)) => key_span,
+            _ => span,
+        }
+    }
+}
+
+impl Kind {
+    /// The fields of a table, `[data]` included.
+    pub fn as_table(&self) -> Option<&Table> {
+        match self {
+            Self::Table(table) | Self::Data(Data { table, .. }) => Some(table),
+            _ => None,
+        }
+    }
+
+    pub fn as_list(&self) -> Option<&List> {
+        match self {
+            Self::List(list) => Some(list),
+            _ => None,
+        }
+    }
+}
+
+impl Table {
+    pub fn entry(&self, key: &str) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.key == key)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.entry(key).map(|entry| &entry.value)
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+        self.entries
+            .iter_mut()
+            .find(|entry| entry.key == key)
+            .map(|entry| &mut entry.value)
+    }
+}
+
+#[cfg(test)]
+mod tests;

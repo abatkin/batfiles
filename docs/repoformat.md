@@ -25,13 +25,20 @@ when its inclusion opens, after the leaf's variables have resolved.
 
 - Missing or unreadable manifests fail the command. Missing [state files](state.md)
   are instead empty documents.
-- Malformed TOML or invalid schema fails with the file and position, and the
-  file is left untouched. A TOML error quotes the line it points at as written,
-  values included.
-- Unknown record fields, invalid value shapes, and cross-record violations
-  such as duplicate IDs are load errors. Action diagnostics use one-based
-  positions in the manifest; default-disabled candidates are named by kind and
-  address, such as ``default-disabled group `gui` ``.
+- Malformed TOML, unknown record fields, invalid value shapes, and cross-record
+  violations such as duplicate IDs are load errors, and the file is left
+  untouched. Action diagnostics use one-based positions in the manifest;
+  default-disabled candidates are named by kind and address, such as
+  ``default-disabled group `gui` ``.
+- A load error names the file, line, and column: those of the field or list item
+  that is wrong, or of the record that lacks a required field. For fields that
+  conflict, or an ID or key used twice, they are those of the later one in the
+  file, and the error adds the line and column of the first. Lines and columns
+  count from 1, and columns count characters.
+- A load error also quotes the line it points to, values included. It leaves the
+  line out if anything on it may be a credential: user information in a URL, a
+  bearer token, or a value whose key, or the table or list around it, has a name
+  such as `password` or `api_token`.
 - An empty manifest is valid. Commands that do not read the repository are
   unaffected by its manifest.
 

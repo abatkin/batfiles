@@ -7,10 +7,14 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::DeclarationName;
+use super::check::ManifestError;
 use super::condition::Condition;
+use super::diagnostic::Violation;
 use super::duration::FriendlyDuration;
 use super::template::TemplateString;
 use super::trigger::RunCommand;
+use crate::vars::name::VarName;
 
 /// A static string, dynamic-variable declaration, or list of cases from `[vars]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,29 +46,45 @@ pub(crate) enum CasePayload {
     Dynamic(DynamicVarSpec),
 }
 
-impl<'de> Deserialize<'de> for VarSpec {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct VarSpecVisitor;
+/// A `[vars]` entry as its schema reads it. [`into_spec`](Self::into_spec) decides its kind.
+pub(super) enum VarFields {
+    Static(TemplateString),
+    Table(DeclarationFields),
+}
 
-        impl<'de> Visitor<'de> for VarSpecVisitor {
-            type Value = VarSpec;
+impl VarFields {
+    /// The declaration of the variable `name`, refusing a table that is neither a dynamic
+    /// declaration nor a list of cases, or that mixes the two.
+    pub fn into_spec(self, name: &VarName) -> Result<VarSpec, Violation> {
+        match self {
+            Self::Static(value) => Ok(VarSpec::Static(value)),
+            Self::Table(fields) => fields.into_var(name),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for VarFields {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct VarFieldsVisitor;
+
+        impl<'de> Visitor<'de> for VarFieldsVisitor {
+            type Value = VarFields;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a string value, a dynamic-variable table, or a table of `cases`")
             }
 
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<VarSpec, E> {
-                Ok(VarSpec::Static(TemplateString::from(value.to_owned())))
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<VarFields, E> {
+                Ok(VarFields::Static(TemplateString::from(value.to_owned())))
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<VarSpec, A::Error> {
-                DeclarationFields::deserialize(MapAccessDeserializer::new(map))?
-                    .into_var()
-                    .map_err(de::Error::custom)
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<VarFields, A::Error> {
+                DeclarationFields::deserialize(MapAccessDeserializer::new(map))
+                    .map(VarFields::Table)
             }
         }
 
-        deserializer.deserialize_any(VarSpecVisitor)
+        deserializer.deserialize_any(VarFieldsVisitor)
     }
 }
 
@@ -78,7 +98,7 @@ pub(crate) struct DynamicVarSpec {
     /// A template, or a list of templates, resolved in the declaring scope.
     pub command: RunCommand,
     pub capture: CaptureMode,
-    /// Never zero: rejected as the document is read.
+    /// Never zero: rejected as the manifest is read.
     pub command_timeout: Option<FriendlyDuration>,
     pub cache: Option<FriendlyDuration>,
 }
@@ -88,7 +108,7 @@ pub(crate) struct DynamicVarSpec {
 /// own line.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct DeclarationFields {
+pub(super) struct DeclarationFields {
     cases: Option<Vec<CaseFields>>,
     command: Option<RunCommand>,
     capture: Option<CaptureMode>,
@@ -118,9 +138,9 @@ struct DynamicFields {
 }
 
 impl DeclarationFields {
-    /// Decide whether the table lists cases or is a dynamic declaration, and refuse it if it
-    /// is neither or mixes the two.
-    fn into_var(self) -> Result<VarSpec, String> {
+    /// Decide whether the table of the variable `name` lists cases or is a dynamic declaration.
+    fn into_var(self, name: &VarName) -> Result<VarSpec, Violation> {
+        let record = DeclarationName::Var(name.clone());
         let dynamic = DynamicFields {
             command: self.command,
             capture: self.capture,
@@ -129,32 +149,32 @@ impl DeclarationFields {
         };
         let Some(cases) = self.cases else {
             return dynamic
-                .into_spec("a dynamic-variable table needs `command`, or lists `cases`")
+                .into_spec(record, |record| ManifestError::VariableUnsourced { record })
                 .map(VarSpec::Dynamic);
         };
+        let path = record.path();
         if let Some(field) = dynamic.first_present() {
-            return Err(format!(
-                "`{field}` cannot be written beside `cases`: a variable either lists `cases`, \
-                 each with its own fields, or is one declaration"
-            ));
+            return Err(ManifestError::FieldBesideCases { record, field }
+                .between_fields(["cases", field].map(|field| path.clone().key(field))));
         }
         if cases.is_empty() {
-            return Err("`cases` is empty; list at least one case".to_owned());
+            return Err(ManifestError::CasesEmpty { record }.at(path.key("cases")));
         }
         let last = cases.len();
         cases
             .into_iter()
             .enumerate()
-            .map(|(index, case)| {
-                let number = index + 1;
-                if case.when.is_none() && number < last {
-                    return Err(format!(
-                        "case {number} has no `when` but is not the last case; a case without \
-                         `when` always matches, so no case after it could be chosen"
-                    ));
+            .map(|(index, fields)| {
+                let case = index + 1;
+                if fields.when.is_none() && case < last {
+                    let record = record.clone();
+                    return Err(ManifestError::CaseHidesLater { record, case }
+                        .at(path.clone().key("cases").index(index)));
                 }
-                case.into_spec()
-                    .map_err(|error| format!("case {number}: {error}"))
+                fields.into_spec(DeclarationName::VarCase {
+                    name: Box::new(name.clone()),
+                    case,
+                })
             })
             .collect::<Result<_, _>>()
             .map(VarSpec::Cases)
@@ -162,9 +182,9 @@ impl DeclarationFields {
 }
 
 impl CaseFields {
-    /// Decide what the case makes its variable: exactly one of `value` or `command`, with only
-    /// that kind's fields.
-    fn into_spec(self) -> Result<CaseSpec, String> {
+    /// Decide what the case `record` makes its variable: exactly one of `value` or `command`,
+    /// with only that kind's fields.
+    fn into_spec(self, record: DeclarationName) -> Result<CaseSpec, Violation> {
         let dynamic = DynamicFields {
             command: self.command,
             capture: self.capture,
@@ -174,14 +194,15 @@ impl CaseFields {
         let payload = match self.value {
             Some(value) => {
                 if let Some(field) = dynamic.first_present() {
-                    return Err(format!(
-                        "`{field}` cannot be written beside `value`: a case chooses a string \
-                         `value` or runs a `command`, and each takes only its own fields"
-                    ));
+                    let path = record.path();
+                    return Err(ManifestError::FieldBesideValue { record, field }
+                        .between_fields(["value", field].map(|field| path.clone().key(field))));
                 }
                 CasePayload::Value(value)
             }
-            None => CasePayload::Dynamic(dynamic.into_spec("a case needs `value` or `command`")?),
+            None => CasePayload::Dynamic(
+                dynamic.into_spec(record, |record| ManifestError::CaseUnsourced { record })?,
+            ),
         };
         Ok(CaseSpec {
             when: self.when,
@@ -203,18 +224,23 @@ impl DynamicFields {
         .find_map(|(field, present)| present.then_some(field))
     }
 
-    /// The declaration, refusing one with no `command` with `unsourced` and a zero
+    /// The declaration of `record`, refusing one with no `command` as `unsourced` and a zero
     /// `command-timeout`.
-    fn into_spec(self, unsourced: &str) -> Result<DynamicVarSpec, String> {
-        let command = self.command.ok_or_else(|| unsourced.to_owned())?;
+    fn into_spec(
+        self,
+        record: DeclarationName,
+        unsourced: impl FnOnce(DeclarationName) -> ManifestError,
+    ) -> Result<DynamicVarSpec, Violation> {
+        let path = record.path();
+        let Some(command) = self.command else {
+            return Err(unsourced(record).at(path));
+        };
         if self
             .command_timeout
             .is_some_and(|value| value.get().is_zero())
         {
             return Err(
-                "`command-timeout` must be greater than zero: a zero timeout would stop \
-                        every capture before it could produce a value"
-                    .to_owned(),
+                ManifestError::CaptureTimeoutZero { record }.at(path.key("command-timeout"))
             );
         }
         Ok(DynamicVarSpec {
@@ -249,13 +275,18 @@ pub(crate) enum CommandSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vars::name::VarName;
+    use crate::manifest::{Manifest, ReadAs};
     use std::collections::BTreeMap;
 
     type Vars = BTreeMap<VarName, VarSpec>;
 
-    fn parse(document: &str) -> Result<Vars, toml::de::Error> {
-        toml::from_str(document)
+    /// The variables of a manifest whose `[vars]` holds `document`, or its whole error message.
+    fn parse(document: &str) -> Result<Vars, String> {
+        let document: toml::Table = toml::from_str(document).expect("valid TOML");
+        let manifest = toml::Table::from_iter([("vars".to_owned(), document.into())]);
+        Manifest::parse(&manifest.to_string(), ReadAs::Leaf)
+            .map(|manifest| manifest.vars)
+            .map_err(|error| error.to_string())
     }
 
     fn var<'a>(vars: &'a Vars, name: &str) -> &'a VarSpec {
@@ -539,27 +570,5 @@ cases = [
                 "{field}: {error}"
             );
         }
-    }
-
-    #[test]
-    fn an_invalid_field_is_reported_at_its_own_line() {
-        for document in [
-            "[email]\ncommand = 'true'\ncapture = 'stdout'\ncache = 'XX'\n",
-            "[email]\ncases = [\n  { value = 'a', when = 'x' },\n  { command = 'true', cache = 'XX' },\n]\n",
-        ] {
-            let error = parse(document).expect_err("an invalid duration");
-            let message = error.to_string();
-            assert!(message.contains("line 4"), "{message}");
-            assert!(
-                message.contains("`XX` is not a valid duration"),
-                "{message}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_rejected_field_names_its_line() {
-        let error = parse("email = { command = [] }\n").expect_err("nothing to run");
-        assert!(error.to_string().contains("line 1"), "{error}");
     }
 }

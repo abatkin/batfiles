@@ -1,0 +1,349 @@
+//! Build a caller's types from a document through serde, noting the path to whatever is refused.
+
+use std::fmt;
+
+use serde::de::value::BorrowedStrDeserializer;
+use serde::de::{
+    self, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, Unexpected,
+    VariantAccess, Visitor,
+};
+use serde::{Deserialize, forward_to_deserialize_any};
+use toml_datetime::de::DatetimeDeserializer;
+
+use crate::credentials::may_hold_credentials;
+use crate::document::{Entry, Kind, Table, Value};
+use crate::path::{FieldPath, Part, Step};
+
+/// The field that says which variant of an enum a table is.
+const TAG: &str = "type";
+
+/// What a message shows for a string that may hold a credential.
+const HIDDEN: &str = "<hidden>";
+
+/// Why a document is not the type its caller asked for. Displays as its message alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadError {
+    message: String,
+    path: FieldPath,
+    part: Part,
+}
+
+impl ReadError {
+    /// The field or list item refused, or the record that lacks a field.
+    pub fn path(&self) -> &FieldPath {
+        &self.path
+    }
+
+    /// Whether the field's key is what was refused, or its value.
+    pub fn part(&self) -> Part {
+        self.part
+    }
+
+    fn within(mut self, step: Step) -> Self {
+        self.path.enter(step);
+        self
+    }
+
+    fn at_key(mut self, key: &str) -> Self {
+        self.part = Part::Key;
+        self.within(Step::Key(key.to_owned()))
+    }
+
+    /// This error about the string `value`, not showing a value that may hold a credential.
+    fn about(mut self, value: &str) -> Self {
+        if may_hold_credentials(value) {
+            for shown in [value, &value.escape_debug().to_string()] {
+                self.message = self.message.replace(shown, HIDDEN);
+            }
+        }
+        self
+    }
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+impl de::Error for ReadError {
+    fn custom<T: fmt::Display>(message: T) -> Self {
+        Self {
+            message: message.to_string(),
+            path: FieldPath::default(),
+            part: Part::Value,
+        }
+    }
+}
+
+pub(crate) fn from_table<'de, T: Deserialize<'de>>(table: &'de Table) -> Result<T, ReadError> {
+    T::deserialize(TableReader {
+        table,
+        tagged: false,
+    })
+}
+
+/// Read `value`, reached by `step`, as `seed` asks.
+fn read_value<'de, S: DeserializeSeed<'de>>(
+    seed: S,
+    value: &'de Value,
+    step: Step,
+) -> Result<S::Value, ReadError> {
+    seed.deserialize(ValueReader(value)).map_err(|error| {
+        match &value.kind {
+            Kind::String(text) => error.about(text),
+            _ => error,
+        }
+        .within(step)
+    })
+}
+
+#[derive(Clone, Copy)]
+struct ValueReader<'de>(&'de Value);
+
+impl<'de> Deserializer<'de> for ValueReader<'de> {
+    type Error = ReadError;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        match &self.0.kind {
+            Kind::String(text) => visitor.visit_borrowed_str(text),
+            Kind::Integer(integer) => visitor.visit_i64(*integer),
+            Kind::Float(float) => visitor.visit_f64(*float),
+            Kind::Boolean(boolean) => visitor.visit_bool(*boolean),
+            Kind::Datetime(datetime) => visitor.visit_map(DatetimeDeserializer::new(*datetime)),
+            Kind::List(list) => visitor.visit_seq(Items {
+                items: list.items.iter().enumerate(),
+            }),
+            Kind::Table(_) | Kind::Data(_) => match self.0.kind.as_table() {
+                Some(table) => visitor.visit_map(Fields::of(table, false)),
+                None => visitor.visit_unit(),
+            },
+        }
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        visitor.visit_some(self)
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        match &self.0.kind {
+            Kind::String(text) => visitor.visit_enum(Named(text)),
+            Kind::Table(table) => visitor.visit_enum(Tagged(table)),
+            _ => Err(de::Error::custom("wanted string or table")),
+        }
+    }
+
+    forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf unit
+        unit_struct seq tuple tuple_struct map struct identifier ignored_any
+    }
+}
+
+/// The fields of a table, without the one that says which variant it is if that is `tagged`.
+#[derive(Clone, Copy)]
+struct TableReader<'de> {
+    table: &'de Table,
+    tagged: bool,
+}
+
+impl<'de> Deserializer<'de> for TableReader<'de> {
+    type Error = ReadError;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        visitor.visit_map(Fields::of(self.table, self.tagged))
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        visitor.visit_enum(Tagged(self.table))
+    }
+
+    forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option
+        unit unit_struct newtype_struct seq tuple tuple_struct map struct identifier ignored_any
+    }
+}
+
+struct Items<'de> {
+    items: std::iter::Enumerate<std::slice::Iter<'de, Value>>,
+}
+
+impl<'de> SeqAccess<'de> for Items<'de> {
+    type Error = ReadError;
+
+    fn next_element_seed<T: DeserializeSeed<'de>>(
+        &mut self,
+        seed: T,
+    ) -> Result<Option<T::Value>, ReadError> {
+        self.items
+            .next()
+            .map(|(index, item)| read_value(seed, item, Step::Index(index)))
+            .transpose()
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        Some(self.items.len())
+    }
+}
+
+struct Fields<'de> {
+    entries: std::slice::Iter<'de, Entry>,
+    tagged: bool,
+    /// The entry whose key was read and whose value was not.
+    current: Option<&'de Entry>,
+}
+
+impl<'de> Fields<'de> {
+    fn of(table: &'de Table, tagged: bool) -> Self {
+        Self {
+            entries: table.entries.iter(),
+            tagged,
+            current: None,
+        }
+    }
+}
+
+impl<'de> MapAccess<'de> for Fields<'de> {
+    type Error = ReadError;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, ReadError> {
+        let tagged = self.tagged;
+        self.current = self.entries.find(|entry| !(tagged && entry.key == TAG));
+        self.current
+            .map(|entry| {
+                seed.deserialize(BorrowedStrDeserializer::new(&entry.key))
+                    .map_err(|error: ReadError| error.about(&entry.key).at_key(&entry.key))
+            })
+            .transpose()
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, ReadError> {
+        let entry = self
+            .current
+            .take()
+            .ok_or_else(|| de::Error::custom("a value was read before its key"))?;
+        read_value(seed, &entry.value, Step::Key(entry.key.clone()))
+    }
+}
+
+/// A string read as an enum, which can only be a variant with no content.
+struct Named<'de>(&'de str);
+
+impl Named<'_> {
+    fn refused(&self) -> ReadError {
+        let expected = format!("a table with a `{TAG}` field");
+        de::Error::invalid_type(Unexpected::Str(self.0), &expected.as_str())
+    }
+}
+
+impl<'de> EnumAccess<'de> for Named<'de> {
+    type Error = ReadError;
+    type Variant = Self;
+
+    fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Result<(V::Value, Self), ReadError> {
+        Ok((
+            seed.deserialize(BorrowedStrDeserializer::new(self.0))?,
+            self,
+        ))
+    }
+}
+
+impl<'de> VariantAccess<'de> for Named<'de> {
+    type Error = ReadError;
+
+    fn unit_variant(self) -> Result<(), ReadError> {
+        Ok(())
+    }
+
+    fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, _: T) -> Result<T::Value, ReadError> {
+        Err(self.refused())
+    }
+
+    fn tuple_variant<V: Visitor<'de>>(self, _: usize, _: V) -> Result<V::Value, ReadError> {
+        Err(self.refused())
+    }
+
+    fn struct_variant<V: Visitor<'de>>(
+        self,
+        _: &'static [&'static str],
+        _: V,
+    ) -> Result<V::Value, ReadError> {
+        Err(self.refused())
+    }
+}
+
+/// A table read as an enum.
+struct Tagged<'de>(&'de Table);
+
+impl<'de> EnumAccess<'de> for Tagged<'de> {
+    type Error = ReadError;
+    type Variant = TableReader<'de>;
+
+    fn variant_seed<V: DeserializeSeed<'de>>(
+        self,
+        seed: V,
+    ) -> Result<(V::Value, TableReader<'de>), ReadError> {
+        let tag = self
+            .0
+            .get(TAG)
+            .ok_or_else(|| de::Error::missing_field(TAG))?;
+        let variant = read_value(seed, tag, Step::Key(TAG.to_owned()))?;
+        Ok((
+            variant,
+            TableReader {
+                table: self.0,
+                tagged: true,
+            },
+        ))
+    }
+}
+
+impl<'de> VariantAccess<'de> for TableReader<'de> {
+    type Error = ReadError;
+
+    fn unit_variant(self) -> Result<(), ReadError> {
+        de::IgnoredAny::deserialize(self).map(drop)
+    }
+
+    fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value, ReadError> {
+        seed.deserialize(self)
+    }
+
+    fn tuple_variant<V: Visitor<'de>>(
+        self,
+        _len: usize,
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        self.deserialize_any(visitor)
+    }
+
+    fn struct_variant<V: Visitor<'de>>(
+        self,
+        _fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        self.deserialize_any(visitor)
+    }
+}

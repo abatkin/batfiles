@@ -147,7 +147,7 @@ mod tests {
             &reporter,
         )
         .expect("the roots resolve");
-        let action = toml::from_str(declaration).expect("the declaration parses");
+        let action = crate::manifest::read_record(declaration).expect("the declaration parses");
 
         let scope = VarScope::empty();
         let host =

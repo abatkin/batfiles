@@ -214,7 +214,7 @@ mod tests {
             Some(value) => format!("{field} = \"{value}\"\n"),
             None => String::new(),
         };
-        toml::from_str(&format!(
+        crate::manifest::read_record(&format!(
             "type = \"create-dir\"\ndest = \"~/x\"\n{}{}",
             named("id", id),
             named("group", group)

@@ -54,7 +54,7 @@ fn decisions(bootstrap: &BootstrapDecisions) -> Vec<String> {
 
 /// Parse the `[default-disabled]` section from a complete manifest.
 fn candidates(manifest: &str) -> DefaultDisabled {
-    toml::from_str::<crate::manifest::Manifest>(manifest)
+    crate::manifest::Manifest::parse(manifest, crate::manifest::ReadAs::Leaf)
         .expect("valid candidates")
         .default_disabled
 }

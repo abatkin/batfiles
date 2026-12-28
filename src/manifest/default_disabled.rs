@@ -8,7 +8,8 @@ use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use super::DeclarationName;
-use super::check::{ManifestError, check_conditions};
+use super::check::check_conditions;
+use super::diagnostic::Violation;
 use crate::manifest::condition::{Condition, Gate};
 use crate::manifest::item::{ItemAddress, ItemKind};
 
@@ -24,14 +25,15 @@ pub(crate) struct DefaultDisabled {
 
 impl DefaultDisabled {
     /// Reject entries declaring both `when` and `unless`, or a condition that does not parse.
-    pub fn validate(&self) -> Result<(), ManifestError> {
+    pub fn validate(&self) -> Result<(), Violation> {
         for (kind, entries) in [
             (ItemKind::Action, &self.actions),
             (ItemKind::Group, &self.groups),
         ] {
-            for entry in entries {
+            for (index, entry) in entries.iter().enumerate() {
                 let record = DeclarationName::Candidate {
                     kind,
+                    index,
                     address: entry.id.clone(),
                 };
                 check_conditions(entry.when.as_ref(), entry.unless.as_ref(), &record)?;

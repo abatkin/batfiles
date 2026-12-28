@@ -11,6 +11,7 @@ use crate::commands::update;
 use crate::filesystem::paths::ExistingNode;
 use crate::manifest;
 use crate::manifest::clone_list;
+use crate::manifest::diagnostic::LoadError;
 use crate::manifest::item::{ItemAddress, ItemAddressError, ItemId, ItemKind};
 use crate::manifest::template::TemplateError;
 use crate::output::quoted_value;
@@ -113,11 +114,11 @@ pub(crate) enum Error {
         failure: crate::subprocess::LaunchFailure,
     },
 
-    /// A manifest that is valid TOML but breaks a rule serde cannot express.
-    #[error("invalid configuration in {}: {source}", .path.display())]
-    InvalidManifest {
+    /// A manifest that is not TOML, does not follow the schema, or breaks a rule.
+    #[error("{}", .source.in_file(.path))]
+    Manifest {
         path: PathBuf,
-        source: manifest::ManifestError,
+        source: Box<LoadError>,
     },
 
     /// A command-line argument that is not a well-formed address.

@@ -1,12 +1,16 @@
 //! Manifest text: what a manifest's syntax says, apart from what batfiles accepts.
 //!
-//! Callers supply the text. This package touches no files and prints nothing; the `batfiles`
-//! package owns the manifest's types, their validation, and error reporting.
+//! Callers supply the text and get a [`Document`], which keeps what was written, where, and with
+//! which comments. This package touches no files and prints nothing; the `batfiles` package owns
+//! the manifest's types, their validation, and error reporting.
 
-use serde::de::DeserializeOwned;
+mod credentials;
+mod document;
+mod path;
+mod read;
+mod toml;
 
-/// Read the text of a `batfiles.toml` as a `T`. An error is the parser's own, which displays the
-/// line and column in `text` and quotes the line.
-pub fn from_toml<T: DeserializeOwned>(text: &str) -> Result<T, toml::de::Error> {
-    toml::from_str(text)
-}
+pub use document::{Comments, Data, Document, Entry, Kind, Line, List, Table, Value};
+pub use path::{FieldPath, Part, Step};
+pub use read::ReadError;
+pub use toml::{SyntaxError, line_may_hold_credentials};

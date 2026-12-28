@@ -5,6 +5,7 @@
 use std::fmt;
 
 use serde::Deserialize;
+use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use thiserror::Error;
 
@@ -13,9 +14,6 @@ use crate::manifest::item::{ItemId, ItemIdError};
 /// The character that introduces a remote reference, reserved at the start of a
 /// repository path and ordinary anywhere else in one.
 pub(crate) const REMOTE_PREFIX: char = '@';
-
-/// Allowed keys in the structured repository-path form.
-const FIELDS: &[&str] = &["remote", "path"];
 
 /// A path in the declaring repository or a named remote. Accept a local string, `@remote/path`,
 /// or `{ remote = "id", path = "..." }`.
@@ -99,6 +97,16 @@ impl<'de> Deserialize<'de> for RepoPath {
     }
 }
 
+/// The table spelling of a [`RepoPath`], which always names a remote.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemotePath {
+    remote: ItemId,
+    /// Omitted, the remote's entire materialization.
+    #[serde(default)]
+    path: String,
+}
+
 struct RepoPathVisitor;
 
 impl<'de> Visitor<'de> for RepoPathVisitor {
@@ -115,33 +123,14 @@ impl<'de> Visitor<'de> for RepoPathVisitor {
         RepoPath::parse(value).map_err(E::custom)
     }
 
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
     where
         A: MapAccess<'de>,
     {
-        let mut remote: Option<ItemId> = None;
-        let mut path: Option<String> = None;
-        while let Some(key) = map.next_key::<String>()? {
-            match key.as_str() {
-                "remote" => {
-                    if remote.is_some() {
-                        return Err(de::Error::duplicate_field("remote"));
-                    }
-                    remote = Some(map.next_value()?);
-                }
-                "path" => {
-                    if path.is_some() {
-                        return Err(de::Error::duplicate_field("path"));
-                    }
-                    path = Some(map.next_value()?);
-                }
-                unknown => return Err(de::Error::unknown_field(unknown, FIELDS)),
-            }
-        }
-        // The table form requires a remote; omitting `path` names its entire materialization.
+        let RemotePath { remote, path } = RemotePath::deserialize(MapAccessDeserializer::new(map))?;
         Ok(RepoPath {
-            remote: Some(remote.ok_or_else(|| de::Error::missing_field("remote"))?),
-            path: path.unwrap_or_default(),
+            remote: Some(remote),
+            path,
         })
     }
 }

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use serde::de::{self, DeserializeSeed, MapAccess, Unexpected, Visitor};
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
 use simple_expressions::types::value::Value;
 use simple_expressions::types::{dict, list};
@@ -40,39 +40,6 @@ impl DataValue {
             ),
         }
     }
-
-    /// Convert a TOML value written at `path`, refusing what data does not hold. `path` completes
-    /// "... holds".
-    fn from_toml(value: toml::Value, path: &str) -> Result<Self, Unsupported> {
-        let unsupported = |what| Unsupported {
-            path: path.to_owned(),
-            what,
-        };
-        Ok(match value {
-            toml::Value::String(text) => Self::String(text),
-            toml::Value::Boolean(boolean) => Self::Boolean(boolean),
-            toml::Value::Integer(integer) => Self::Integer(integer),
-            toml::Value::Float(float) if float.is_finite() => Self::Float(float),
-            toml::Value::Float(_) => return Err(unsupported("NaN or an infinity")),
-            toml::Value::Datetime(_) => return Err(unsupported("a date or time")),
-            toml::Value::Array(items) => Self::List(
-                items
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, item)| Self::from_toml(item, &format!("{path}[{index}]")))
-                    .collect::<Result<_, _>>()?,
-            ),
-            toml::Value::Table(entries) => Self::Dictionary(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| {
-                        let value = Self::from_toml(value, &format!("{path}.{}", shown(&key)))?;
-                        Ok((key, value))
-                    })
-                    .collect::<Result<_, _>>()?,
-            ),
-        })
-    }
 }
 
 /// `key` on one line, whatever characters it holds.
@@ -84,25 +51,110 @@ fn shown(key: &str) -> impl fmt::Display {
 /// at any depth, naming the key or index that holds it and never the value.
 impl<'de> Deserialize<'de> for DataValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = toml::Value::deserialize(deserializer)?;
-        Self::from_toml(value, "value").map_err(|unsupported| {
-            de::Error::custom(format!(
-                "`{}` holds {}; {ACCEPTED}",
-                unsupported.path, unsupported.what
-            ))
-        })
+        ValueAt {
+            holder: "",
+            path: "value".to_owned(),
+        }
+        .deserialize(deserializer)
     }
 }
 
-/// What a value may be.
-const ACCEPTED: &str = "data holds strings, booleans, integers, finite floats, arrays, and tables";
-
-/// A TOML value that data does not hold, and where in the data it is. The value is not kept.
-#[derive(Debug, thiserror::Error)]
-#[error("data key `{path}` holds {what}; {ACCEPTED}")]
-struct Unsupported {
+/// Reads the value at `path`, refusing one that data does not hold where it is written.
+struct ValueAt {
+    /// What a message calls the path, with a space after it, or nothing.
+    holder: &'static str,
     path: String,
-    what: &'static str,
+}
+
+impl ValueAt {
+    /// This value holds `what`, which data does not.
+    fn refused<E: de::Error>(&self, what: &str) -> E {
+        E::custom(format!(
+            "{}`{}` holds {what}; data holds strings, booleans, integers, finite floats, arrays, \
+             and tables",
+            self.holder, self.path
+        ))
+    }
+
+    /// The value inside this one that `step`, such as `[0]` or `.key`, leads to.
+    fn within(&self, step: fmt::Arguments<'_>) -> Self {
+        Self {
+            holder: self.holder,
+            path: format!("{}{step}", self.path),
+        }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for ValueAt {
+    type Value = DataValue;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<DataValue, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ValueAt {
+    type Value = DataValue;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a string, boolean, 64-bit integer, float, array, or table")
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<DataValue, E> {
+        Ok(DataValue::String(text.to_owned()))
+    }
+
+    fn visit_bool<E: de::Error>(self, boolean: bool) -> Result<DataValue, E> {
+        Ok(DataValue::Boolean(boolean))
+    }
+
+    fn visit_i64<E: de::Error>(self, integer: i64) -> Result<DataValue, E> {
+        Ok(DataValue::Integer(integer))
+    }
+
+    fn visit_f64<E: de::Error>(self, float: f64) -> Result<DataValue, E> {
+        match float.is_finite() {
+            true => Ok(DataValue::Float(float)),
+            false => Err(self.refused("NaN or an infinity")),
+        }
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<DataValue, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) =
+            seq.next_element_seed(self.within(format_args!("[{}]", items.len())))?
+        {
+            items.push(item);
+        }
+        Ok(DataValue::List(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<DataValue, A::Error> {
+        let entries = entries(map, |key| self.within(format_args!(".{}", shown(key))))?;
+        entries
+            .map(DataValue::Dictionary)
+            .ok_or_else(|| self.refused("a date or time"))
+    }
+}
+
+/// The entries of a table, each read by the seed that `value_at` gives for its key. None if
+/// `map` is a date or time, which TOML presents as a map that only its first key tells apart.
+fn entries<'de, A: MapAccess<'de>>(
+    mut map: A,
+    value_at: impl Fn(&str) -> ValueAt,
+) -> Result<Option<BTreeMap<String, DataValue>>, A::Error> {
+    let mut entries = BTreeMap::new();
+    let mut next = match VisitMap::next_key_seed(&mut map)? {
+        None => None,
+        Some(VisitMap::Key(key)) => Some(key.into_owned()),
+        Some(VisitMap::Datetime(_)) => return Ok(None),
+    };
+    while let Some(key) = next {
+        let value = map.next_value_seed(value_at(&key))?;
+        entries.insert(key, value);
+        next = map.next_key()?;
+    }
+    Ok(Some(entries))
 }
 
 /// Values by top-level key, exactly as one document or inclusion writes them.
@@ -136,41 +188,18 @@ impl<'de> Deserialize<'de> for DataTable {
                 f.write_str("a table of data")
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<DataTable, A::Error> {
-                // TOML presents a date or time as a map too, which only its first key tells apart.
-                let mut next = match VisitMap::next_key_seed(&mut map)? {
-                    None => None,
-                    Some(VisitMap::Key(key)) => Some(key.into_owned()),
-                    Some(VisitMap::Datetime(_)) => {
-                        return Err(de::Error::invalid_type(
-                            Unexpected::Other("a date or time"),
-                            &self,
-                        ));
-                    }
-                };
-                let mut entries = BTreeMap::new();
-                while let Some(key) = next {
-                    let value = map.next_value_seed(ValueAt(&key))?;
-                    entries.insert(key, value);
-                    next = map.next_key()?;
-                }
-                Ok(DataTable(entries))
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<DataTable, A::Error> {
+                let entries = entries(map, |key| ValueAt {
+                    holder: "data key ",
+                    path: shown(key).to_string(),
+                })?;
+                entries.map(DataTable).ok_or_else(|| {
+                    de::Error::invalid_type(Unexpected::Other("a date or time"), &self)
+                })
             }
         }
 
         deserializer.deserialize_map(TableVisitor)
-    }
-}
-
-/// Reads the value under a top-level key, so that a refusal is located at that value.
-struct ValueAt<'a>(&'a str);
-
-impl<'de> DeserializeSeed<'de> for ValueAt<'_> {
-    type Value = DataValue;
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<DataValue, D::Error> {
-        let value = toml::Value::deserialize(deserializer)?;
-        DataValue::from_toml(value, &shown(self.0).to_string()).map_err(de::Error::custom)
     }
 }
 
@@ -267,10 +296,10 @@ models = ["model-a", 2, 0.5, true]
     }
 
     #[test]
-    fn a_refusal_is_located_at_the_top_level_key_that_holds_it() {
+    fn a_refusal_is_located_at_the_value_itself() {
         let error = parse("ok = 1\nbad = [nan]\n").expect_err("not finite");
         let span = error.span().expect("a location");
-        assert_eq!(&"ok = 1\nbad = [nan]\n"[span], "[nan]");
+        assert_eq!(&"ok = 1\nbad = [nan]\n"[span], "nan");
     }
 
     #[test]

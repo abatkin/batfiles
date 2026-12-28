@@ -211,7 +211,9 @@ name = "batfiles-format"
 version = "0.0.0"
 dependencies = [
  "serde",
- "toml",
+ "toml_datetime",
+ "toml_edit",
+ "toml_parser",
 ]
 
 [[package]]

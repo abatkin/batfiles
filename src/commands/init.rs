@@ -442,6 +442,7 @@ const GITIGNORE_CONTENT: &str = "/remotes/\n";
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::ReadAs;
 
     /// A stand-in OS home no temporary directory can equal.
     fn os_home() -> Result<PathBuf, Error> {
@@ -631,8 +632,8 @@ mod tests {
 
     #[test]
     fn the_starter_manifest_declares_nothing_at_all() {
-        let manifest: Manifest =
-            toml::from_str(BATFILES_TOML).expect("the starter manifest should parse");
+        let manifest: Manifest = Manifest::parse(BATFILES_TOML, ReadAs::Leaf)
+            .expect("the starter manifest should parse");
         assert!(manifest.actions.is_empty());
         assert!(manifest.remotes.is_empty());
         assert!(manifest.vars.is_empty());

@@ -30,6 +30,7 @@ mod inclusion_vars;
 mod init;
 mod locations;
 mod manifest;
+mod manifest_locations;
 mod refresh_content;
 mod run_launch;
 mod run_lock;

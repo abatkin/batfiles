@@ -9,6 +9,14 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-# TOML manifest text.
+# Builds a caller's types from a document.
 serde.workspace = true
-toml.workspace = true
+
+# TOML manifest text: its structure, spans, and comments; its dates, which data refuses by name;
+# and its tokens, which show how far a string reaches even in text that does not parse.
+toml_edit.workspace = true
+toml_datetime = { workspace = true, features = ["serde"] }
+toml_parser = "1"
+
+[dev-dependencies]
+serde = { workspace = true, features = ["derive"] }

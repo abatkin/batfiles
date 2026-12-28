@@ -135,6 +135,8 @@ pub(crate) enum Trigger {
     /// When it has never succeeded, or one of these changed since its last success.
     /// Never empty: rejected as the document is read.
     After(Vec<AfterTarget>),
+    /// Both table forms at once: rejected as the manifest is validated.
+    EveryAndAfter,
 }
 
 impl Trigger {
@@ -169,6 +171,7 @@ impl Trigger {
             Self::Once => "once",
             Self::Every(_) => "every",
             Self::After(_) => "after",
+            Self::EveryAndAfter => "every and after",
         }
     }
 }
@@ -207,9 +210,7 @@ impl<'de> Deserialize<'de> for Trigger {
                 match (table.every, table.after) {
                     (Some(every), None) => Ok(Trigger::Every(every)),
                     (None, Some(AfterTargets(targets))) => Ok(Trigger::After(targets)),
-                    (Some(_), Some(_)) => Err(de::Error::custom(
-                        "a trigger table writes `every` or `after`, not both",
-                    )),
+                    (Some(_), Some(_)) => Ok(Trigger::EveryAndAfter),
                     (None, None) => Err(de::Error::custom(
                         "a trigger table writes `every` or `after`",
                     )),
@@ -244,24 +245,20 @@ impl<'de> Deserialize<'de> for AfterTargets {
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<AfterTargets, E> {
-                AfterTarget::parse(value)
+                AfterTarget::try_from(value.to_owned())
                     .map(|target| AfterTargets(vec![target]))
                     .map_err(E::custom)
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<AfterTargets, A::Error> {
-                let written: Vec<String> = Vec::deserialize(SeqAccessDeserializer::new(seq))?;
-                if written.is_empty() {
+                let targets: Vec<AfterTarget> = Vec::deserialize(SeqAccessDeserializer::new(seq))?;
+                if targets.is_empty() {
                     return Err(de::Error::custom(
                         "an empty `after` list follows nothing: name at least one action or \
                          `@remote`",
                     ));
                 }
-                written
-                    .iter()
-                    .map(|text| AfterTarget::parse(text).map_err(de::Error::custom))
-                    .collect::<Result<_, _>>()
-                    .map(AfterTargets)
+                Ok(AfterTargets(targets))
             }
         }
 
@@ -270,7 +267,8 @@ impl<'de> Deserialize<'de> for AfterTargets {
 }
 
 /// What an `after` trigger follows.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(try_from = "String")]
 pub(crate) enum AfterTarget {
     /// An action declared earlier in the same manifest.
     Action(ItemId),
@@ -278,11 +276,13 @@ pub(crate) enum AfterTarget {
     Remote(ItemId),
 }
 
-impl AfterTarget {
-    fn parse(text: &str) -> Result<Self, String> {
+impl TryFrom<String> for AfterTarget {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
         let (remote, id) = match text.strip_prefix('@') {
             Some(id) => (true, id),
-            None => (false, text),
+            None => (false, text.as_str()),
         };
         let id = ItemId::try_from(id.to_owned())
             .map_err(|error| format!("`after` target `{text}`: {error}"))?;
