@@ -44,8 +44,9 @@ fn line_around(text: &str, at: usize) -> (usize, usize) {
 }
 
 /// If what is wrong at `span` is a key its table already has, where that table first has it. The
-/// parser reports only the later one, so give that one a name of its own and look beside it. Text
-/// with another error after its line is read only as far as that line.
+/// parser reports only the later one, so give that one a name of its own, and likewise any key
+/// repeated after it, and look beside it. Text with an error of another kind after its line is
+/// read only as far as that line, and None is the answer if one is on that line.
 fn earlier_key(text: &str, span: &Range<usize>) -> Option<Range<usize>> {
     let repeated: Key = text.get(span.clone())?.parse().ok()?;
     let mut name = "repeated".to_owned();
@@ -54,15 +55,32 @@ fn earlier_key(text: &str, span: &Range<usize>) -> Option<Range<usize>> {
     }
     let (_, line_end) = line_around(text, span.end);
     [text.len(), line_end].into_iter().find_map(|end| {
-        let renamed = format!("{}{name}{}", &text[..span.start], &text[span.end..end]);
-        let parsed = toml_edit::Document::parse(renamed.as_str()).ok()?;
-        let document = convert(&renamed, &parsed);
-        table_with(&document.sections, &name)?
+        let document = with_repeats_renamed(&text[..end], span.clone(), &name)?;
+        table_with(&document.sections, &format!("{name}0"))?
             .entry(repeated.get())?
             .key_span
             .clone()
             .filter(|first| first.end <= span.start)
     })
+}
+
+/// `text` with the key at `span`, and each later one that is refused in turn, renamed to `name`
+/// and a number from 0. None if something else is wrong too.
+fn with_repeats_renamed(text: &str, mut span: Range<usize>, name: &str) -> Option<Document> {
+    let mut renamed = text.to_owned();
+    for number in 0.. {
+        let new = format!("{name}{number}");
+        renamed.replace_range(span.clone(), &new);
+        let after = span.start + new.len();
+        span = match toml_edit::Document::parse(renamed.as_str()) {
+            Ok(parsed) => return Some(convert(&renamed, &parsed)),
+            Err(error) => error.span()?,
+        };
+        if span.start < after || renamed.get(span.clone())?.parse::<Key>().is_err() {
+            return None;
+        }
+    }
+    None
 }
 
 /// `table`, or the first table at any depth in it, that has `key`.

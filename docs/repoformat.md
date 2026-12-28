@@ -33,8 +33,9 @@ when its inclusion opens, after the leaf's variables have resolved.
 - A load error names the file, line, and column: those of the field or list item
   that is wrong, or of the record that lacks a required field. For fields that
   conflict, or an ID or key used twice, they are those of the later one in the
-  file, and the error adds the line and column of the first. Lines and columns
-  count from 1, and columns count characters.
+  file, and the error adds the line and column of the first. For a repeated key,
+  the first is left out if another syntax error makes it uncertain. Lines and
+  columns count from 1, and columns count characters.
 - A load error also quotes the line it points to, values included.
 - Diagnostics may quote any part of a manifest, including URLs, commands, literal
   environment values, and comments. Keep secrets out of the manifest. For private

@@ -54,15 +54,54 @@ fn a_bad_second_item_of_a_trigger_or_a_command() {
          9 | trigger.after = [\"one\", \"three\"]\n  \
            |                         ^^^^^^^"
     );
-    // A character of several bytes earlier on the line counts as one.
+    // A character of several bytes counts as one, and the mark allows for two cells.
     assert_eq!(
         error_for(&second_action("type = \"run\"\ncommand = [\"é日本\", 2]\n")),
         "invalid TOML in MANIFEST:\n\
          TOML parse error at line 7, column 19\n  |\n\
          7 | command = [\"é日本\", 2]\n  \
-           |                   ^\n\
+           |                     ^\n\
          invalid type: integer `2`, expected a string"
     );
+}
+
+#[test]
+fn a_field_that_names_a_choice_takes_only_a_string() {
+    for (record, field, choice) in [
+        (
+            "[forges.corp]\norigin = \"https://g.example\"\napi = \"https://g.example\"\n",
+            "credentials",
+            "git",
+        ),
+        (
+            "[[actions]]\ntype = \"edit-config\"\ndest = \"~/a.json\"\n\
+             values = [{ path = [\"a\"], value = 1 }]\n",
+            "format",
+            "json",
+        ),
+        ("[vars.a]\ncommand = \"true\"\n", "capture", "status"),
+    ] {
+        let line = record.lines().count() + 1;
+        for table in [
+            format!("{{ type = \"{choice}\" }}"),
+            format!("{{ type = \"{choice}\", typo = true }}"),
+            "{ type = \"typo\" }".to_owned(),
+            "{ typo = true }".to_owned(),
+        ] {
+            let error = error_for(&format!("{record}{field} = {table}\n"));
+            assert!(
+                error.contains(&format!("at line {line}, column {}\n", field.len() + 4))
+                    && error.ends_with("\ninvalid type: map, expected a string"),
+                "{error}"
+            );
+        }
+        let tree = Tree::new();
+        tree.write_manifest(&format!("{record}{field} = \"{choice}\"\n"));
+        tree.batfiles()
+            .args(["sync", "--dry-run"])
+            .assert()
+            .success();
+    }
 }
 
 #[test]
@@ -114,6 +153,14 @@ fn fields_in_conflict_point_to_the_later_one_as_written() {
     assert!(
         error.contains("TOML parse error at line 4, column 2 (first at line 1, column 2)\n")
             && error.ends_with("\nduplicate key"),
+        "{error}"
+    );
+    // Another repeated key after it.
+    let error = error_for(
+        "actions = [{ type = \"run\", id = \"x\", id = \"y\", command = \"a\", command = \"b\" }]\n",
+    );
+    assert!(
+        error.contains("TOML parse error at line 1, column 38 (first at line 1, column 28)\n"),
         "{error}"
     );
 }

@@ -137,7 +137,8 @@ batfiles keeps on each machine stay with `filesystem/tomlfile.rs`.
 
 An enum that a table's `type` field selects derives `Deserialize` without
 `#[serde(tag)]`, which would lose the paths of the fields inside it: the
-document's reader takes the variant from that field.
+document's reader takes the variant from that field. An enum of plain names is
+read only from a string.
 
 A separate package is justified when it owns one subject that needs nothing from
 `batfiles`, and the compiler should hold it to that: a package cannot import from

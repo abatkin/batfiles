@@ -38,6 +38,14 @@ fn columns_count_characters_and_marks_line_up_under_them() {
 }
 
 #[test]
+fn marks_line_up_under_characters_of_any_width() {
+    assert_eq!(
+        place("a = [\"é日本\", '日e\u{301}', 2]", "'日e\u{301}'"),
+        "at line 1, column 13\n  |\n1 | a = [\"é日本\", '日e\u{301}', 2]\n  |               ^^^^^"
+    );
+}
+
+#[test]
 fn a_mark_stays_on_its_line_and_is_never_empty() {
     assert_eq!(
         place("a = [\r\n  1,\r\n]\r\n", "[\r\n  1,\r\n]"),

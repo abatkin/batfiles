@@ -278,6 +278,9 @@ fn a_repeated_key_is_located_with_its_first() {
         ("[[a]]\nx = 1\n[[a]]\nx = 1\n'x' = 2\n", 24, 18),
         // The rest of the text need not be valid.
         ("a = 1\na = 2\nb = \n", 6, 0),
+        // Other repeats after it, on its line and in a list that ends on another.
+        ("t = [{ x = 1, x = 2, y = 1, y = 2, x = 3 }]\n", 14, 7),
+        ("t = [\n{ x = 1, x = 2 },\n{ x = 1, x = 2 },\n]\n", 15, 8),
     ] {
         let error = Document::from_toml(text).expect_err(text);
         assert_eq!(error.message, "duplicate key", "{text}");
@@ -286,6 +289,9 @@ fn a_repeated_key_is_located_with_its_first() {
     }
     let error = Document::from_toml("a = 1\nb = \n").expect_err("no value");
     assert_eq!((error.span.start, error.first), (10, None));
+    // Another error on its line hides the first.
+    let error = Document::from_toml("t = { a = 1, a = 2, b = }").expect_err("no value");
+    assert_eq!(error.first, None);
 }
 
 #[derive(Debug, PartialEq, Deserialize)]

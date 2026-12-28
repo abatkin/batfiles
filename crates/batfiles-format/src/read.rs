@@ -1,10 +1,11 @@
 //! Build a caller's types from a document through serde, noting the path to whatever is refused.
 
 use std::fmt;
+use std::marker::PhantomData;
 
 use serde::de::value::BorrowedStrDeserializer;
 use serde::de::{
-    self, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, Unexpected,
+    self, DeserializeSeed, Deserializer, EnumAccess, Error as _, MapAccess, SeqAccess, Unexpected,
     VariantAccess, Visitor,
 };
 use serde::{Deserialize, forward_to_deserialize_any};
@@ -119,12 +120,12 @@ impl<'de> Deserializer<'de> for ValueReader<'de> {
     fn deserialize_enum<V: Visitor<'de>>(
         self,
         _name: &'static str,
-        _variants: &'static [&'static str],
+        variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, ReadError> {
         match &self.0.kind {
             Kind::String(text) => visitor.visit_enum(Named(text)),
-            Kind::Table(table) => visitor.visit_enum(Tagged(table)),
+            Kind::Table(table) => visitor.visit_enum(Tagged { table, variants }),
             _ => Err(de::Error::custom("wanted string or table")),
         }
     }
@@ -152,10 +153,13 @@ impl<'de> Deserializer<'de> for TableReader<'de> {
     fn deserialize_enum<V: Visitor<'de>>(
         self,
         _name: &'static str,
-        _variants: &'static [&'static str],
+        variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, ReadError> {
-        visitor.visit_enum(Tagged(self.table))
+        visitor.visit_enum(Tagged {
+            table: self.table,
+            variants,
+        })
     }
 
     forward_to_deserialize_any! {
@@ -275,41 +279,81 @@ impl<'de> VariantAccess<'de> for Named<'de> {
     }
 }
 
-/// A table read as an enum.
-struct Tagged<'de>(&'de Table);
+/// A table read as an enum, which its `type` field selects a variant of.
+struct Tagged<'de> {
+    table: &'de Table,
+    variants: &'static [&'static str],
+}
+
+impl<'de> Tagged<'de> {
+    fn selected(&self) -> Result<String, ReadError> {
+        let tag = self
+            .table
+            .get(TAG)
+            .ok_or_else(|| ReadError::missing_field(TAG))?;
+        let step = Step::Key(TAG.to_owned());
+        let name = read_value(PhantomData::<String>, tag, step.clone())?;
+        if self.variants.contains(&name.as_str()) {
+            Ok(name)
+        } else {
+            Err(ReadError::unknown_variant(&name, self.variants).within(step))
+        }
+    }
+}
 
 impl<'de> EnumAccess<'de> for Tagged<'de> {
     type Error = ReadError;
-    type Variant = TableReader<'de>;
+    type Variant = TaggedContent<'de>;
 
     fn variant_seed<V: DeserializeSeed<'de>>(
         self,
         seed: V,
-    ) -> Result<(V::Value, TableReader<'de>), ReadError> {
-        let tag = self
-            .0
-            .get(TAG)
-            .ok_or_else(|| de::Error::missing_field(TAG))?;
-        let variant = read_value(seed, tag, Step::Key(TAG.to_owned()))?;
-        Ok((
-            variant,
-            TableReader {
-                table: self.0,
-                tagged: true,
-            },
-        ))
+    ) -> Result<(V::Value, TaggedContent<'de>), ReadError> {
+        // Only the content asked for tells an enum of records from one of plain names, which has
+        // no use for a `type`. So a bad `type` waits, and any variant stands in for it.
+        let variant = self.selected();
+        let name = match &variant {
+            Ok(name) => name,
+            Err(_) => self.variants.first().copied().unwrap_or_default(),
+        };
+        let read = seed.deserialize(de::value::StrDeserializer::new(name))?;
+        let content = TaggedContent {
+            table: self.table,
+            refused: variant.err(),
+        };
+        Ok((read, content))
     }
 }
 
-impl<'de> VariantAccess<'de> for TableReader<'de> {
+/// The fields of a [`Tagged`] table beside its `type`.
+struct TaggedContent<'de> {
+    table: &'de Table,
+    /// What is wrong with the `type`.
+    refused: Option<ReadError>,
+}
+
+impl<'de> TaggedContent<'de> {
+    fn fields(self) -> Result<TableReader<'de>, ReadError> {
+        match self.refused {
+            Some(error) => Err(error),
+            None => Ok(TableReader {
+                table: self.table,
+                tagged: true,
+            }),
+        }
+    }
+}
+
+impl<'de> VariantAccess<'de> for TaggedContent<'de> {
     type Error = ReadError;
 
+    /// Refused: a variant with no content is written as a string.
     fn unit_variant(self) -> Result<(), ReadError> {
-        de::IgnoredAny::deserialize(self).map(drop)
+        Err(de::Error::invalid_type(Unexpected::Map, &"a string"))
     }
 
     fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value, ReadError> {
-        seed.deserialize(self)
+        seed.deserialize(self.fields()?)
     }
 
     fn tuple_variant<V: Visitor<'de>>(
@@ -317,7 +361,7 @@ impl<'de> VariantAccess<'de> for TableReader<'de> {
         _len: usize,
         visitor: V,
     ) -> Result<V::Value, ReadError> {
-        self.deserialize_any(visitor)
+        self.fields()?.deserialize_any(visitor)
     }
 
     fn struct_variant<V: Visitor<'de>>(
@@ -325,6 +369,6 @@ impl<'de> VariantAccess<'de> for TableReader<'de> {
         _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, ReadError> {
-        self.deserialize_any(visitor)
+        self.fields()?.deserialize_any(visitor)
     }
 }

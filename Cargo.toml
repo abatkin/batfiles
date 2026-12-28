@@ -94,6 +94,9 @@ jsonc-parser = { version = "0.34.2", default-features = false }
 toml_edit.workspace = true
 saphyr-parser = "0.4.1"
 
+# How many terminal cells text takes, which places the marks under a quoted manifest line.
+unicode-width = { version = "0.2", default-features = false }
+
 # Whether two paths reach one file, which std cannot say on Windows.
 [target.'cfg(windows)'.dependencies]
 same-file = "1"

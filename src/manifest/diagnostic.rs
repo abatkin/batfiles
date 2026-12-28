@@ -7,6 +7,7 @@ use std::path::Path;
 
 use batfiles_format::{Document, FieldPath, Part, ReadError, SyntaxError};
 use thiserror::Error;
+use unicode_width::UnicodeWidthStr as _;
 
 use super::check::ManifestError;
 use super::condition::{Position, escape_controls};
@@ -157,7 +158,8 @@ fn without_mark(text: &str) -> &str {
     text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text)
 }
 
-/// The line an error is on, and carets that line up under the part it is about.
+/// The line an error is on, and carets that line up under the part it is about in a terminal,
+/// where a character can take two cells or none.
 #[derive(Debug)]
 struct Excerpt {
     text: String,
@@ -173,14 +175,15 @@ impl Excerpt {
         let after = text[start..].split('\n').next().unwrap_or_default();
         let after = after.strip_suffix('\r').unwrap_or(after);
         let marked = &after[..after.floor_char_boundary(span.len())];
-        let indent = before
-            .chars()
-            .map(|character| if character == '\t' { '\t' } else { ' ' });
+        let [before, after, marked] =
+            [before, after, marked].map(|part| part.replace(is_hidden, "\u{fffd}"));
+        let indent: Vec<String> = before
+            .split('\t')
+            .map(|part| " ".repeat(part.width()))
+            .collect();
         Self {
-            text: format!("{before}{after}").replace(is_hidden, "\u{fffd}"),
-            marker: indent
-                .chain(std::iter::repeat_n('^', marked.chars().count().max(1)))
-                .collect(),
+            text: format!("{before}{after}"),
+            marker: indent.join("\t") + &"^".repeat(marked.width().max(1)),
         }
     }
 }
