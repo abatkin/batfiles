@@ -1,6 +1,6 @@
 # Batfiles architecture
 
-Implementation design: the rules the code is written to, how the crate is
+Implementation design: the rules the code is written to, how the workspace is
 organized, and what its tests look like. User-visible behavior is specified by
 the documents listed in [the index](../README.md); where a rule here concerns
 something a user can observe, it links to the document that owns it rather than
@@ -11,7 +11,8 @@ restating it.
 **1. No code without a caller.** Do not commit unused scaffolding or suppress
 `dead_code` with `allow` or `expect`. Add code with the behavior that uses it;
 clippy denies unused items, and `tests/hygiene.rs` rejects any mention of
-`dead_code` under `src/` and `tests/`.
+`dead_code` under `src/`, `crates/`, and `tests/`. Neither notices a `pub` item
+of a library package that no other package calls, so review has to.
 
 **2. Build complete behavior.** A behavior change includes its callers,
 documentation, and a CLI test driving it through the binary.
@@ -94,7 +95,9 @@ policy differs from seeds.
 
 ## Source organization
 
-- One Cargo package, with cohesive modules inside the crate.
+- One Cargo workspace: the root package is `batfiles`, and `crates/` holds the
+  others; see [Packages](#packages). Prefer a cohesive module inside `batfiles`
+  to another package.
 - Keep clap definitions in `cli`; orchestration may live with command behavior.
 - Prefer direct calls and concrete types. Avoid speculative adapters, capability
   traits, placeholder modules, and duplicate boundary representations.
@@ -111,7 +114,28 @@ policy differs from seeds.
   qualified paths in parsed Rust code. Inside macro bodies it checks explicit
   `crate::<layer>` paths as written, before macro expansion.
 
+### Packages
+
+| Package | Owns |
+| --- | --- |
+| `batfiles`, at the root | The binary, and everything the other package does not: file access, output, the manifest types under `src/manifest/`, and their validation. Its `Cargo.toml` holds the version the release scripts read. |
+| `crates/batfiles-format` | Manifest text. It takes text from its caller, touches no files, and prints nothing. |
+
+`batfiles-format` turns the text of a leaf or included manifest into the type its
+caller asks for. An error is the parser's own; `Manifest::load_as` adds the
+file's path and then validates what was read. The TOML documents batfiles keeps
+on each machine stay with `filesystem/tomlfile.rs`.
+
+A separate package is justified when it owns one subject that needs nothing from
+`batfiles`, and the compiler should hold it to that: a package cannot import from
+one that depends on it, where a module can. Size, tidiness, and possible reuse
+are not reasons. A new package is unpublished, goes under `crates/`, and must
+also reach the image build in `tests/docker/`. The tasks, the filesystem check,
+and the `dead_code` check already cover every member there.
+
 ### Layout
+
+These directories are under the root package's `src/`.
 
 | Directory | Holds |
 | --- | --- |
@@ -397,10 +421,11 @@ plan itself depends on their values.
 entry records one role: read-only inspection, a mode reader, content production
 downstream of a mode reader, or bookkeeping.
 
-The test checks recognized filesystem/process import spellings against that
-list and checks that listed files exist. It does not parse Rust, prove that an
-owner is read-only, or verify call paths and mode gating. Those properties need
-code review and behavioral tests. Keep the scanner small.
+The test checks recognized filesystem/process import spellings under `src/` and
+`crates/` against that list and checks that listed files exist. It does not
+parse Rust, prove that an owner is read-only, or verify call paths and mode
+gating. Those properties need code review and behavioral tests. Keep the scanner
+small.
 
 ## Variables
 

@@ -15,10 +15,17 @@ ARG BINARY=host
 FROM ${RUST} AS batfiles-built
 WORKDIR /src
 # The manifests alone first, so that editing batfiles does not fetch the
-# dependency tree again. Cargo needs a target to read them at all.
+# dependency tree again. Cargo needs every workspace member's manifest, and a
+# target in each package, to read them at all.
 COPY source/Cargo.toml source/Cargo.lock source/rust-toolchain.toml ./
-RUN mkdir src && echo 'fn main() {}' >src/main.rs && cargo fetch --locked
+COPY source/crates/batfiles-format/Cargo.toml ./crates/batfiles-format/
+RUN mkdir src crates/batfiles-format/src && \
+    echo 'fn main() {}' >src/main.rs && \
+    : >crates/batfiles-format/src/lib.rs && \
+    cargo fetch --locked
+COPY source/build.rs ./
 COPY source/src ./src
+COPY source/crates ./crates
 RUN cargo build --locked && install -m 0755 target/debug/batfiles /batfiles
 
 # The other source: whatever `task build` left on the host.

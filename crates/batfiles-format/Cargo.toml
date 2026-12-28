@@ -1,0 +1,15 @@
+[package]
+name = "batfiles-format"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+authors = ["Adam Batkin <adam@batkin.net>"]
+repository = "https://github.com/abatkin/batfiles"
+rust-version = "1.94"
+publish = false
+
+[dependencies]
+# TOML manifest text. `batfiles` reports the parser's own error type, so both
+# packages need the same major version.
+serde = "1"
+toml = "1"

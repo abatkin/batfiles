@@ -133,7 +133,12 @@ impl Manifest {
     }
 
     fn load_as(path: &Path, read_as: ReadAs) -> Result<Self, CrateError> {
-        let manifest: Self = tomlfile::read(path)?;
+        let text = tomlfile::read_text(path)?;
+        let manifest: Self =
+            batfiles_format::from_toml(&text).map_err(|source| CrateError::Parse {
+                path: path.to_path_buf(),
+                source,
+            })?;
         manifest
             .validate(read_as)
             .map_err(|source| CrateError::InvalidManifest {

@@ -173,6 +173,7 @@ name = "batfiles"
 version = "0.3.1"
 dependencies = [
  "assert_cmd",
+ "batfiles-format",
  "bzip2",
  "clap",
  "flate2",
@@ -203,6 +204,14 @@ dependencies = [
  "toml_edit",
  "ureq",
  "zip",
+]
+
+[[package]]
+name = "batfiles-format"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "toml",
 ]
 
 [[package]]

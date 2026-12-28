@@ -11,6 +11,9 @@ const ACTIONS: &str = "src/manifest/actions.rs";
 /// Documents listing implemented action types on an [`IMPLEMENTED`] line.
 const ACTION_TYPE_DOCS: [&str; 1] = ["README.md"];
 
+/// The source trees: the `batfiles` package's own, and every other workspace member's.
+const SOURCES: [&str; 2] = ["src", "crates"];
+
 /// What that line starts with.
 const IMPLEMENTED: &str = "Supported actions:";
 
@@ -52,8 +55,8 @@ struct Owner {
     reason: &'static str,
 }
 
-/// The modules that own filesystem access. Every other module under `src/` is
-/// forbidden from *naming* `std::fs`, a platform `fs` module, or
+/// The modules that own filesystem access. Every other module under [`SOURCES`]
+/// is forbidden from *naming* `std::fs`, a platform `fs` module, or
 /// `std::process::Command`.
 const FILESYSTEM_OWNERS: [Owner; 21] = [
     Owner {
@@ -172,6 +175,11 @@ fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// Every `.rs` file under [`SOURCES`].
+fn every_source() -> impl Iterator<Item = PathBuf> {
+    SOURCES.into_iter().flat_map(rust_sources)
+}
+
 /// Every `.rs` file under `relative`, sorted so failures list in a stable order.
 fn rust_sources(relative: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -229,11 +237,13 @@ fn filesystem_mentions(source: &str) -> Vec<(usize, &'static str)> {
     found
 }
 
-/// The owner entry for a source path, if it has one.
+/// The owner entry for a source path, if it has one. The whole path below the repository root
+/// must match, since two packages can each have a `src/` module of one name.
 fn owner_of(path: &Path) -> Option<&'static Owner> {
+    let relative = path.strip_prefix(crate_dir()).ok()?;
     FILESYSTEM_OWNERS
         .iter()
-        .find(|owner| path.ends_with(Path::new(owner.path)))
+        .find(|owner| relative == Path::new(owner.path))
 }
 
 /// Format the registered filesystem owners for a failure diagnostic.
@@ -353,7 +363,7 @@ enum NotAnInventory {
 fn no_source_suppresses_dead_code() {
     let checker = crate_dir().join(file!());
     let mut failures = Vec::new();
-    for path in rust_sources("src").into_iter().chain(rust_sources("tests")) {
+    for path in every_source().chain(rust_sources("tests")) {
         if path == checker {
             continue;
         }
@@ -537,7 +547,7 @@ fn lower_layers_are_independent_of_commands_and_execution() {
 #[test]
 fn only_the_modules_that_own_filesystem_access_name_it() {
     let mut failures = Vec::new();
-    for path in rust_sources("src") {
+    for path in every_source() {
         if owner_of(&path).is_some() {
             continue;
         }
@@ -557,6 +567,13 @@ fn only_the_modules_that_own_filesystem_access_name_it() {
         failures.join("\n"),
         owners_as_written()
     );
+}
+
+#[test]
+fn an_owner_is_registered_for_one_package() {
+    let owner = Path::new("src/filesystem/paths.rs");
+    assert!(owner_of(&crate_dir().join(owner)).is_some());
+    assert!(owner_of(&crate_dir().join("crates/batfiles-format").join(owner)).is_none());
 }
 
 #[test]
