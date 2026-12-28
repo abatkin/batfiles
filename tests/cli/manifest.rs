@@ -599,12 +599,13 @@ fn a_source_in_the_home_is_rejected_before_anything_changes() {
             );
             assert!(stderr.contains(&expected), "no `{expected}` in:\n{stderr}");
             assert_eq!(state(), before, "{action:?}: {source}");
-            assert_eq!(tree.cache_entries(), ["run.lock"]);
+            assert_eq!(entries(&tree.path("cache")), ["run.lock"]);
         }
     }
 }
 
 #[test]
+#[cfg(unix)]
 fn a_tilde_elsewhere_in_a_source_is_ordinary_text() {
     for source in ["~foo", "files/~/foo"] {
         let tree = Tree::new();
