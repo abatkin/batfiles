@@ -508,7 +508,8 @@ decompress = true
 | [`file`](remotes.md#file) and [`archive`](remotes.md#archive) remotes | `url`, `sha256`; a `release` table's `repo`, `tag`, `asset`, `libc`, `glibc-min`, and `checksums` |
 | [`fetch-file`](actions/fetch-file.md#fetch-file), [`fetch-archive`](actions/fetch-archive.md#fetch-archive) | `source`, `dest`, `sha256` |
 | [`git-clone`](actions/git-clone.md#git-clone) | `source`, `dest`, `ref` |
-| [`symlink`](actions/symlink.md#symlink), [`copy`](actions/copy.md#copy), [`template`](actions/template.md#template), [`edit-config`](actions/edit-config.md#edit-config), [`create-dir`](actions/create-dir.md#create-dir) | `dest` |
+| [`symlink`](actions/symlink.md#symlink), [`copy`](actions/copy.md#copy), [`template`](actions/template.md#template), [`create-dir`](actions/create-dir.md#create-dir) | `dest` |
+| [`edit-config`](actions/edit-config.md#edit-config) | `dest`; each assignment's `template` |
 | [`symlink-dir`](actions/symlink-dir.md#symlink-dir), [`copy-dir`](actions/copy-dir.md#copy-dir), [`git-clone-list`](actions/git-clone-list.md#git-clone-list) | `dest-dir` |
 | [`run`](actions/run.md#run) | `command`: the shell string, or each list element; `cwd`; each `env` value |
 | [`[vars]`](#variables) | Every string value |
@@ -567,7 +568,8 @@ A template reads what a [condition](#identifiers) on the same record reads.
 Remotes and leaf actions use the leaf's variables; an
 [inclusion's](actions/include-remote.md#variables-for-one-inclusion) actions use
 the inclusion's. A template in an included manifest, including a `[vars]` value
-it declares and an `edit-config` expression, reads `env` only with its remote's
+it declares and an `edit-config` assignment's expression, reads `env` only with
+its remote's
 [permission](actions/include-remote.md#templates-and-the-host-environment),
 however the lookup is reached; one in an operand that `&&` or `||` skips is not made.
 Each `${...}` must give a string, number, or boolean.
@@ -593,7 +595,7 @@ Each is evaluated once, including in dry runs:
   [trigger](triggers.md#triggers) only when that fires. A
   [template file](#template-files) is parsed and evaluated then too, and only
   [where its destination may change](actions/template.md#when-the-file-is-rendered),
-  and an `edit-config` expression only
+  and an `edit-config` assignment's expression or template only
   [where its path may be assigned](actions/edit-config.md#when-a-value-is-assigned).
 
 Output shows resolved values, except a `run` action's command, which is shown as

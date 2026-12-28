@@ -1,5 +1,5 @@
 //! CLI tests for the `edit-config` action: when it edits, what it leaves alone, which files and
-//! manifests it refuses, what its expressions can read, and what its output may show. The bytes
+//! manifests it refuses, what its expressions and templates can read, and what its output may show. The bytes
 //! each format's edits produce are covered beside the editor, in `src/action/edit_config/`.
 
 use std::fs;
@@ -237,6 +237,113 @@ fn a_literal_is_not_a_template_and_a_key_is_not_a_path() {
 }
 
 #[test]
+fn a_template_assigns_text_where_an_expression_keeps_the_type() {
+    let tree = leaf(&format!(
+        "[data]\nport = 8080\n\n{}",
+        edit(
+            "f.json",
+            "",
+            &[
+                r#"{ path = ["typed"], expression = "data.port" }"#,
+                r#"{ path = ["text"], template = "${data.port}" }"#,
+                r#"{ path = ["flag"], template = "${data.port == 8080}" }"#,
+                r#"{ path = ["mixed"], template = "bash ${env.TOOLS}/line.sh $${workspace} $1" }"#,
+                r#"{ path = ["plain"], template = "8080" }"#,
+                r#"{ path = ["empty"], template = "" }"#,
+                r#"{ path = ["literal"], value = "$${a} ${data.port}" }"#,
+            ]
+        )
+    ));
+    let assertion = tree.batfiles().env("TOOLS", "/opt/t").arg("sync").assert();
+    assertion.success();
+    assert_eq!(
+        json(&tree, "f.json"),
+        serde_json::json!({
+            "typed": 8080,
+            "text": "8080",
+            "flag": "true",
+            "mixed": "bash /opt/t/line.sh ${workspace} $1",
+            "plain": "8080",
+            "empty": "",
+            "literal": "$${a} ${data.port}",
+        })
+    );
+
+    // The text matches itself on the next run, and a number in its place does not.
+    let assign = [r#"{ path = ["a"], template = "${data.port}" }"#];
+    for dest in ["f.json", "f.jsonc", "f.toml", "f.yaml"] {
+        let tree = leaf(&format!(
+            "[data]\nport = 8080\n\n{}",
+            edit(dest, "", &assign)
+        ));
+        ok(&tree, &["sync"]);
+        let text = read(&tree, dest);
+        let stderr = ok(&tree, &["sync", "-v"]);
+        assert!(stderr.contains("unchanged "), "{dest}: {stderr}");
+        let number = text.replace("\"8080\"", "8080").replace("'8080'", "8080");
+        assert_ne!(number, text, "{dest}");
+        write(&tree, dest, &number);
+        let stderr = ok(&tree, &["sync"]);
+        assert!(stderr.contains("edited "), "{dest}: {stderr}");
+    }
+}
+
+#[test]
+fn an_assignment_has_exactly_one_source() {
+    let (value, expression, template) = ("value = 1", "expression = \"1\"", "template = \"1\"");
+    for (sources, has) in [
+        (&[][..], "none of them"),
+        (&[value, expression], "`value` and `expression`"),
+        (&[value, template], "`value` and `template`"),
+        (&[expression, template], "`expression` and `template`"),
+        (
+            &[value, expression, template],
+            "`value` and `expression` and `template`",
+        ),
+    ] {
+        let fields: Vec<&str> = [&[r#"path = ["a"]"#], sources].concat();
+        let stderr = rejected(&edit(
+            "f.json",
+            "",
+            &[&format!("{{ {} }}", fields.join(", "))],
+        ));
+        let expected = format!(
+            "the assignment to `[\"a\"]` must have exactly one of `value`, `expression`, and \
+             `template`; it has {has}"
+        );
+        assert!(stderr.contains(&expected), "{expected}:\n{stderr}");
+    }
+}
+
+#[test]
+fn a_collection_or_null_is_not_text_a_template_assigns() {
+    let not_text = "its value is not a string, number, or boolean";
+    for (template, expected) in [
+        ("x ${data.list}", not_text),
+        ("x ${data.table}", not_text),
+        // The expression language has no null, so its name is a variable's.
+        ("x ${null}", "`null` is not declared"),
+    ] {
+        let data = "[data]\nlist = [1]\ntable = { a = 1 }\n\n";
+        let assign = format!("{{ path = [\"a\"], template = \"{template}\" }}");
+        let tree = leaf(&format!("{data}{}", edit("f.json", "", &[&assign])));
+        let stderr = fails(&tree, &["sync"]);
+        let problem = |stderr: &str, field: &str| {
+            let at = format!("{field} \"{template}\" ");
+            let (_, problem) = stderr.split_once(&at).unwrap_or_else(|| panic!("{stderr}"));
+            problem.lines().next().map(str::to_owned)
+        };
+        assert!(stderr.contains(expected), "{expected}:\n{stderr}");
+        assert!(!tree.home("f.json").exists());
+
+        // Any other template field refuses it in the same words.
+        let tree = leaf(&format!("{data}{}", one_create_dir(template)));
+        let other = fails(&tree, &["sync"]);
+        assert_eq!(problem(&stderr, "template"), problem(&other, "dest"));
+    }
+}
+
+#[test]
 fn removing_an_assignment_leaves_its_value() {
     let one = r#"{ path = ["one"], value = 1 }"#;
     let tree = leaf(&edit(
@@ -279,15 +386,16 @@ fn a_missing_trigger_fills_only_the_paths_with_no_value() {
         r#"{ path = ["zero"], expression = "nope.never" }"#,
         r#"{ path = ["empty"], expression = "nope.never" }"#,
         r#"{ path = ["list"], expression = "nope.never" }"#,
-        r#"{ path = ["object"], expression = "nope.never" }"#,
+        r#"{ path = ["object"], template = "${nope.never}" }"#,
         r#"{ path = ["new", "key"], expression = "'x' + 'y'" }"#,
+        r#"{ path = ["new", "text"], template = "x${1 + 1}" }"#,
     ];
     let held = "{\"null\": null, \"off\": false, \"zero\": 0, \"empty\": \"\", \"list\": [], \
                 \"object\": {}}";
     let tree = leaf(&edit("f.json", "trigger = \"missing\"", &values));
     write(&tree, "f.json", held);
     ok(&tree, &["sync"]);
-    let expected = held.replace("{}}", "{}, \"new\": {\"key\": \"xy\"}}");
+    let expected = held.replace("{}}", "{}, \"new\": {\"key\": \"xy\", \"text\": \"x2\"}}");
     assert_eq!(read(&tree, "f.json"), expected);
 
     // Every path has a value now, so there is nothing to compare or evaluate.
@@ -296,10 +404,35 @@ fn a_missing_trigger_fills_only_the_paths_with_no_value() {
         assert!(stderr.contains("unchanged "), "{stderr}");
         assert_eq!(read(&tree, "f.json"), expected);
     }
-    // Refreshing compares them all, so their expressions are evaluated.
+    // Refreshing compares them all, so their expressions and templates are evaluated.
     let stderr = fails(&tree, &["sync", "--refresh-content"]);
     assert!(stderr.contains("`nope` is not declared"), "{stderr}");
     assert_eq!(read(&tree, "f.json"), expected);
+}
+
+#[test]
+fn a_template_for_a_path_that_is_there_is_parsed_but_not_evaluated() {
+    let manifest = |template: &str| {
+        let assign = format!("{{ path = [\"a\"], template = \"{template}\" }}");
+        edit("f.json", "trigger = \"missing\"", &[&assign])
+    };
+    let tree = leaf(&manifest("${nope}"));
+    write(&tree, "f.json", "{\"a\": 1}");
+    ok(&tree, &["sync"]);
+    let stderr = fails(&tree, &["sync", "--refresh-content"]);
+    assert!(
+        stderr.contains("template \"${nope}\" cannot be evaluated at character 3"),
+        "{stderr}"
+    );
+
+    tree.write_manifest(&manifest("x ${1 +}"));
+    let stderr = fails(&tree, &["sync"]);
+    assert!(stderr.contains(&display(&tree.manifest())), "{stderr}");
+    assert!(
+        stderr.contains("action 1: template \"x ${1 +}\" is not a valid template"),
+        "{stderr}"
+    );
+    assert_eq!(read(&tree, "f.json"), "{\"a\": 1}");
 }
 
 #[test]
@@ -564,18 +697,6 @@ fn a_manifest_with_an_invalid_assignment_is_rejected_whole() {
         (
             "f.json",
             "",
-            &[r#"{ path = ["a"] }"#],
-            "writes neither `value` nor `expression`",
-        ),
-        (
-            "f.json",
-            "",
-            &[r#"{ path = ["a"], value = 1, expression = "1" }"#],
-            "writes both `value` and `expression`",
-        ),
-        (
-            "f.json",
-            "",
             &[
                 r#"{ path = ["a", "b"], value = 1 }"#,
                 r#"{ path = ["a", "b"], value = 1 }"#,
@@ -714,6 +835,19 @@ fn a_failed_edit_changes_nothing_and_shows_nothing_the_file_holds() {
             r#"{ path = ["second"], expression = "[env]" }"#.to_owned(),
             "its value is not, or holds something that is not, a string",
         ),
+        (
+            "json",
+            format!("{{\"token\": \"{SECRET}\"}}"),
+            r#"{ path = ["second"], template = "${env.TOKEN} ${env.TOKEN + nope}" }"#.to_owned(),
+            "template \"${env.TOKEN} ${env.TOKEN + nope}\" cannot be evaluated at character 28: \
+             `nope` is not declared",
+        ),
+        (
+            "json",
+            format!("{{\"token\": \"{SECRET}\"}}"),
+            r#"{ path = ["second"], template = "${env.TOKEN} ${[env.TOKEN]}" }"#.to_owned(),
+            "its value is not a string, number, or boolean",
+        ),
     ] {
         let dest = format!("f.{format}");
         let tree = leaf(&edit(&dest, "trigger = \"once\"", &[first, &second]));
@@ -732,7 +866,10 @@ fn a_failed_edit_changes_nothing_and_shows_nothing_the_file_holds() {
                 .code(1);
             let (stderr, stdout) = (stderr_of(&assertion), stdout_of(&assertion));
             assert!(stderr.contains(expected), "{expected}:\n{stderr}");
-            assert!(stderr.contains(&display(&tree.home(&dest))) || second.contains("expression"));
+            let evaluated = ["expression", "template"]
+                .iter()
+                .any(|by| second.contains(by));
+            assert!(stderr.contains(&display(&tree.home(&dest))) || evaluated);
             assert!(!stderr.contains(SECRET), "{stderr}");
             assert!(!stdout.contains(SECRET), "{stdout}");
         }
@@ -748,7 +885,10 @@ fn no_output_shows_a_value() {
     let tree = leaf(&edit(
         "f.json",
         "",
-        &[r#"{ path = ["given"], expression = "env.TOKEN" }"#],
+        &[
+            r#"{ path = ["given"], expression = "env.TOKEN" }"#,
+            r#"{ path = ["text"], template = "is ${env.TOKEN}" }"#,
+        ],
     ));
     write(&tree, "f.json", "{\"held\": \"MARKER\"}");
     let mut said = String::new();
@@ -767,7 +907,9 @@ fn no_output_shows_a_value() {
     run(&["sync", "-vvv", "--interactive"], "b\n");
     run(&["sync", "-vvv"], "");
     assert_eq!(json(&tree, "f.json")["given"], SECRET);
+    assert_eq!(json(&tree, "f.json")["text"], format!("is {SECRET}"));
     assert!(said.contains(r#"assigned ["given"]"#), "{said}");
+    assert!(said.contains(r#"assigned ["text"]"#), "{said}");
     assert!(!said.contains(SECRET) && !said.contains("MARKER"), "{said}");
 }
 
@@ -806,6 +948,12 @@ fn an_included_action_reads_its_inclusions_data() {
         );
     }
 
+    // A template reads the same scope.
+    let first = [r#"{ path = ["model"], template = "is ${data.models[0]}" }"#];
+    let (_origin, tree) = including("", &first, "");
+    ok(&tree, &["sync"]);
+    assert_eq!(json(&tree, "f.json")["model"], "is theirs");
+
     let private = [
         r#"{ path = ["models"], value = [] }"#,
         r#"{ path = ["private"], expression = "data.private" }"#,
@@ -827,29 +975,43 @@ fn an_included_action_reads_the_environment_only_by_permission() {
         let assertion = tree.batfiles().env("TOKEN", SECRET).arg("sync").assert();
         (origin, tree, assertion)
     };
-    let reads = r#"{ path = ["token"], expression = "env.TOKEN" }"#;
-    let (_origin, tree, assertion) = sync("", reads);
-    let stderr = stderr_of(&assertion.code(1));
-    assert!(
-        stderr.contains(
-            "reads `env`, which a template or expression in an included manifest may do only if \
-             the leaf's `[remotes.corp]` sets `allow-env-templates = true`"
-        ),
-        "{stderr}"
-    );
-    assert!(!stderr.contains(SECRET), "{stderr}");
-    assert_eq!(read(&tree, "f.json"), "{\"kept\": 0}");
-    assert_eq!(entries(&tree.path("home")), ["f.json"]);
+    for reads in [
+        r#"{ path = ["token"], expression = "env.TOKEN" }"#,
+        r#"{ path = ["token"], template = "${env.TOKEN}" }"#,
+    ] {
+        let (_origin, tree, assertion) = sync("", reads);
+        let stderr = stderr_of(&assertion.code(1));
+        assert!(
+            stderr.contains(
+                "reads `env`, which a template or expression in an included manifest may do only \
+                 if the leaf's `[remotes.corp]` sets `allow-env-templates = true`"
+            ),
+            "{stderr}"
+        );
+        assert!(!stderr.contains(SECRET), "{stderr}");
+        assert_eq!(read(&tree, "f.json"), "{\"kept\": 0}");
+        assert_eq!(entries(&tree.path("home")), ["f.json"]);
 
-    let (_origin, tree, assertion) = sync("allow-env-templates = true", reads);
-    assertion.success();
-    assert_eq!(json(&tree, "f.json")["token"], SECRET);
+        let (_origin, tree, assertion) = sync("allow-env-templates = true", reads);
+        assertion.success();
+        assert_eq!(json(&tree, "f.json")["token"], SECRET);
+    }
 
     // A read that is skipped needs no permission.
-    let skipped = r#"{ path = ["token"], expression = "false && env.TOKEN" }"#;
-    let (_origin, tree, assertion) = sync("", skipped);
-    assertion.success();
-    assert_eq!(json(&tree, "f.json")["token"], false);
+    for (skipped, expected) in [
+        (
+            r#"{ path = ["token"], expression = "false && env.TOKEN" }"#,
+            serde_json::json!(false),
+        ),
+        (
+            r#"{ path = ["token"], template = "${false && env.TOKEN}" }"#,
+            serde_json::json!("false"),
+        ),
+    ] {
+        let (_origin, tree, assertion) = sync("", skipped);
+        assertion.success();
+        assert_eq!(json(&tree, "f.json")["token"], expected);
+    }
 }
 
 #[test]

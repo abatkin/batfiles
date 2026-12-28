@@ -13,8 +13,9 @@ use self::document::{Change, Document};
 use crate::error::Error;
 use crate::filesystem::install::{self, SeedOutcome};
 use crate::manifest::actions::EditConfigAction;
-use crate::manifest::assignment::{ConfigFormat, ConfigPath};
+use crate::manifest::assignment::{AssignmentSource, ConfigFormat, ConfigPath};
 use crate::manifest::check::ValueRule;
+use crate::manifest::data::DataValue;
 use crate::manifest::template::Resolver;
 use crate::run::context::RunContext;
 
@@ -48,10 +49,18 @@ pub(super) fn edit_config(
             if present && !seeding.refresh_content {
                 continue;
             }
-            let value = match (&assignment.value, &assignment.expression) {
-                (Some(value), None) => value.clone(),
-                (None, Some(expression)) => fields.value("expression", expression)?,
-                _ => unreachable!("a validated assignment has one source"),
+            let source = assignment
+                .source()
+                .expect("a validated assignment has one source");
+            let value = match source {
+                AssignmentSource::Value(value) => value.clone(),
+                AssignmentSource::Expression(expression) => {
+                    fields.value("expression", expression)?
+                }
+                AssignmentSource::Template(template) => {
+                    let text = fields.field("template", template, ValueRule::Text)?;
+                    DataValue::String(text.into_owned())
+                }
             };
             if !document.holds(path.keys(), &value) {
                 assigned.push(path);

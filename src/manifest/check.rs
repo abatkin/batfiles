@@ -12,7 +12,7 @@ use super::ReadAs;
 use super::actions::{EditConfigAction, IncludeRemoteAction, RunAction};
 use super::remote::Remote;
 use super::trigger::{AfterTarget, Trigger};
-use crate::manifest::assignment::{ConfigFormat, ConfigPath};
+use crate::manifest::assignment::{AssignmentSource, ConfigFormat, ConfigPath};
 use crate::manifest::condition::{Condition, SyntaxError};
 use crate::manifest::entry_filter::{GlobFilter, Pattern};
 use crate::manifest::item::ItemId;
@@ -53,6 +53,17 @@ fn named_remote_of(written: &RepoPath) -> String {
     written.remote().map(ItemId::to_string).unwrap_or_default()
 }
 
+/// The fields an assignment writes, for the message that says it must write one.
+fn fields_written(fields: &[&str]) -> String {
+    match fields {
+        [] => "none of them".to_owned(),
+        fields => {
+            let quoted: Vec<String> = fields.iter().map(|field| format!("`{field}`")).collect();
+            quoted.join(" and ")
+        }
+    }
+}
+
 /// Manifest validation failures, including value and cross-record constraints.
 #[derive(Debug, Error)]
 pub(crate) enum ManifestError {
@@ -90,6 +101,19 @@ pub(crate) enum ManifestError {
     SourceOutsideTree {
         record: DeclarationName,
         written: RepoPath,
+    },
+
+    /// A source spelled as a path in the home, as a destination is.
+    #[error(
+        "{record}: {field} `{written}` uses `~`, the home directory, but `{field}` must be a path \
+         within {}; are `{field}` and `{dest_field}` swapped?",
+        tree_of(.written)
+    )]
+    SourceInHome {
+        record: DeclarationName,
+        field: &'static str,
+        dest_field: &'static str,
+        written: Box<RepoPath>,
     },
 
     /// A source that stays inside its tree but names all of it.
@@ -239,17 +263,16 @@ pub(crate) enum ManifestError {
         number: usize,
     },
 
-    /// An assignment with both of its two forms, or neither.
+    /// An assignment with several of its three forms, or none.
     #[error(
-        "{record}: the assignment to `{path}` writes {} `value` {} `expression`; it takes its \
-         value from one of them",
-        if *.both { "both" } else { "neither" },
-        if *.both { "and" } else { "nor" }
+        "{record}: the assignment to `{path}` must have exactly one of `value`, `expression`, and \
+         `template`; it has {}",
+        fields_written(.written)
     )]
     AssignmentSource {
         record: DeclarationName,
         path: ConfigPath,
-        both: bool,
+        written: Vec<&'static str>,
     },
 
     /// Two assignments to one path.
@@ -619,8 +642,8 @@ pub(super) fn check_template(
 }
 
 /// Check an `edit-config` action's format and values: each path is written once, holds no other,
-/// and has one source, whose expression parses. The format of a templated destination is known
-/// only when the action runs.
+/// and has one source, whose expression or template parses. The format of a templated destination
+/// is known only when the action runs.
 pub(super) fn check_edit(
     action: &EditConfigAction,
     record: &DeclarationName,
@@ -646,17 +669,21 @@ pub(super) fn check_edit(
                 number: index + 1,
             });
         }
-        if assignment.value.is_some() == assignment.expression.is_some() {
-            return Err(ManifestError::AssignmentSource {
-                record: record.clone(),
-                path: path.clone(),
-                both: assignment.value.is_some(),
-            });
-        }
-        if let Some(expression) = &assignment.expression {
-            expression
+        match assignment.source() {
+            None => {
+                return Err(ManifestError::AssignmentSource {
+                    record: record.clone(),
+                    path: path.clone(),
+                    written: assignment.sources_written(),
+                });
+            }
+            Some(AssignmentSource::Value(_)) => {}
+            Some(AssignmentSource::Expression(expression)) => expression
                 .syntax()
-                .map_err(|error| syntax_error(record, "expression", error))?;
+                .map_err(|error| syntax_error(record, "expression", error))?,
+            Some(AssignmentSource::Template(template)) => {
+                check_template(template, "template", ValueRule::Text, record)?;
+            }
         }
         for earlier in &action.values[..index] {
             let (outer, inner) = match earlier.path.leads_to(path) {
@@ -813,11 +840,23 @@ pub(super) enum SourceShape {
     Directory,
 }
 
+impl SourceShape {
+    /// The field an action writes a source of this shape in.
+    fn field(self) -> &'static str {
+        match self {
+            Self::Any => "source",
+            Self::Directory => "source-dir",
+        }
+    }
+}
+
 /// Validate source syntax, declared remote references, and required source shape. File remotes
-/// must be referenced as whole files. Do not check filesystem existence.
+/// must be referenced as whole files. Do not check filesystem existence. `dest_field` names the
+/// action's destination, for a source that looks like one.
 pub(super) fn check_source(
     written: &RepoPath,
     shape: SourceShape,
+    dest_field: &'static str,
     record: &DeclarationName,
     remotes: &BTreeMap<ItemId, Remote>,
 ) -> Result<(), ManifestError> {
@@ -845,6 +884,14 @@ pub(super) fn check_source(
         return Err(ManifestError::SourceStartsWithRemotePrefix {
             record: record.clone(),
             written: written.clone(),
+        });
+    }
+    if path == "~" || path.starts_with("~/") {
+        return Err(ManifestError::SourceInHome {
+            record: record.clone(),
+            field: shape.field(),
+            dest_field,
+            written: Box::new(written.clone()),
         });
     }
     if is_anchored(Path::new(path)) {

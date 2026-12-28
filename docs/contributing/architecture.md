@@ -170,7 +170,7 @@ is the source an expression comes from and what its value may be:
 | `manifest/template/typed.rs` | One expression, to a `DataValue` that keeps its types. |
 
 The `template` action renders a template file, and `edit-config` evaluates typed
-expressions. A template file is held to 256
+expressions and inline templates. A template file is held to 256
 nested blocks, and each render to 100,000 loop iterations and 16 MiB of text. An
 interpolation is rendered whole before its size is checked, so the last limit
 bounds the output, not what one interpolation allocates. A byte-order mark is

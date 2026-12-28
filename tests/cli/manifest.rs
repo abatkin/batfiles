@@ -545,6 +545,95 @@ fn the_copy_types_paths_follow_the_same_rules_as_every_other() {
     }
 }
 
+/// Every action that installs from a repository path, with the fields it writes its source and
+/// destination in.
+const INSTALLING: [(&str, &str, &str); 6] = [
+    ("symlink", "source", "dest"),
+    ("copy", "source", "dest"),
+    ("template", "source", "dest"),
+    ("git-clone-list", "source", "dest-dir"),
+    ("symlink-dir", "source-dir", "dest-dir"),
+    ("copy-dir", "source-dir", "dest-dir"),
+];
+
+/// A `create-dir` that would succeed, followed by one action of [`INSTALLING`] reading the TOML
+/// value `source`, in a manifest declaring the tree remote `core`.
+fn installing((kind, source_field, dest_field): (&str, &str, &str), source: &str) -> String {
+    format!(
+        "[remotes.core]\ntype = \"git\"\nurl = \"https://127.0.0.1:1/core.git\"\n\n\
+         [[actions]]\ntype = \"create-dir\"\ndest = \"~/made\"\n\n\
+         [[actions]]\ntype = \"{kind}\"\n{source_field} = {source}\n\
+         {dest_field} = \"files/zshrc\"\n"
+    )
+}
+
+#[test]
+fn a_source_in_the_home_is_rejected_before_anything_changes() {
+    for action in INSTALLING {
+        let (_, source_field, dest_field) = action;
+        for (source, shown, tree_name) in [
+            (r#""~""#, "~", "the repository"),
+            (r#""~/file""#, "~/file", "the repository"),
+            (r#""@core/~""#, "@core/~", "remote `core`"),
+            (r#""@core/~/file""#, "@core/~/file", "remote `core`"),
+            (
+                r#"{ remote = "core", path = "~/file" }"#,
+                "@core/~/file",
+                "remote `core`",
+            ),
+        ] {
+            let tree = Tree::new();
+            tree.write_manifest(&installing(action, source));
+            let state = || {
+                ["repo", "home", "config", "state"].map(|name| {
+                    let root = tree.path(name);
+                    root.exists().then(|| snapshot(&root))
+                })
+            };
+            let before = state();
+            let stderr = fails(&tree, &["sync"]);
+            let expected = format!(
+                "action 2: {source_field} `{shown}` uses `~`, the home directory, but \
+                 `{source_field}` must be a path within {tree_name}; are `{source_field}` and \
+                 `{dest_field}` swapped?"
+            );
+            assert!(stderr.contains(&expected), "no `{expected}` in:\n{stderr}");
+            assert_eq!(state(), before, "{action:?}: {source}");
+            assert_eq!(entries(&tree.path("cache")), ["run.lock"]);
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_tilde_elsewhere_in_a_source_is_ordinary_text() {
+    for source in ["~foo", "files/~/foo"] {
+        let tree = Tree::new();
+        tree.repo_file(&format!("{source}/child"), "text\n");
+        tree.repo_file(&format!("{source}.txt"), "# nothing to clone\n");
+        let mut manifest = String::new();
+        for (index, (kind, source_field, dest_field)) in INSTALLING.iter().enumerate() {
+            // A template's source and a clone list are files.
+            let suffix = match *kind {
+                "template" | "git-clone-list" => ".txt",
+                _ => "",
+            };
+            manifest.push_str(&format!(
+                "[[actions]]\ntype = \"{kind}\"\n{source_field} = \"{source}{suffix}\"\n\
+                 {dest_field} = \"~/{index}\"\n\n"
+            ));
+        }
+        tree.write_manifest(&manifest);
+        ok(&tree, &["sync"]);
+        for installed in ["0/child", "1/child", "2", "4/child", "5/child"] {
+            assert!(
+                tree.home(installed).exists(),
+                "`{installed}` from `{source}`"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_type_the_format_does_not_specify_is_not_an_action_at_all() {
     let stderr = rejected(

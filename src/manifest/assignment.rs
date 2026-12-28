@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::manifest::data::DataValue;
+use crate::manifest::template::TemplateString;
 use crate::manifest::template::typed::TypedExpression;
 use crate::output::quoted_value;
 
@@ -48,7 +49,7 @@ impl fmt::Display for ConfigFormat {
 }
 
 /// One entry of `[[actions.values]]`. A validated one has a nonempty path and writes exactly one
-/// of `value` and `expression`.
+/// of `value`, `expression`, and `template`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) struct Assignment {
@@ -58,6 +59,40 @@ pub(crate) struct Assignment {
     pub value: Option<DataValue>,
     /// An expression for the value, evaluated only when the value is needed.
     pub expression: Option<TypedExpression>,
+    /// A template for the value, which is then a string, evaluated only when the value is needed.
+    pub template: Option<TemplateString>,
+}
+
+/// Where an assignment's value comes from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AssignmentSource<'a> {
+    Value(&'a DataValue),
+    Expression(&'a TypedExpression),
+    Template(&'a TemplateString),
+}
+
+impl Assignment {
+    /// The one source the assignment writes, or `None` if it writes none or several.
+    pub fn source(&self) -> Option<AssignmentSource<'_>> {
+        match (&self.value, &self.expression, &self.template) {
+            (Some(value), None, None) => Some(AssignmentSource::Value(value)),
+            (None, Some(expression), None) => Some(AssignmentSource::Expression(expression)),
+            (None, None, Some(template)) => Some(AssignmentSource::Template(template)),
+            _ => None,
+        }
+    }
+
+    /// The fields the assignment writes a source in, in the order documented.
+    pub fn sources_written(&self) -> Vec<&'static str> {
+        [
+            ("value", self.value.is_some()),
+            ("expression", self.expression.is_some()),
+            ("template", self.template.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(field, written)| written.then_some(field))
+        .collect()
+    }
 }
 
 /// Object keys leading to a value. Displays as an array, so that a key holding a `.` is not

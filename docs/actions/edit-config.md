@@ -19,9 +19,13 @@ expression = "data.models"
 [[actions.values]]
 path = ["editor.formatOnSave"]
 value = true
+
+[[actions.values]]
+path = ["statusLine", "command"]
+template = "bash ${env.HOME}/line.sh"
 ```
 
-Every sync compares these two settings with the file. If one differs, only its
+Every sync compares these three settings with the file. If one differs, only its
 text is replaced:
 
 ```diff
@@ -31,7 +35,10 @@ text is replaced:
 -    "availableModels": ["model-a"]
 +    "availableModels": ["model-a", "model-b"]
    },
-   "editor.formatOnSave": true
+   "editor.formatOnSave": true,
+   "statusLine": {
+     "command": "bash /home/alex/line.sh"
+   }
  }
 ```
 
@@ -48,7 +55,11 @@ text is replaced:
 |----------|--------|:--------:|-------------------------------------------------------------------|
 | `path` | list of strings | yes | The keys that lead to the value, from the top of the file. Never empty. |
 | `value` | any TOML value but a date or time | one of these | The value, as written. |
-| `expression` | [expression](../variables.md#the-expression) | one of these | What gives the value. |
+| `expression` | [expression](../variables.md#the-expression) | one of these | What gives the value, with its type. |
+| `template` | [template string](../variables.md#templates) | one of these | What gives the value, as a string. |
+
+An assignment with none of `value`, `expression`, and `template`, or with more
+than one, is a load error.
 
 **A path is a list of literal keys** in every format. `["editor.formatOnSave"]`
 is one key with a dot in it; `["editor", "formatOnSave"]` is a key inside an
@@ -66,10 +77,17 @@ is written.
 
 **`expression`** is the text inside a `${...}`, without the braces, and keeps the
 type of its result: a list stays a list, and `8080` a number. It may give a
-string, number, boolean, list, or dictionary with string keys, but not null. It
-reads what a condition on the action reads, and `env`. In an included manifest,
-that is the [inclusion's](include-remote.md#data-for-one-inclusion) variables
-and data, and `env` only with
+string, number, boolean, list, or dictionary with string keys, but not null.
+
+**`template`** is text with `${...}` in it, and always gives a string: where
+`expression = "data.port"` assigns the number `8080`, `template = "${data.port}"`
+assigns `"8080"`. As in any template, `$${` writes a literal `${`. Each `${...}`
+must evaluate to a string, number, or boolean.
+
+An expression or template reads what a condition on the action reads, and `env`.
+In an included manifest, that is the
+[inclusion's](include-remote.md#data-for-one-inclusion) variables and data, and
+`env` only with
 [`allow-env-templates`](include-remote.md#templates-and-the-host-environment).
 It cannot read the file being edited.
 
@@ -89,8 +107,8 @@ no change for `after` triggers.
 
 With `trigger = "missing"`, only paths the file does not have are assigned, one
 by one, so you can change a value once it is there. `false`, `0`, an empty
-value, and `null` are there. An expression for a path that is there is not
-evaluated. [`--refresh-content`](../safety.md#refreshing-seeds) assigns every
+value, and `null` are there. An expression or template for a path that is there
+is not evaluated. [`--refresh-content`](../safety.md#refreshing-seeds) assigns every
 path that differs, as the other triggers do.
 
 If any value is to change, the file is a
@@ -104,9 +122,10 @@ replaced once. If any assignment fails, none is made. A
 [dry run](../cmdline.md#dry-run-behavior) does all of this but the writing.
 
 At `-v`, Batfiles lists the paths it assigns. Diagnostics may quote expressions
-as written in the manifest, so avoid putting secrets directly in expressions.
-Batfiles never prints evaluated assignment values, values an expression reads
-from the environment or data, or the contents of the destination file.
+and templates as written in the manifest, so avoid putting secrets directly in
+them. Batfiles never prints evaluated assignment values, values an expression or
+template reads from the environment or data, or the contents of the destination
+file.
 
 ## What is preserved
 
