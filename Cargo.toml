@@ -1,14 +1,28 @@
 [package]
 name = "batfiles"
 version = "0.3.1"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[workspace]
+members = ["crates/batfiles-format"]
+
+# What every package shares. Each keeps a version of its own.
+[workspace.package]
 edition = "2024"
 license = "MIT"
 authors = ["Adam Batkin <adam@batkin.net>"]
 repository = "https://github.com/abatkin/batfiles"
 rust-version = "1.94"
 
-[workspace]
-members = ["crates/batfiles-format"]
+# Dependencies more than one package declares. `batfiles-format` returns `toml`'s own error
+# type to `batfiles`, so the two must build against one version.
+[workspace.dependencies]
+serde = "1"
+toml = "1"
 
 [dependencies]
 # Reads manifest text.
@@ -18,8 +32,8 @@ batfiles-format = { path = "crates/batfiles-format" }
 clap = { version = "4.5", features = ["derive"] }
 
 # TOML document serialization.
-serde = { version = "1", features = ["derive"] }
-toml = "1"
+serde = { workspace = true, features = ["derive"] }
+toml.workspace = true
 toml_datetime = "1"
 
 # Error messages derived from variants.

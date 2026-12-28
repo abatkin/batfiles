@@ -129,8 +129,10 @@ on each machine stay with `filesystem/tomlfile.rs`.
 A separate package is justified when it owns one subject that needs nothing from
 `batfiles`, and the compiler should hold it to that: a package cannot import from
 one that depends on it, where a module can. Size, tidiness, and possible reuse
-are not reasons. A new package is unpublished, goes under `crates/`, and must
-also reach the image build in `tests/docker/`. The tasks, the filesystem check,
+are not reasons. A new package is unpublished, goes under `crates/`, inherits the
+root `Cargo.toml`'s `[workspace.package]` metadata and any dependency declared in
+`[workspace.dependencies]`, and must also reach the image build in
+`tests/docker/`. The tasks, the filesystem check,
 and the `dead_code` check already cover every member there.
 
 ### Layout
