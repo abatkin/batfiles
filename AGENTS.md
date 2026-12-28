@@ -5,9 +5,11 @@ symlink to this file.
 
 ## Project
 
-Batfiles is a Rust dotfiles manager: one Cargo package producing the `batfiles`
-binary. Its core dotfiles workflow is implemented and usable; potential additions
-are tracked in [enhancements](docs/contributing/enhancements.md).
+Batfiles is a Rust dotfiles manager: a Cargo workspace whose root package
+produces the `batfiles` binary. The unpublished `crates/batfiles-format` package
+reads manifest text for it. The core dotfiles workflow is implemented and usable;
+potential additions are tracked in
+[enhancements](docs/contributing/enhancements.md).
 [`docs/contributing/architecture.md`](docs/contributing/architecture.md) owns implementation
 design, including [source
 organization](docs/contributing/architecture.md#source-organization) and [test
@@ -85,7 +87,7 @@ Correctness and CI checks hold at every commit.
 `Taskfile.yml` is the single source of truth. CI runs the same entry point.
 
 - `task ci`: format, lint, test, documentation checks, dependency checks, debug and release builds.
-- `task test`: project test suite; arguments after `--` go to `cargo test`.
+- `task test`: every package's test suite; arguments after `--` go to `cargo test`.
 - `task test:docker`: the pristine-machine acceptance, in a container. Part of
   `task ci` and not of `task test`; a machine with no working container runtime
   says so and passes.
@@ -95,9 +97,10 @@ Correctness and CI checks hold at every commit.
   also approve a dialog. CI runs it on Windows. Linux's trust store is checked
   in `task test:docker`.
 - `task fmt`: formatting check.
-- `task lint`: clippy with warnings denied, including the Windows target,
-  `shellcheck` over the shell scripts, and PSScriptAnalyzer over the PowerShell
-  scripts where `pwsh` is installed, failing if `pwsh` cannot load it.
+- `task lint`: clippy over every package with warnings denied, including the
+  Windows target, `shellcheck` over the shell scripts, and PSScriptAnalyzer over
+  the PowerShell scripts where `pwsh` is installed, failing if `pwsh` cannot
+  load it.
 - `task docs:install`: install the pinned mdBook and lychee on Linux or macOS.
   The documentation tasks and `task test` run it first.
 - `task docs:check`: build and validate Markdown and HTML links.

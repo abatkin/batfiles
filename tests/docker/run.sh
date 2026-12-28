@@ -70,9 +70,9 @@ install -m 0644 "$root/dist/assemble.sh" "$root/dist/version.sh" "$root/dist/ins
     "$root/dist/install.ps1" \
     "$context/dist/"
 mkdir "$context/source"
-cp -R "$root/src" "$context/source/src"
+cp -R "$root/src" "$root/crates" "$context/source/"
 install -m 0644 "$root/Cargo.toml" "$root/Cargo.lock" "$root/rust-toolchain.toml" \
-    "$context/source/"
+    "$root/build.rs" "$context/source/"
 if [ -e "$binary" ]; then
     install -m 0755 "$binary" "$context/batfiles"
 else

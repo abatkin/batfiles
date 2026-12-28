@@ -13,9 +13,14 @@ use serde::de::DeserializeOwned;
 
 use crate::error::Error;
 
+/// Read one document's text, for a caller that parses it. A missing file is an error.
+pub(crate) fn read_text(path: &Path) -> Result<String, Error> {
+    fs::read_to_string(path).map_err(Error::reading(path))
+}
+
 /// Read and parse one document. A missing file is an error.
 pub(crate) fn read<T: DeserializeOwned>(path: &Path) -> Result<T, Error> {
-    let text = fs::read_to_string(path).map_err(Error::reading(path))?;
+    let text = read_text(path)?;
     toml::from_str(&text).map_err(|source| Error::Parse {
         path: path.to_path_buf(),
         source,
