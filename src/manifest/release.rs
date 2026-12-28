@@ -9,8 +9,8 @@ use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::DeclarationName;
-use super::check::{ManifestError, ValueRule, check_template_at};
-use super::diagnostic::Violation;
+use super::check::{ManifestErrorKind, ValueRule, check_template_at};
+use super::diagnostic::ManifestError;
 use crate::manifest::item::ItemId;
 use crate::manifest::template::TemplateString;
 
@@ -87,7 +87,7 @@ impl Release {
         &self,
         forges: &BTreeMap<ItemId, Forge>,
         record: &DeclarationName,
-    ) -> Result<(), Violation> {
+    ) -> Result<(), ManifestError> {
         let written = record.path().key("release");
         for (field, value, rule) in [
             ("repo", Some(&self.repo), ValueRule::GithubRepository),
@@ -108,7 +108,7 @@ impl Release {
         if self.asset.is_some() {
             for (field, value) in [("libc", &self.libc), ("glibc-min", &self.glibc_min)] {
                 if value.is_some() {
-                    return Err(ManifestError::HostFieldWithAsset {
+                    return Err(ManifestErrorKind::HostFieldWithAsset {
                         record: record.clone(),
                         field,
                     }
@@ -118,7 +118,7 @@ impl Release {
         }
         match &self.forge {
             Some(forge) if forge.as_str() != GITHUB && !forges.contains_key(forge) => {
-                Err(ManifestError::ForgeUndeclared {
+                Err(ManifestErrorKind::ForgeUndeclared {
                     record: record.clone(),
                     forge: forge.clone(),
                 }
@@ -155,16 +155,16 @@ impl Forge {
     /// Check that `id` is not the built-in forge's, that `origin` and `api` are release hosts,
     /// and that a forge sending credentials names `https://` for both, with an `api` on the
     /// origin's host and port or on a [trusted](TRUSTED_API_HOSTS) API host for it.
-    pub fn validate(&self, id: &ItemId) -> Result<(), Violation> {
+    pub fn validate(&self, id: &ItemId) -> Result<(), ManifestError> {
         let record = DeclarationName::Forge(id.clone());
         if id.as_str() == GITHUB {
-            return Err(ManifestError::ForgeReserved.between_fields([record.path()]));
+            return Err(ManifestErrorKind::ForgeReserved.between_fields([record.path()]));
         }
         for (field, value) in [("origin", &self.origin), ("api", &self.api)] {
             let rule = ValueRule::ReleaseHost;
             let place = record.path().key(field);
             if let Err(source) = rule.check(value) {
-                return Err(ManifestError::Value {
+                return Err(ManifestErrorKind::Value {
                     record,
                     field,
                     value: value.clone(),
@@ -177,12 +177,14 @@ impl Forge {
                     .get(..8)
                     .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
             {
-                return Err(ManifestError::ForgeCredentialsNotHttps { record, field }.at(place));
+                return Err(
+                    ManifestErrorKind::ForgeCredentialsNotHttps { record, field }.at(place),
+                );
             }
         }
         if self.credentials == Credentials::Git && !api_trusted(&self.origin, &self.api) {
             let place = record.path().key("api");
-            return Err(ManifestError::ForgeCredentialsElsewhere { record }.at(place));
+            return Err(ManifestErrorKind::ForgeCredentialsElsewhere { record }.at(place));
         }
         Ok(())
     }

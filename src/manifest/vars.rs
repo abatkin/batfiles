@@ -8,9 +8,9 @@ use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::DeclarationName;
-use super::check::ManifestError;
+use super::check::ManifestErrorKind;
 use super::condition::Condition;
-use super::diagnostic::Violation;
+use super::diagnostic::ManifestError;
 use super::duration::FriendlyDuration;
 use super::template::TemplateString;
 use super::trigger::RunCommand;
@@ -55,7 +55,7 @@ pub(super) enum VarFields {
 impl VarFields {
     /// The declaration of the variable `name`, refusing a table that is neither a dynamic
     /// declaration nor a list of cases, or that mixes the two.
-    pub fn into_spec(self, name: &VarName) -> Result<VarSpec, Violation> {
+    pub fn into_spec(self, name: &VarName) -> Result<VarSpec, ManifestError> {
         match self {
             Self::Static(value) => Ok(VarSpec::Static(value)),
             Self::Table(fields) => fields.into_var(name),
@@ -139,7 +139,7 @@ struct DynamicFields {
 
 impl DeclarationFields {
     /// Decide whether the table of the variable `name` lists cases or is a dynamic declaration.
-    fn into_var(self, name: &VarName) -> Result<VarSpec, Violation> {
+    fn into_var(self, name: &VarName) -> Result<VarSpec, ManifestError> {
         let record = DeclarationName::Var(name.clone());
         let dynamic = DynamicFields {
             command: self.command,
@@ -149,16 +149,18 @@ impl DeclarationFields {
         };
         let Some(cases) = self.cases else {
             return dynamic
-                .into_spec(record, |record| ManifestError::VariableUnsourced { record })
+                .into_spec(record, |record| ManifestErrorKind::VariableUnsourced {
+                    record,
+                })
                 .map(VarSpec::Dynamic);
         };
         let path = record.path();
         if let Some(field) = dynamic.first_present() {
-            return Err(ManifestError::FieldBesideCases { record, field }
+            return Err(ManifestErrorKind::FieldBesideCases { record, field }
                 .between_fields(["cases", field].map(|field| path.clone().key(field))));
         }
         if cases.is_empty() {
-            return Err(ManifestError::CasesEmpty { record }.at(path.key("cases")));
+            return Err(ManifestErrorKind::CasesEmpty { record }.at(path.key("cases")));
         }
         let last = cases.len();
         cases
@@ -168,7 +170,7 @@ impl DeclarationFields {
                 let case = index + 1;
                 if fields.when.is_none() && case < last {
                     let record = record.clone();
-                    return Err(ManifestError::CaseHidesLater { record, case }
+                    return Err(ManifestErrorKind::CaseHidesLater { record, case }
                         .at(path.clone().key("cases").index(index)));
                 }
                 fields.into_spec(DeclarationName::VarCase {
@@ -184,7 +186,7 @@ impl DeclarationFields {
 impl CaseFields {
     /// Decide what the case `record` makes its variable: exactly one of `value` or `command`,
     /// with only that kind's fields.
-    fn into_spec(self, record: DeclarationName) -> Result<CaseSpec, Violation> {
+    fn into_spec(self, record: DeclarationName) -> Result<CaseSpec, ManifestError> {
         let dynamic = DynamicFields {
             command: self.command,
             capture: self.capture,
@@ -195,13 +197,13 @@ impl CaseFields {
             Some(value) => {
                 if let Some(field) = dynamic.first_present() {
                     let path = record.path();
-                    return Err(ManifestError::FieldBesideValue { record, field }
+                    return Err(ManifestErrorKind::FieldBesideValue { record, field }
                         .between_fields(["value", field].map(|field| path.clone().key(field))));
                 }
                 CasePayload::Value(value)
             }
             None => CasePayload::Dynamic(
-                dynamic.into_spec(record, |record| ManifestError::CaseUnsourced { record })?,
+                dynamic.into_spec(record, |record| ManifestErrorKind::CaseUnsourced { record })?,
             ),
         };
         Ok(CaseSpec {
@@ -229,8 +231,8 @@ impl DynamicFields {
     fn into_spec(
         self,
         record: DeclarationName,
-        unsourced: impl FnOnce(DeclarationName) -> ManifestError,
-    ) -> Result<DynamicVarSpec, Violation> {
+        unsourced: impl FnOnce(DeclarationName) -> ManifestErrorKind,
+    ) -> Result<DynamicVarSpec, ManifestError> {
         let path = record.path();
         let Some(command) = self.command else {
             return Err(unsourced(record).at(path));
@@ -240,7 +242,7 @@ impl DynamicFields {
             .is_some_and(|value| value.get().is_zero())
         {
             return Err(
-                ManifestError::CaptureTimeoutZero { record }.at(path.key("command-timeout"))
+                ManifestErrorKind::CaptureTimeoutZero { record }.at(path.key("command-timeout"))
             );
         }
         Ok(DynamicVarSpec {

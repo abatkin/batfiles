@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use batfiles_format::{Comments, Kind, Line, List, Table, Value};
+use batfiles_format::{Comments, Content, Line, List, Table, Value};
 
 use super::*;
 
@@ -23,7 +23,7 @@ fn built(document: &Document) -> String {
     match Manifest::from_document(document, ReadAs::Leaf) {
         Ok(manifest) => format!("{manifest:#?}"),
         Err(Refusal::Schema(error)) => panic!("{error}"),
-        Err(Refusal::Violation(violation)) => panic!("{violation}"),
+        Err(Refusal::Invalid(error)) => panic!("{error}"),
     }
 }
 
@@ -31,9 +31,9 @@ fn built(document: &Document) -> String {
 fn write(document: &Document) -> String {
     let mut text = String::new();
     for section in &document.sections.entries {
-        match &section.value.kind {
-            Kind::Data(data) => text.push_str(data.text()),
-            Kind::List(records) => {
+        match &section.value.content {
+            Content::Data(data) => text.push_str(data.text()),
+            Content::List(records) => {
                 for record in &records.items {
                     write_record(&mut text, &format!("[[{}]]", section.key), record);
                 }
@@ -41,12 +41,12 @@ fn write(document: &Document) -> String {
             _ => write_record(&mut text, &format!("[{}]", section.key), &section.value),
         }
     }
-    write_lines(&mut text, &document.closing);
+    write_lines(&mut text, &document.sections.closing);
     text
 }
 
 fn write_record(text: &mut String, header: &str, record: &Value) {
-    let Kind::Table(table) = &record.kind else {
+    let Content::Table(table) = &record.content else {
         panic!("a table");
     };
     write_lines(text, &record.comments.above);
@@ -79,23 +79,23 @@ fn key(key: &str) -> String {
 }
 
 fn inline(value: &Value) -> String {
-    let (open, close, items, closing): (_, _, Vec<(String, &Value)>, _) = match &value.kind {
-        Kind::String(text) => return toml::Value::String(text.clone()).to_string(),
-        Kind::Integer(integer) => return integer.to_string(),
-        Kind::Float(float) => return format!("{float:?}"),
-        Kind::Boolean(boolean) => return boolean.to_string(),
-        Kind::Datetime(datetime) => return datetime.to_string(),
-        Kind::List(List { items, closing }) => {
+    let (open, close, items, closing): (_, _, Vec<(String, &Value)>, _) = match &value.content {
+        Content::String(text) => return toml::Value::String(text.clone()).to_string(),
+        Content::Integer(integer) => return integer.to_string(),
+        Content::Float(float) => return format!("{float:?}"),
+        Content::Boolean(boolean) => return boolean.to_string(),
+        Content::Datetime(datetime) => return datetime.to_string(),
+        Content::List(List { items, closing }) => {
             let items = items.iter().map(|item| (String::new(), item));
             ('[', ']', items.collect(), closing)
         }
-        Kind::Table(Table { entries, closing }) => {
+        Content::Table(Table { entries, closing }) => {
             let fields = entries
                 .iter()
                 .map(|entry| (format!("{} = ", key(&entry.key)), &entry.value));
             ('{', '}', fields.collect(), closing)
         }
-        Kind::Data(_) => panic!("data is only a section"),
+        Content::Data(_) => panic!("data is only a section"),
     };
     // One item to a line, so that a comment beside one cannot swallow the next.
     let mut text = format!("{open}\n");
@@ -155,7 +155,7 @@ fn an_edited_document_is_built_and_written_alike_and_keeps_its_comments() {
     let template = document
         .get_mut(&path("actions.1.values.1.template"))
         .expect("the template");
-    template.kind = Kind::String("${work} again".to_owned());
+    template.content = Content::String("${work} again".to_owned());
 
     let written = write(&document);
     let read = self::document(&written);
@@ -217,13 +217,13 @@ fn an_assignment_with_two_sources_is_kept_by_the_document_and_refused_by_the_man
     let written = write(&document(text));
     let read = document(&written);
     assert_eq!(write(&read), written);
-    for (field, kind) in [
-        ("value", Kind::Integer(1)),
-        ("template", Kind::String("x".to_owned())),
+    for (field, content) in [
+        ("value", Content::Integer(1)),
+        ("template", Content::String("x".to_owned())),
     ] {
         let mut read = read.clone();
         let value = read.get_mut(&path("actions.0.values.0").key(field));
-        assert_eq!(value.expect(field).kind, kind);
+        assert_eq!(value.expect(field).content, content);
     }
     assert_eq!(
         located(text),

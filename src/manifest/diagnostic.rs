@@ -9,38 +9,39 @@ use batfiles_format::{Document, FieldPath, Part, ReadError, SyntaxError};
 use thiserror::Error;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::check::ManifestError;
+use super::check::ManifestErrorKind;
 use super::condition::{Position, escape_controls};
 
-/// A broken rule and the fields that break it.
+/// A rule the manifest breaks, and the fields that break it. A [`Document`] turns those into a
+/// [`ManifestLocation`].
 #[derive(Debug, Error)]
-#[error("{error}")]
-pub(crate) struct Violation {
+#[error("{kind}")]
+pub(crate) struct ManifestError {
     /// Boxed to keep a check's result small.
-    pub error: Box<ManifestError>,
+    pub kind: Box<ManifestErrorKind>,
     /// The bad value or the record that lacks one, or everything in conflict, in any order.
     paths: Vec<FieldPath>,
     part: Part,
 }
 
-impl ManifestError {
+impl ManifestErrorKind {
     /// This error about the value at `path`, or about the record there if a field is missing.
-    pub(super) fn at(self, path: FieldPath) -> Violation {
+    pub(super) fn at(self, path: FieldPath) -> ManifestError {
         self.between_values([path])
     }
 
     /// This error about several values, such as an ID used twice.
-    pub(super) fn between_values(self, paths: impl Into<Vec<FieldPath>>) -> Violation {
-        Violation {
-            error: Box::new(self),
+    pub(super) fn between_values(self, paths: impl Into<Vec<FieldPath>>) -> ManifestError {
+        ManifestError {
+            kind: Box::new(self),
             paths: paths.into(),
             part: Part::Value,
         }
     }
 
     /// This error about several fields that cannot be written together, whatever their values.
-    pub(super) fn between_fields(self, paths: impl Into<Vec<FieldPath>>) -> Violation {
-        Violation {
+    pub(super) fn between_fields(self, paths: impl Into<Vec<FieldPath>>) -> ManifestError {
+        ManifestError {
             part: Part::Key,
             ..self.between_values(paths)
         }
@@ -52,13 +53,16 @@ impl ManifestError {
 pub(crate) enum LoadError {
     /// The text is not TOML, or its values are not a manifest's.
     #[error("{message}")]
-    Malformed { message: String, place: Place },
+    Malformed {
+        message: String,
+        location: ManifestLocation,
+    },
 
     /// The manifest breaks a rule that its values' types cannot express.
-    #[error("{error}")]
+    #[error("{kind}")]
     Invalid {
-        error: Box<ManifestError>,
-        place: Place,
+        kind: Box<ManifestErrorKind>,
+        location: ManifestLocation,
     },
 }
 
@@ -68,20 +72,20 @@ impl LoadError {
     pub fn in_file(&self, path: &Path) -> String {
         let path = path.display();
         match self {
-            Self::Malformed { message, place } => {
+            Self::Malformed { message, location } => {
                 let message = escape_controls(message);
-                format!("invalid TOML in {path}:\nTOML parse error {place}\n{message}")
+                format!("invalid TOML in {path}:\nTOML parse error {location}\n{message}")
             }
-            Self::Invalid { error, place } => {
-                let error = escape_controls(&error.to_string());
-                format!("invalid configuration in {path}: {error}\n{place}")
+            Self::Invalid { kind, location } => {
+                let message = escape_controls(&kind.to_string());
+                format!("invalid configuration in {path}: {message}\n{location}")
             }
         }
     }
 
     pub(super) fn syntax(text: &str, error: SyntaxError) -> Self {
         Self::Malformed {
-            place: Place::new(text, &error.span, error.first.as_ref()),
+            location: ManifestLocation::new(text, &error.span, error.first.as_ref()),
             message: error.message,
         }
     }
@@ -89,50 +93,50 @@ impl LoadError {
     pub(super) fn schema(text: &str, document: &Document, error: &ReadError) -> Self {
         Self::Malformed {
             message: error.to_string(),
-            place: Place::new(text, &document.span(error.path(), error.part()), None),
+            location: ManifestLocation::new(text, &document.span(error.path(), error.part()), None),
         }
     }
 
-    pub(super) fn violation(text: &str, document: &Document, violation: Violation) -> Self {
-        let Violation { error, paths, part } = violation;
+    pub(super) fn invalid(text: &str, document: &Document, error: ManifestError) -> Self {
+        let ManifestError { kind, paths, part } = error;
         let mut spans: Vec<_> = paths.iter().map(|path| document.span(path, part)).collect();
         spans.sort_unstable_by_key(|span| span.start);
-        let place = match spans.as_slice() {
-            [] => Place::new(text, &(0..0), None),
-            [only] => Place::new(text, only, None),
-            [first, second, ..] => Place::new(text, second, Some(first)),
+        let location = match spans.as_slice() {
+            [] => ManifestLocation::new(text, &(0..0), None),
+            [only] => ManifestLocation::new(text, only, None),
+            [first, second, ..] => ManifestLocation::new(text, second, Some(first)),
         };
-        Self::Invalid { error, place }
+        Self::Invalid { kind, location }
     }
 }
 
-/// A place in a manifest, and that of the earlier declaration it conflicts with. Displays as
+/// A location in a manifest, and that of the earlier declaration it conflicts with. Displays as
 /// `at line L, column C`, then the line itself.
 #[derive(Debug)]
-pub(crate) struct Place {
+pub(crate) struct ManifestLocation {
     at: Position,
     first: Option<Position>,
-    excerpt: Excerpt,
+    excerpt: ManifestExcerpt,
 }
 
-impl Place {
+impl ManifestLocation {
     fn new(text: &str, span: &Range<usize>, first: Option<&Range<usize>>) -> Self {
         Self {
             at: position(text, span.start),
             first: first.map(|first| position(text, first.start)),
-            excerpt: Excerpt::of(text, span),
+            excerpt: ManifestExcerpt::of(text, span),
         }
     }
 }
 
-impl fmt::Display for Place {
+impl fmt::Display for ManifestLocation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Position { line, column } = self.at;
         write!(f, "at line {line}, column {column}")?;
         if let Some(Position { line, column }) = self.first {
             write!(f, " (first at line {line}, column {column})")?;
         }
-        let Excerpt { text, marker } = &self.excerpt;
+        let ManifestExcerpt { text, marker } = &self.excerpt;
         let number = line.to_string();
         let gutter = " ".repeat(number.len());
         write!(f, "\n{gutter} |\n{number} | {text}\n{gutter} | {marker}")
@@ -161,12 +165,12 @@ fn without_mark(text: &str) -> &str {
 /// The line an error is on, and carets that line up under the part it is about in a terminal,
 /// where a character can take two cells or none.
 #[derive(Debug)]
-struct Excerpt {
+struct ManifestExcerpt {
     text: String,
     marker: String,
 }
 
-impl Excerpt {
+impl ManifestExcerpt {
     /// The line where `span` starts.
     fn of(text: &str, span: &Range<usize>) -> Self {
         let start = character_at(text, span.start);

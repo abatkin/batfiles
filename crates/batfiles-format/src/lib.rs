@@ -9,7 +9,7 @@ mod path;
 mod read;
 mod toml;
 
-pub use document::{Comments, Data, Document, Entry, Kind, Line, List, Table, Value};
+pub use document::{Comments, Content, Data, Document, Entry, Line, List, Table, Value};
 pub use path::{FieldPath, Part, Step};
 pub use read::ReadError;
 pub use toml::SyntaxError;

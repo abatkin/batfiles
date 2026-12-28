@@ -13,23 +13,22 @@ use crate::toml::{self, SyntaxError};
 /// A manifest as written, valid or not. Every field may be edited but those of `[data]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
-    /// The sections, by name.
+    /// An entry for each section, whose key is the section's name.
     pub sections: Table,
-    /// The lines after the last record.
-    pub closing: Vec<Line>,
 }
 
 /// A value, with the comments that belong to the field, record, or list item it is the value of.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Value {
-    pub kind: Kind,
+    pub content: Content,
     pub comments: Comments,
     /// Where it was read from: a record's header, or the value itself. Editing leaves it.
     pub(crate) span: Option<Range<usize>>,
 }
 
+/// What a value is: text, a number, or the values within it.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Kind {
+pub enum Content {
     String(String),
     Integer(i64),
     Float(f64),
@@ -41,6 +40,7 @@ pub enum Kind {
     Data(Data),
 }
 
+/// Values with no keys: an array, or the records of a section such as `[[actions]]`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct List {
     pub items: Vec<Value>,
@@ -48,14 +48,17 @@ pub struct List {
     pub closing: Vec<Line>,
 }
 
-/// Fields in the order they were written, each key once.
+/// Keys and their values in the order they were written, each key once: the sections of a
+/// document, the fields of a record, or an inline table.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Table {
     pub entries: Vec<Entry>,
-    /// The lines between the last field and the closing brace.
+    /// The lines between the last field and the closing brace or, in a document's sections, after
+    /// the last record.
     pub closing: Vec<Line>,
 }
 
+/// One key of a [`Table`]: a section's name or a field's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub key: String,
@@ -115,14 +118,14 @@ impl Document {
             return None;
         };
         let start = self.sections.get_mut(section)?;
-        let value = rest
-            .iter()
-            .try_fold(start, |value, step| match (&mut value.kind, step) {
-                (Kind::Table(table), Step::Key(key)) => table.get_mut(key),
-                (Kind::List(list), Step::Index(index)) => list.items.get_mut(*index),
-                _ => None,
-            })?;
-        (!matches!(value.kind, Kind::Data(_))).then_some(value)
+        let value =
+            rest.iter()
+                .try_fold(start, |value, step| match (&mut value.content, step) {
+                    (Content::Table(table), Step::Key(key)) => table.get_mut(key),
+                    (Content::List(list), Step::Index(index)) => list.items.get_mut(*index),
+                    _ => None,
+                })?;
+        (!matches!(value.content, Content::Data(_))).then_some(value)
     }
 
     /// Where `part` of the field at `path` was read from, as a byte range of the text. A field
@@ -147,8 +150,8 @@ impl Document {
             };
             key_span = next_key;
             span = value.span.clone().unwrap_or(span);
-            fields = value.kind.as_table();
-            items = value.kind.as_list();
+            fields = value.content.as_table();
+            items = value.content.as_list();
         }
         match (part, key_span) {
             (Part::Key, Some(key_span)) => key_span,
@@ -157,7 +160,7 @@ impl Document {
     }
 }
 
-impl Kind {
+impl Content {
     /// The fields of a table, `[data]` included.
     pub fn as_table(&self) -> Option<&Table> {
         match self {

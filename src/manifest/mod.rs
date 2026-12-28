@@ -35,14 +35,14 @@ use crate::manifest::actions::Action;
 use crate::manifest::check::{check_conditions, check_included_source, check_var};
 use crate::manifest::data::DataTable;
 use crate::manifest::default_disabled::DefaultDisabled;
-use crate::manifest::diagnostic::{LoadError, Violation};
+use crate::manifest::diagnostic::{LoadError, ManifestError};
 use crate::manifest::item::{ItemAddress, ItemId, ItemKind};
 use crate::manifest::release::Forge;
 use crate::manifest::remote::Remote;
 use crate::manifest::vars::{VarFields, VarSpec};
 use crate::vars::name::VarName;
 
-use crate::manifest::check::ManifestError;
+use crate::manifest::check::ManifestErrorKind;
 
 /// What a manifest declares, as validation errors name it: a one-based position for actions, a
 /// bootstrap candidate's kind and address, a remote ID, or a variable name.
@@ -161,7 +161,7 @@ struct ManifestFields {
 /// Why a document is not a manifest.
 enum Refusal {
     Schema(ReadError),
-    Violation(Violation),
+    Invalid(ManifestError),
 }
 
 impl From<ReadError> for Refusal {
@@ -170,9 +170,9 @@ impl From<ReadError> for Refusal {
     }
 }
 
-impl From<Violation> for Refusal {
-    fn from(violation: Violation) -> Self {
-        Self::Violation(violation)
+impl From<ManifestError> for Refusal {
+    fn from(error: ManifestError) -> Self {
+        Self::Invalid(error)
     }
 }
 
@@ -203,7 +203,7 @@ impl Manifest {
         let document = Document::from_toml(text).map_err(|error| LoadError::syntax(text, error))?;
         Self::from_document(&document, read_as).map_err(|refusal| match refusal {
             Refusal::Schema(error) => LoadError::schema(text, &document, &error),
-            Refusal::Violation(violation) => LoadError::violation(text, &document, violation),
+            Refusal::Invalid(error) => LoadError::invalid(text, &document, error),
         })
     }
 
@@ -217,7 +217,7 @@ impl Manifest {
                 .vars
                 .into_iter()
                 .map(|(name, fields)| Ok((name.clone(), fields.into_spec(&name)?)))
-                .collect::<Result<_, Violation>>()?,
+                .collect::<Result<_, ManifestError>>()?,
             data: fields.data,
             default_disabled: fields.default_disabled,
         };
@@ -226,7 +226,7 @@ impl Manifest {
     }
 
     /// Apply per-record and cross-record validation for the manifest context.
-    fn validate(&self, read_as: ReadAs) -> Result<(), Violation> {
+    fn validate(&self, read_as: ReadAs) -> Result<(), ManifestError> {
         // Ignore included remotes and forges. Leaf remote IDs become directory names and must be
         // unique ignoring ASCII case.
         if let ReadAs::Leaf = read_as {
@@ -237,7 +237,7 @@ impl Manifest {
             for (id, remote) in &self.remotes {
                 remote.validate(id, &self.forges)?;
                 if let Some(one) = directories.insert(id.as_str().to_ascii_lowercase(), id) {
-                    return Err(ManifestError::RemotesShareOneDirectory {
+                    return Err(ManifestErrorKind::RemotesShareOneDirectory {
                         one: one.clone(),
                         other: id.clone(),
                     }
@@ -263,7 +263,7 @@ impl Manifest {
             if let Some(id) = action.id()
                 && let Some(first) = seen.insert(id, action_number)
             {
-                return Err(ManifestError::DuplicateActionId {
+                return Err(ManifestErrorKind::DuplicateActionId {
                     id: id.clone(),
                     first,
                     second: action_number,

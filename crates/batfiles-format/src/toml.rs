@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use toml_edit::{InlineTable, Item, Key, TableLike};
 
-use crate::document::{Comments, Data, Document, Entry, Kind, Line, List, Table, Value};
+use crate::document::{Comments, Content, Data, Document, Entry, Line, List, Table, Value};
 
 /// The section kept as text.
 const DATA: &str = "data";
@@ -85,10 +85,13 @@ fn with_repeats_renamed(text: &str, mut span: Range<usize>, name: &str) -> Optio
 
 /// `table`, or the first table at any depth in it, that has `key`.
 fn table_with<'t>(table: &'t Table, key: &str) -> Option<&'t Table> {
-    fn within<'t>(kind: &'t Kind, key: &str) -> Option<&'t Table> {
-        match kind {
-            Kind::List(list) => list.items.iter().find_map(|item| within(&item.kind, key)),
-            kind => table_with(kind.as_table()?, key),
+    fn within<'t>(content: &'t Content, key: &str) -> Option<&'t Table> {
+        match content {
+            Content::List(list) => list
+                .items
+                .iter()
+                .find_map(|item| within(&item.content, key)),
+            content => table_with(content.as_table()?, key),
         }
     }
     match table.entry(key) {
@@ -96,7 +99,7 @@ fn table_with<'t>(table: &'t Table, key: &str) -> Option<&'t Table> {
         None => table
             .entries
             .iter()
-            .find_map(|entry| within(&entry.value.kind, key)),
+            .find_map(|entry| within(&entry.value.content, key)),
     }
 }
 
@@ -104,20 +107,18 @@ fn convert(text: &str, parsed: &toml_edit::Document<&str>) -> Document {
     let trailing = parsed.trailing().span();
     let mut sections = table(text, parsed.as_table(), &Placed::Lines);
     if let Some(section) = sections.get_mut(DATA)
-        && let Kind::Table(table) = &mut section.kind
+        && let Content::Table(table) = &mut section.content
     {
         let end = trailing.as_ref().map_or(text.len(), |span| span.start);
         let table = without_comments(std::mem::take(table));
         section.comments = Comments::default();
-        section.kind = Kind::Data(Data {
+        section.content = Content::Data(Data {
             table,
             text: data_text(text, parsed.as_table(), end),
         });
     }
-    Document {
-        sections,
-        closing: whole_lines(trailing.map_or("", |span| &text[span])),
-    }
+    sections.closing = whole_lines(trailing.map_or("", |span| &text[span]));
+    Document { sections }
 }
 
 /// How the comments around the fields of a table are found.
@@ -155,8 +156,8 @@ fn first_offset(entry: &Entry) -> usize {
         .key_span
         .as_ref()
         .map_or(usize::MAX, |span| span.start);
-    match &entry.value.kind {
-        Kind::Table(table) => table.entries.iter().map(first_offset).fold(own, usize::min),
+    match &entry.value.content {
+        Content::Table(table) => table.entries.iter().map(first_offset).fold(own, usize::min),
         _ => own,
     }
 }
@@ -166,7 +167,7 @@ fn field(text: &str, key: &Key, item: &Item, placed: &Placed) -> Option<Value> {
         Item::None => return None,
         // The fields of a table written with dotted keys are placed as its own key is.
         Item::Value(toml_edit::Value::InlineTable(source)) if source.is_dotted() => Value {
-            kind: Kind::Table(table(text, source, placed)),
+            content: Content::Table(table(text, source, placed)),
             comments: Comments::default(),
             span: source.span(),
         },
@@ -184,7 +185,7 @@ fn field(text: &str, key: &Key, item: &Item, placed: &Placed) -> Option<Value> {
         }
         Item::Table(source) => header_table(text, source),
         Item::ArrayOfTables(source) => Value {
-            kind: Kind::List(List {
+            content: Content::List(List {
                 items: source
                     .iter()
                     .map(|table| header_table(text, table))
@@ -201,7 +202,7 @@ fn field(text: &str, key: &Key, item: &Item, placed: &Placed) -> Option<Value> {
 /// comments of its own.
 fn header_table(text: &str, source: &toml_edit::Table) -> Value {
     Value {
-        kind: Kind::Table(table(text, source, &Placed::Lines)),
+        content: Content::Table(table(text, source, &Placed::Lines)),
         comments: Comments {
             above: whole_lines(written(text, source.decor().prefix())),
             beside: comment(written(text, source.decor().suffix())),
@@ -213,12 +214,12 @@ fn header_table(text: &str, source: &toml_edit::Table) -> Value {
 fn value(text: &str, source: &toml_edit::Value, comments: Comments) -> Value {
     use toml_edit::Value as Source;
     let span = source.span();
-    let kind = match source {
-        Source::String(text) => Kind::String(text.value().clone()),
-        Source::Integer(integer) => Kind::Integer(*integer.value()),
-        Source::Float(float) => Kind::Float(*float.value()),
-        Source::Boolean(boolean) => Kind::Boolean(*boolean.value()),
-        Source::Datetime(datetime) => Kind::Datetime(*datetime.value()),
+    let content = match source {
+        Source::String(text) => Content::String(text.value().clone()),
+        Source::Integer(integer) => Content::Integer(*integer.value()),
+        Source::Float(float) => Content::Float(*float.value()),
+        Source::Boolean(boolean) => Content::Boolean(*boolean.value()),
+        Source::Datetime(datetime) => Content::Datetime(*datetime.value()),
         Source::Array(array) => {
             let starts: Vec<Range<usize>> =
                 array.iter().filter_map(toml_edit::Value::span).collect();
@@ -230,21 +231,21 @@ fn value(text: &str, source: &toml_edit::Value, comments: Comments) -> Value {
                     value(text, item, comments.remove(&start).unwrap_or_default())
                 })
                 .collect();
-            Kind::List(List { items, closing })
+            Content::List(List { items, closing })
         }
         Source::InlineTable(inline) => {
             let mut fields = Vec::new();
             fields_between(inline, &mut fields);
             fields.sort_by_key(|field| field.start);
             let (comments, closing) = comments_between(text, span.as_ref(), &fields);
-            Kind::Table(Table {
+            Content::Table(Table {
                 closing,
                 ..table(text, inline, &Placed::Between(comments))
             })
         }
     };
     Value {
-        kind,
+        content,
         comments,
         span,
     }
@@ -416,12 +417,12 @@ fn statements_of(
 fn without_comments(mut table: Table) -> Table {
     fn clear(value: &mut Value) {
         value.comments = Comments::default();
-        match &mut value.kind {
-            Kind::List(list) => {
+        match &mut value.content {
+            Content::List(list) => {
                 list.closing.clear();
                 list.items.iter_mut().for_each(clear);
             }
-            Kind::Table(table) => *table = without_comments(std::mem::take(table)),
+            Content::Table(table) => *table = without_comments(std::mem::take(table)),
             _ => {}
         }
     }

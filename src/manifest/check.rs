@@ -11,7 +11,7 @@ use thiserror::Error;
 use super::DeclarationName;
 use super::ReadAs;
 use super::actions::{EditConfigAction, IncludeRemoteAction, RunAction};
-use super::diagnostic::Violation;
+use super::diagnostic::ManifestError;
 use super::remote::Remote;
 use super::trigger::{AfterTarget, RunCommand, Trigger};
 use crate::manifest::assignment::{AssignmentSource, ConfigFormat, ConfigPath};
@@ -68,7 +68,7 @@ fn fields_written(fields: &[&str]) -> String {
 
 /// Manifest validation failures, including value and cross-record constraints.
 #[derive(Debug, Error)]
-pub(crate) enum ManifestError {
+pub(crate) enum ManifestErrorKind {
     #[error("action {second} repeats the id `{id}`, which action {first} already uses")]
     DuplicateActionId {
         id: ItemId,
@@ -654,7 +654,7 @@ pub(super) fn check_template(
     field: &'static str,
     rule: ValueRule,
     record: &DeclarationName,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     check_template_at(value, field, rule, record, || record.path().key(field))
 }
 
@@ -665,7 +665,7 @@ pub(super) fn check_template_at(
     rule: ValueRule,
     record: &DeclarationName,
     path: impl FnOnce() -> FieldPath,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     match template_problem(value, field, rule, record) {
         None => Ok(()),
         Some(error) => Err(error.at(path())),
@@ -678,13 +678,13 @@ fn template_problem(
     field: &'static str,
     rule: ValueRule,
     record: &DeclarationName,
-) -> Option<ManifestError> {
+) -> Option<ManifestErrorKind> {
     if let Err(error) = value.syntax() {
         return Some(syntax_error(record, field, error));
     }
     let literal = value.literal()?;
     let source = rule.check(literal).err()?;
-    Some(ManifestError::Value {
+    Some(ManifestErrorKind::Value {
         record: record.clone(),
         field,
         value: value.source().to_owned(),
@@ -698,18 +698,18 @@ fn template_problem(
 pub(super) fn check_edit(
     action: &EditConfigAction,
     record: &DeclarationName,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     if let (None, Some(dest)) = (action.format, action.dest.literal())
         && ConfigFormat::of(Path::new(dest)).is_none()
     {
-        return Err(ManifestError::FormatUnknown {
+        return Err(ManifestErrorKind::FormatUnknown {
             record: record.clone(),
             dest: action.dest.source().to_owned(),
         }
         .at(record.path().key("dest")));
     }
     if action.values.is_empty() {
-        return Err(ManifestError::NothingAssigned {
+        return Err(ManifestErrorKind::NothingAssigned {
             record: record.clone(),
         }
         .at(record.path().key("values")));
@@ -718,7 +718,7 @@ pub(super) fn check_edit(
     for (index, assignment) in action.values.iter().enumerate() {
         let path = &assignment.path;
         if path.keys().is_empty() {
-            return Err(ManifestError::AssignmentPathEmpty {
+            return Err(ManifestErrorKind::AssignmentPathEmpty {
                 record: record.clone(),
                 number: index + 1,
             }
@@ -731,7 +731,7 @@ pub(super) fn check_edit(
                     .iter()
                     .map(|field| assigned(index).key(field))
                     .collect();
-                let error = ManifestError::AssignmentSource {
+                let error = ManifestErrorKind::AssignmentSource {
                     record: record.clone(),
                     path: path.clone(),
                     written,
@@ -760,12 +760,12 @@ pub(super) fn check_edit(
                 false => continue,
             };
             let error = if outer == inner {
-                ManifestError::AssignmentRepeated {
+                ManifestErrorKind::AssignmentRepeated {
                     record: record.clone(),
                     path: path.clone(),
                 }
             } else {
-                ManifestError::AssignmentsOverlap {
+                ManifestErrorKind::AssignmentsOverlap {
                     record: record.clone(),
                     outer: outer.clone(),
                     inner: inner.clone(),
@@ -781,7 +781,7 @@ pub(super) fn check_edit(
 
 /// Check a `run` action: its command, directory, and environment parse, and its trigger is not
 /// `missing`.
-pub(super) fn check_run(action: &RunAction, record: &DeclarationName) -> Result<(), Violation> {
+pub(super) fn check_run(action: &RunAction, record: &DeclarationName) -> Result<(), ManifestError> {
     check_command(&action.command, record)?;
     check_optional_template(action.cwd.as_ref(), "cwd", ValueRule::Destination, record)?;
     for (name, value) in &action.env {
@@ -790,7 +790,7 @@ pub(super) fn check_run(action: &RunAction, record: &DeclarationName) -> Result<
         })?;
     }
     if let Trigger::Missing = action.trigger {
-        return Err(ManifestError::MissingTriggerOnRun {
+        return Err(ManifestErrorKind::MissingTriggerOnRun {
             record: record.clone(),
         }
         .at(record.path().key("trigger")));
@@ -799,7 +799,7 @@ pub(super) fn check_run(action: &RunAction, record: &DeclarationName) -> Result<
 }
 
 /// Check that every part of a `command` parses.
-fn check_command(command: &RunCommand, record: &DeclarationName) -> Result<(), Violation> {
+fn check_command(command: &RunCommand, record: &DeclarationName) -> Result<(), ManifestError> {
     command
         .parts()
         .iter()
@@ -821,16 +821,16 @@ pub(super) fn check_trigger(
     positions: &BTreeMap<&ItemId, usize>,
     remotes: &BTreeMap<ItemId, Remote>,
     read_as: ReadAs,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     let written = record.path().key("trigger");
     if let Trigger::EveryAndAfter = trigger {
-        return Err(ManifestError::EveryAndAfter {
+        return Err(ManifestErrorKind::EveryAndAfter {
             record: record.clone(),
         }
         .between_fields([written.clone().key("every"), written.key("after")]));
     }
     if trigger.keeps_state() && id.is_none() {
-        return Err(ManifestError::StatefulTriggerWithoutId {
+        return Err(ManifestErrorKind::StatefulTriggerWithoutId {
             record: record.clone(),
             trigger: trigger.kind(),
         }
@@ -840,26 +840,26 @@ pub(super) fn check_trigger(
         return Ok(());
     };
     for (index, target) in targets.iter().enumerate() {
-        let refused = |error: ManifestError| {
+        let refused = |error: ManifestErrorKind| {
             // A target written on its own, without a list, is located at `after`.
             Err(error.at(written.clone().key("after").index(index)))
         };
         match target {
             AfterTarget::Action(target) if id == Some(target) => {
-                return refused(ManifestError::AfterTargetSelf {
+                return refused(ManifestErrorKind::AfterTargetSelf {
                     record: record.clone(),
                     target: target.clone(),
                 });
             }
             AfterTarget::Action(target) => match (positions.get(target), record) {
                 (None, _) => {
-                    return refused(ManifestError::AfterTargetUnknown {
+                    return refused(ManifestErrorKind::AfterTargetUnknown {
                         record: record.clone(),
                         target: target.clone(),
                     });
                 }
                 (Some(&at), DeclarationName::Action(number)) if at > *number => {
-                    return refused(ManifestError::AfterTargetLater {
+                    return refused(ManifestErrorKind::AfterTargetLater {
                         record: record.clone(),
                         target: target.clone(),
                         at,
@@ -869,13 +869,13 @@ pub(super) fn check_trigger(
             },
             AfterTarget::Remote(remote) => match read_as {
                 ReadAs::Included => {
-                    return refused(ManifestError::IncludedAfterNamesRemote {
+                    return refused(ManifestErrorKind::IncludedAfterNamesRemote {
                         record: record.clone(),
                         remote: remote.clone(),
                     });
                 }
                 ReadAs::Leaf if !remotes.contains_key(remote) => {
-                    return refused(ManifestError::AfterRemoteUndeclared {
+                    return refused(ManifestErrorKind::AfterRemoteUndeclared {
                         record: record.clone(),
                         remote: remote.clone(),
                     });
@@ -892,9 +892,9 @@ pub(super) fn check_conditions(
     when: Option<&Condition>,
     unless: Option<&Condition>,
     record: &DeclarationName,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     if when.is_some() && unless.is_some() {
-        return Err(ManifestError::BothConditions {
+        return Err(ManifestErrorKind::BothConditions {
             record: record.clone(),
         }
         .between_fields(["when", "unless"].map(|field| record.path().key(field))));
@@ -913,8 +913,8 @@ fn syntax_error(
     record: &DeclarationName,
     field: &'static str,
     error: &SyntaxError,
-) -> ManifestError {
-    ManifestError::Syntax {
+) -> ManifestErrorKind {
+    ManifestErrorKind::Syntax {
         record: record.clone(),
         field,
         source: Box::new(error.clone()),
@@ -927,7 +927,7 @@ pub(super) fn check_optional_template(
     field: &'static str,
     rule: ValueRule,
     record: &DeclarationName,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     value.map_or(Ok(()), |value| check_template(value, field, rule, record))
 }
 
@@ -957,39 +957,41 @@ pub(super) fn check_source(
     dest_field: &'static str,
     record: &DeclarationName,
     remotes: &BTreeMap<ItemId, Remote>,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     let path = written.path();
     // The string spelling has neither field, and is located whole.
     let source = || record.path().key(shape.field());
-    let bad_path = |error: ManifestError| Err(error.at(source().key("path")));
-    let bad_remote = |error: ManifestError| Err(error.at(source().key("remote")));
+    let bad_path = |error: ManifestErrorKind| Err(error.at(source().key("path")));
+    let bad_remote = |error: ManifestErrorKind| Err(error.at(source().key("remote")));
     // An empty path with a remote ID can name a whole file remote; a plain empty source cannot.
     if written.remote().is_none() && path.is_empty() {
-        return bad_path(ManifestError::SourceEmpty {
+        return bad_path(ManifestErrorKind::SourceEmpty {
             record: record.clone(),
         });
     }
     if let Some(Remote::File(_)) = written.remote().and_then(|id| remotes.get(id)) {
         return match (path.is_empty(), shape) {
-            (false, _) => bad_path(ManifestError::SourceInsideFileRemote {
+            (false, _) => bad_path(ManifestErrorKind::SourceInsideFileRemote {
                 record: record.clone(),
                 written: written.clone(),
             }),
-            (true, SourceShape::Directory) => bad_remote(ManifestError::SourceDirIsFileRemote {
-                record: record.clone(),
-                written: written.clone(),
-            }),
+            (true, SourceShape::Directory) => {
+                bad_remote(ManifestErrorKind::SourceDirIsFileRemote {
+                    record: record.clone(),
+                    written: written.clone(),
+                })
+            }
             (true, SourceShape::Any) => Ok(()),
         };
     }
     if path.starts_with(REMOTE_PREFIX) {
-        return bad_path(ManifestError::SourceStartsWithRemotePrefix {
+        return bad_path(ManifestErrorKind::SourceStartsWithRemotePrefix {
             record: record.clone(),
             written: written.clone(),
         });
     }
     if path == "~" || path.starts_with("~/") {
-        return bad_path(ManifestError::SourceInHome {
+        return bad_path(ManifestErrorKind::SourceInHome {
             record: record.clone(),
             field: shape.field(),
             dest_field,
@@ -997,21 +999,21 @@ pub(super) fn check_source(
         });
     }
     if is_anchored(Path::new(path)) {
-        return bad_path(ManifestError::SourceNotRelative {
+        return bad_path(ManifestErrorKind::SourceNotRelative {
             record: record.clone(),
             written: written.clone(),
         });
     }
     match depth_within_tree(path) {
         None => {
-            return bad_path(ManifestError::SourceOutsideTree {
+            return bad_path(ManifestErrorKind::SourceOutsideTree {
                 record: record.clone(),
                 written: written.clone(),
             });
         }
         // `.` and paths such as `shell/..` resolve to the tree root.
         Some(0) => {
-            return bad_path(ManifestError::SourceIsWholeTree {
+            return bad_path(ManifestErrorKind::SourceIsWholeTree {
                 record: record.clone(),
                 written: written.clone(),
             });
@@ -1021,7 +1023,7 @@ pub(super) fn check_source(
     if let Some(id) = written.remote()
         && !remotes.contains_key(id)
     {
-        return bad_remote(ManifestError::SourceRemoteUndeclared {
+        return bad_remote(ManifestErrorKind::SourceRemoteUndeclared {
             record: record.clone(),
             written: written.clone(),
         });
@@ -1034,15 +1036,15 @@ pub(super) fn check_inclusion_remote(
     remote: &ItemId,
     record: &DeclarationName,
     remotes: &BTreeMap<ItemId, Remote>,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     let error = match remotes.get(remote) {
         Some(Remote::Git(_)) => return Ok(()),
-        Some(other) => ManifestError::InclusionRemoteNotGit {
+        Some(other) => ManifestErrorKind::InclusionRemoteNotGit {
             record: record.clone(),
             remote: remote.clone(),
             kind: other.kind(),
         },
-        None => ManifestError::InclusionRemoteUndeclared {
+        None => ManifestErrorKind::InclusionRemoteUndeclared {
             record: record.clone(),
             remote: remote.clone(),
         },
@@ -1054,10 +1056,10 @@ pub(super) fn check_inclusion_remote(
 pub(super) fn check_inclusion_vars(
     action: &IncludeRemoteAction,
     record: &DeclarationName,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     for (name, value) in &action.vars {
         value.syntax().map_err(|error| {
-            ManifestError::OverrideSyntax {
+            ManifestErrorKind::OverrideSyntax {
                 record: record.clone(),
                 name: name.clone(),
                 source: Box::new(error.clone()),
@@ -1073,19 +1075,19 @@ pub(super) fn check_inclusion_vars(
 pub(super) fn check_inclusion_data(
     action: &IncludeRemoteAction,
     record: &DeclarationName,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     let passed = |index: usize| record.path().key("pass-data").index(index);
     let mut seen = BTreeMap::new();
     for (index, key) in action.pass_data.iter().enumerate() {
         if let Some(first) = seen.insert(key, index) {
-            return Err(ManifestError::PassDataRepeated {
+            return Err(ManifestErrorKind::PassDataRepeated {
                 record: record.clone(),
                 key: key.clone(),
             }
             .between_values([passed(first), passed(index)]));
         }
         if action.data.contains(key) {
-            return Err(ManifestError::PassDataOverlaps {
+            return Err(ManifestErrorKind::PassDataOverlaps {
                 record: record.clone(),
                 key: key.clone(),
             }
@@ -1100,7 +1102,7 @@ pub(super) fn check_inclusion_data(
 pub(super) fn check_inclusion_filters(
     action: &IncludeRemoteAction,
     record: &DeclarationName,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     // A diagnostic names the conflicting pair in this order.
     let selectors = [
         ("install-actions", action.install_actions.is_some()),
@@ -1117,7 +1119,7 @@ pub(super) fn check_inclusion_filters(
     };
     match conflict {
         None => Ok(()),
-        Some((one, other)) => Err(ManifestError::InclusionFiltersConflict {
+        Some((one, other)) => Err(ManifestErrorKind::InclusionFiltersConflict {
             record: record.clone(),
             one,
             other,
@@ -1133,11 +1135,11 @@ pub(super) fn check_included_source(
     written: &RepoPath,
     field: &'static str,
     record: &DeclarationName,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     if written.remote().is_none() {
         Ok(())
     } else {
-        Err(ManifestError::IncludedSourceNamesRemote {
+        Err(ManifestErrorKind::IncludedSourceNamesRemote {
             record: record.clone(),
             written: written.clone(),
         }
@@ -1267,7 +1269,7 @@ fn is_host(host: &str) -> bool {
 /// Check a `[vars]` entry: every template and guard in it parses, and each literal template
 /// satisfies its field's rule. A templated field is checked when it is evaluated. Every case is
 /// checked, whatever its guard would decide.
-pub(super) fn check_var(spec: &VarSpec, name: &VarName) -> Result<(), Violation> {
+pub(super) fn check_var(spec: &VarSpec, name: &VarName) -> Result<(), ManifestError> {
     let record = DeclarationName::Var(name.clone());
     match spec {
         VarSpec::Static(value) => check_template(value, "value", ValueRule::Text, &record),
@@ -1292,7 +1294,7 @@ pub(super) fn check_var(spec: &VarSpec, name: &VarName) -> Result<(), Violation>
 pub(super) fn check_archive_root(
     archive_root: Option<&str>,
     record: &DeclarationName,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     let Some(value) = archive_root else {
         return Ok(());
     };
@@ -1302,7 +1304,7 @@ pub(super) fn check_archive_root(
     if names_a_path_inside_an_archive(value) {
         Ok(())
     } else {
-        Err(ManifestError::ArchiveRootNotInside {
+        Err(ManifestErrorKind::ArchiveRootNotInside {
             record: record.clone(),
             value: value.to_owned(),
         }
@@ -1315,10 +1317,10 @@ pub(super) fn check_child_filter(
     field: &'static str,
     filter: Option<&GlobFilter>,
     record: &DeclarationName,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     match filter.and_then(GlobFilter::first_nested) {
         None => Ok(()),
-        Some((index, pattern)) => Err(ManifestError::ChildFilterNested {
+        Some((index, pattern)) => Err(ManifestErrorKind::ChildFilterNested {
             record: record.clone(),
             field,
             pattern: pattern.as_str().to_owned(),

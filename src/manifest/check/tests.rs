@@ -30,7 +30,7 @@ fn local(source: &str) -> RepoPath {
     RepoPath::local(source.to_owned())
 }
 
-fn source_error(source: &str) -> ManifestError {
+fn source_error(source: &str) -> ManifestErrorKind {
     let refused = check_source(
         &local(source),
         SourceShape::Any,
@@ -39,7 +39,7 @@ fn source_error(source: &str) -> ManifestError {
         &declaring(&[]),
     )
     .expect_err("expected the source to be refused");
-    *refused.error
+    *refused.kind
 }
 
 #[test]
@@ -81,7 +81,8 @@ fn a_source_may_not_leave_its_repository() {
         assert!(
             matches!(
                 source_error(escaping),
-                ManifestError::SourceNotRelative { .. } | ManifestError::SourceOutsideTree { .. }
+                ManifestErrorKind::SourceNotRelative { .. }
+                    | ManifestErrorKind::SourceOutsideTree { .. }
             ),
             "`{escaping}` was accepted"
         );
@@ -107,14 +108,14 @@ fn a_windows_rooted_or_drive_relative_source_is_refused() {
         assert!(
             matches!(
                 source_error(anchored),
-                ManifestError::SourceNotRelative { .. }
+                ManifestErrorKind::SourceNotRelative { .. }
             ),
             "`{anchored}` was accepted"
         );
     }
     assert!(matches!(
         source_error(r"C:\config"),
-        ManifestError::SourceNotRelative { .. }
+        ManifestErrorKind::SourceNotRelative { .. }
     ));
 }
 
@@ -122,11 +123,14 @@ fn a_windows_rooted_or_drive_relative_source_is_refused() {
 fn a_source_may_not_name_the_whole_repository() {
     assert!(matches!(
         source_error(""),
-        ManifestError::SourceEmpty { .. }
+        ManifestErrorKind::SourceEmpty { .. }
     ));
     for whole in [".", "./", "shell/.."] {
         assert!(
-            matches!(source_error(whole), ManifestError::SourceIsWholeTree { .. }),
+            matches!(
+                source_error(whole),
+                ManifestErrorKind::SourceIsWholeTree { .. }
+            ),
             "`{whole}` was not recognized as the whole repository"
         );
     }
@@ -140,7 +144,7 @@ fn remote_path(written: &str) -> RepoPath {
         .expect("the value that was just read")
 }
 
-fn remote_error(written: &str) -> ManifestError {
+fn remote_error(written: &str) -> ManifestErrorKind {
     let refused = check_source(
         &remote_path(written),
         SourceShape::Any,
@@ -149,7 +153,7 @@ fn remote_error(written: &str) -> ManifestError {
         &declaring(&["core"]),
     )
     .expect_err("expected the source to be refused");
-    *refused.error
+    *refused.kind
 }
 
 #[test]
@@ -191,8 +195,8 @@ fn a_source_may_only_name_a_remote_the_manifest_declares() {
     )
     .expect_err("expected an undeclared remote to be refused");
     assert!(matches!(
-        *refused.error,
-        ManifestError::SourceRemoteUndeclared { .. }
+        *refused.kind,
+        ManifestErrorKind::SourceRemoteUndeclared { .. }
     ));
     let message = refused.to_string();
     assert!(message.contains("does not declare"), "{message}");
@@ -211,9 +215,9 @@ fn a_path_that_breaks_a_rule_is_reported_as_that_rather_than_as_an_undeclared_re
             &declaring(&[])
         )
         .expect_err("expected the source to be refused")
-        .error
+        .kind
         .as_ref(),
-        ManifestError::SourceOutsideTree { .. }
+        ManifestErrorKind::SourceOutsideTree { .. }
     ));
 }
 
@@ -238,7 +242,7 @@ fn a_refused_remote_reference_names_the_remote_rather_than_the_repository() {
 fn a_path_within_a_remote_may_not_start_the_reference_over() {
     assert!(matches!(
         remote_error("@core/@other/zshrc"),
-        ManifestError::SourceStartsWithRemotePrefix { .. }
+        ManifestErrorKind::SourceStartsWithRemotePrefix { .. }
     ));
     let structured: BTreeMap<String, RepoPath> =
         toml::from_str("source = { remote = \"core\", path = \"@other/zshrc\" }\n")
@@ -252,9 +256,9 @@ fn a_path_within_a_remote_may_not_start_the_reference_over() {
             &declaring(&["core"])
         )
         .expect_err("expected the source to be refused")
-        .error
+        .kind
         .as_ref(),
-        ManifestError::SourceStartsWithRemotePrefix { .. }
+        ManifestErrorKind::SourceStartsWithRemotePrefix { .. }
     ));
 }
 
@@ -328,7 +332,7 @@ fn an_inclusion_may_only_name_a_remote_the_manifest_declares() {
 }
 
 /// Parse and validate an inclusion's filters.
-fn filters(written: &str) -> Result<(), Violation> {
+fn filters(written: &str) -> Result<(), ManifestError> {
     let action: IncludeRemoteAction =
         toml::from_str(&format!("id = \"corp\"\nremote = \"core\"\n{written}"))
             .expect("the record should parse");
@@ -685,9 +689,9 @@ fn an_archive_root_that_could_match_no_entry_is_refused_as_written() {
             matches!(
                 check_archive_root(Some(refused), &record())
                     .expect_err("expected the archive root to be refused")
-                    .error
+                    .kind
                     .as_ref(),
-                ManifestError::ArchiveRootNotInside { .. }
+                ManifestErrorKind::ArchiveRootNotInside { .. }
             ),
             "`{refused}` was accepted"
         );

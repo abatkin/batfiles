@@ -25,8 +25,8 @@ fn at(document: &Document, written: &str) -> Value {
         .clone()
 }
 
-fn keys(kind: &Kind) -> Vec<&str> {
-    let table = kind.as_table().expect("a table");
+fn keys(content: &Content) -> Vec<&str> {
+    let table = content.as_table().expect("a table");
     table
         .entries
         .iter()
@@ -69,22 +69,22 @@ trigger.every = "1h" # beside every
 fn values_keep_their_types_and_written_order() {
     let document = document("z = 1\na = [1.5, true, 2026-01-02]\nm = { y = 'x', b = -3 }\n");
     assert_eq!(
-        keys(&Kind::Table(document.sections.clone())),
+        keys(&Content::Table(document.sections.clone())),
         ["z", "a", "m"]
     );
-    assert_eq!(at(&document, "z").kind, Kind::Integer(1));
-    assert_eq!(at(&document, "a.0").kind, Kind::Float(1.5));
-    assert_eq!(at(&document, "a.1").kind, Kind::Boolean(true));
-    assert!(matches!(at(&document, "a.2").kind, Kind::Datetime(_)));
-    assert_eq!(at(&document, "m.b").kind, Kind::Integer(-3));
-    assert_eq!(keys(&at(&document, "m").kind), ["y", "b"]);
+    assert_eq!(at(&document, "z").content, Content::Integer(1));
+    assert_eq!(at(&document, "a.0").content, Content::Float(1.5));
+    assert_eq!(at(&document, "a.1").content, Content::Boolean(true));
+    assert!(matches!(at(&document, "a.2").content, Content::Datetime(_)));
+    assert_eq!(at(&document, "m.b").content, Content::Integer(-3));
+    assert_eq!(keys(&at(&document, "m").content), ["y", "b"]);
 }
 
 #[test]
 fn a_table_written_after_its_subtable_keeps_its_place() {
     let document = document("[b.c]\nx = 1\n[a]\n[b]\ny = 2\n[b.a]\n");
-    assert_eq!(keys(&Kind::Table(document.sections.clone())), ["b", "a"]);
-    assert_eq!(keys(&at(&document, "b").kind), ["c", "y", "a"]);
+    assert_eq!(keys(&Content::Table(document.sections.clone())), ["b", "a"]);
+    assert_eq!(keys(&at(&document, "b").content), ["c", "y", "a"]);
 }
 
 #[test]
@@ -122,9 +122,12 @@ fn comments_and_blank_lines_stay_with_what_they_are_written_by() {
         assert_eq!(at(&document, written).comments, expected, "{written}");
     }
     let command = at(&document, "actions.0.command");
-    let command = command.kind.as_list().expect("a list");
+    let command = command.content.as_list().expect("a list");
     assert_eq!(command.closing, [note("# after the items")]);
-    assert_eq!(document.closing, [Line::Blank, note("# at the end")]);
+    assert_eq!(
+        document.sections.closing,
+        [Line::Blank, note("# at the end")]
+    );
 }
 
 #[test]
@@ -141,7 +144,7 @@ fn comments_between_braces_go_with_the_field_beside_or_below_them() {
     );
     let beside = at(&document, "t.b").comments.beside;
     assert_eq!(beside.as_deref(), Some("# beside b"));
-    let table = at(&document, "t").kind;
+    let table = at(&document, "t").content;
     assert_eq!(table.as_table().expect("a table").closing, [note("# last")]);
 }
 
@@ -173,14 +176,14 @@ fn a_field_is_located_by_its_path() {
 fn a_nested_field_can_be_edited_and_removed() {
     let mut document = document(DOCUMENT);
     let trigger = document.get_mut(&path("actions.1.trigger")).expect("there");
-    let Kind::Table(trigger) = &mut trigger.kind else {
+    let Content::Table(trigger) = &mut trigger.content else {
         panic!("a table");
     };
-    trigger.get_mut("after").expect("there").kind = Kind::String("b".to_owned());
+    trigger.get_mut("after").expect("there").content = Content::String("b".to_owned());
     trigger.entries.remove(1);
     assert_eq!(
-        at(&document, "actions.1.trigger.after").kind,
-        Kind::String("b".to_owned())
+        at(&document, "actions.1.trigger.after").content,
+        Content::String("b".to_owned())
     );
     assert_eq!(document.get_mut(&path("actions.1.trigger.every")), None);
     assert_eq!(document.get_mut(&path("actions.2")), None);
@@ -225,7 +228,7 @@ fn data_keeps_its_own_text_without_what_is_written_between_its_parts() {
     let mut document = document(SCATTERED);
     let data = |document: &Document| {
         let data = document.sections.get("data").expect("data");
-        let Kind::Data(data) = &data.kind else {
+        let Content::Data(data) = &data.content else {
             panic!("the data section");
         };
         data.clone()
@@ -256,11 +259,14 @@ all = { x = [1, 2] }
     assert_eq!(again.text(), read.text());
     for data in [read, again] {
         assert_eq!(
-            keys(&Kind::Data(data)),
+            keys(&Content::Data(data)),
             ["a", "b", "nested", "list", "last"]
         );
     }
-    assert_eq!(document.closing, [Line::Blank, note("# at the end")]);
+    assert_eq!(
+        document.sections.closing,
+        [Line::Blank, note("# at the end")]
+    );
 
     let span = document.span(&path("data.last.of.all.x.1"), Part::Value);
     assert_eq!(&SCATTERED[span], "2");

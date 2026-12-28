@@ -11,7 +11,7 @@ use serde::de::{
 use serde::{Deserialize, forward_to_deserialize_any};
 use toml_datetime::de::DatetimeDeserializer;
 
-use crate::document::{Entry, Kind, Table, Value};
+use crate::document::{Content, Entry, Table, Value};
 use crate::path::{FieldPath, Part, Step};
 
 /// The field that says which variant of an enum a table is.
@@ -89,16 +89,16 @@ impl<'de> Deserializer<'de> for ValueReader<'de> {
     type Error = ReadError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
-        match &self.0.kind {
-            Kind::String(text) => visitor.visit_borrowed_str(text),
-            Kind::Integer(integer) => visitor.visit_i64(*integer),
-            Kind::Float(float) => visitor.visit_f64(*float),
-            Kind::Boolean(boolean) => visitor.visit_bool(*boolean),
-            Kind::Datetime(datetime) => visitor.visit_map(DatetimeDeserializer::new(*datetime)),
-            Kind::List(list) => visitor.visit_seq(Items {
+        match &self.0.content {
+            Content::String(text) => visitor.visit_borrowed_str(text),
+            Content::Integer(integer) => visitor.visit_i64(*integer),
+            Content::Float(float) => visitor.visit_f64(*float),
+            Content::Boolean(boolean) => visitor.visit_bool(*boolean),
+            Content::Datetime(datetime) => visitor.visit_map(DatetimeDeserializer::new(*datetime)),
+            Content::List(list) => visitor.visit_seq(Items {
                 items: list.items.iter().enumerate(),
             }),
-            Kind::Table(_) | Kind::Data(_) => match self.0.kind.as_table() {
+            Content::Table(_) | Content::Data(_) => match self.0.content.as_table() {
                 Some(table) => visitor.visit_map(Fields::of(table, false)),
                 None => visitor.visit_unit(),
             },
@@ -123,9 +123,9 @@ impl<'de> Deserializer<'de> for ValueReader<'de> {
         variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, ReadError> {
-        match &self.0.kind {
-            Kind::String(text) => visitor.visit_enum(Named(text)),
-            Kind::Table(table) => visitor.visit_enum(Tagged { table, variants }),
+        match &self.0.content {
+            Content::String(text) => visitor.visit_enum(Named(text)),
+            Content::Table(table) => visitor.visit_enum(Tagged { table, variants }),
             _ => Err(de::Error::custom("wanted string or table")),
         }
     }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer};
 
 use super::DeclarationName;
 use super::check::check_conditions;
-use super::diagnostic::Violation;
+use super::diagnostic::ManifestError;
 use crate::manifest::condition::{Condition, Gate};
 use crate::manifest::item::{ItemAddress, ItemKind};
 
@@ -25,7 +25,7 @@ pub(crate) struct DefaultDisabled {
 
 impl DefaultDisabled {
     /// Reject entries declaring both `when` and `unless`, or a condition that does not parse.
-    pub fn validate(&self) -> Result<(), Violation> {
+    pub fn validate(&self) -> Result<(), ManifestError> {
         for (kind, entries) in [
             (ItemKind::Action, &self.actions),
             (ItemKind::Group, &self.groups),

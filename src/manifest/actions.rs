@@ -11,7 +11,7 @@ use super::check::{
     check_inclusion_data, check_inclusion_filters, check_inclusion_remote, check_inclusion_vars,
     check_optional_template, check_run, check_source, check_template, check_trigger,
 };
-use super::diagnostic::Violation;
+use super::diagnostic::ManifestError;
 use super::duration::FriendlyDuration;
 use super::file_mode::FileMode;
 use super::remote::Remote;
@@ -81,7 +81,7 @@ impl Action {
         positions: &BTreeMap<&ItemId, usize>,
         remotes: &BTreeMap<ItemId, Remote>,
         read_as: ReadAs,
-    ) -> Result<(), Violation> {
+    ) -> Result<(), ManifestError> {
         match self {
             Self::Run(action) => check_run(action, record),
             Self::Symlink(action) => {

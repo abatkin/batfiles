@@ -6,10 +6,10 @@ use serde::Deserialize;
 
 use super::DeclarationName;
 use super::check::{
-    ManifestError, ValueRule, check_archive_root, check_conditions, check_optional_template,
+    ManifestErrorKind, ValueRule, check_archive_root, check_conditions, check_optional_template,
     check_template,
 };
-use super::diagnostic::Violation;
+use super::diagnostic::ManifestError;
 use crate::manifest::condition::{Condition, Gate};
 use crate::manifest::entry_filter::GlobFilter;
 use crate::manifest::item::ItemId;
@@ -45,7 +45,11 @@ pub(crate) enum Remote {
 impl Remote {
     /// Validate the remote's fields and condition combination, naming it by `id` in errors. A
     /// release may name the built-in forge or one of `forges`.
-    pub fn validate(&self, id: &ItemId, forges: &BTreeMap<ItemId, Forge>) -> Result<(), Violation> {
+    pub fn validate(
+        &self,
+        id: &ItemId,
+        forges: &BTreeMap<ItemId, Forge>,
+    ) -> Result<(), ManifestError> {
         let record = DeclarationName::Remote(id.clone());
         let (when, unless) = self.gate_fields();
         check_conditions(when, unless, &record)?;
@@ -145,13 +149,13 @@ fn check_source(
     release: Option<&Release>,
     forges: &BTreeMap<ItemId, Forge>,
     record: &DeclarationName,
-) -> Result<(), Violation> {
+) -> Result<(), ManifestError> {
     match (url, release) {
         (Some(url), None) => check_template(url, "url", ValueRule::Url, record),
         (None, Some(release)) => release.validate(forges, record),
         (url, _) => {
             let both = url.is_some();
-            let error = ManifestError::RemoteSource {
+            let error = ManifestErrorKind::RemoteSource {
                 record: record.clone(),
                 both,
             };
@@ -262,7 +266,7 @@ mod tests {
         crate::manifest::read_record(document)
     }
 
-    fn checked(document: &str) -> Result<(), Violation> {
+    fn checked(document: &str) -> Result<(), ManifestError> {
         let remote = parse(document).unwrap_or_else(|error| panic!("{error}"));
         remote.validate(
             &ItemId::try_from("core".to_owned()).expect("valid ID"),
