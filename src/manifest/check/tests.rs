@@ -550,9 +550,6 @@ fn a_release_host_is_a_base_the_release_path_can_be_appended_to() {
         assert!(message.starts_with(reason), "`{refused}`: {message}");
         assert!(!message.contains("token"), "{message}");
     }
-    assert!(ValueRule::ReleaseHost.may_show("https://ghe.example"));
-    assert!(!ValueRule::ReleaseHost.may_show("htps://me:token@ghe.example"));
-    assert!(ValueRule::Url.may_show("https://me@ghe.example"));
 }
 
 #[test]

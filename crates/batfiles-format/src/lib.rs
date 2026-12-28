@@ -4,7 +4,6 @@
 //! which comments. This package touches no files and prints nothing; the `batfiles` package owns
 //! the manifest's types, their validation, and error reporting.
 
-mod credentials;
 mod document;
 mod path;
 mod read;
@@ -13,4 +12,4 @@ mod toml;
 pub use document::{Comments, Data, Document, Entry, Kind, Line, List, Table, Value};
 pub use path::{FieldPath, Part, Step};
 pub use read::ReadError;
-pub use toml::{SyntaxError, line_may_hold_credentials};
+pub use toml::SyntaxError;

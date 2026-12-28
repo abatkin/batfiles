@@ -167,11 +167,7 @@ impl Forge {
                 return Err(ManifestError::Value {
                     record,
                     field,
-                    value: if rule.may_show(value) {
-                        value.clone()
-                    } else {
-                        String::new()
-                    },
+                    value: value.clone(),
                     source,
                 }
                 .at(place));
@@ -432,7 +428,6 @@ mod tests {
                 .expect_err("expected the forge to be refused")
                 .to_string();
             assert!(message.contains(expected), "{expected}: {message}");
-            assert!(!message.contains("secret"), "{message}");
         }
     }
 }

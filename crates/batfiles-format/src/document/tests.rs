@@ -364,13 +364,6 @@ fn a_refused_value_is_reported_by_its_path() {
             "shapes.0.size",
             Part::Key,
         ),
-        // A credential stays out of the message.
-        (
-            "type = 'circle', radius = 'https://me:hunter2@e.example'",
-            "invalid type: string \"<hidden>\", expected i64",
-            "shapes.0.radius",
-            Part::Value,
-        ),
     ] {
         let error = document(&format!("shapes = [{{ {shape} }}]"))
             .read::<Shapes>()

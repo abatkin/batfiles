@@ -226,15 +226,6 @@ pub(crate) enum ManifestError {
         source: Box<SyntaxError>,
     },
 
-    /// A template field's value does not parse, said without quoting a value that may hold
-    /// credentials.
-    #[error("{record}: {field} {problem}")]
-    SyntaxUnquoted {
-        record: DeclarationName,
-        field: &'static str,
-        problem: String,
-    },
-
     /// A template field's literal value breaks its field's rule.
     #[error("{record}: {field}{} {source}", written(.value))]
     Value {
@@ -532,12 +523,6 @@ pub(crate) enum ValueRule {
 }
 
 impl ValueRule {
-    /// Whether an error may quote `value`, a literal or a template as written: not a release
-    /// host that could hold credentials.
-    pub fn may_show(self, value: &str) -> bool {
-        !matches!(self, Self::ReleaseHost) || !value.contains('@')
-    }
-
     /// Check `value`.
     pub fn check(self, value: &str) -> Result<(), ValueError> {
         match self {
@@ -695,26 +680,14 @@ fn template_problem(
     record: &DeclarationName,
 ) -> Option<ManifestError> {
     if let Err(error) = value.syntax() {
-        return Some(if rule.may_show(value.source()) {
-            syntax_error(record, field, error)
-        } else {
-            ManifestError::SyntaxUnquoted {
-                record: record.clone(),
-                field,
-                problem: error.problem(),
-            }
-        });
+        return Some(syntax_error(record, field, error));
     }
     let literal = value.literal()?;
     let source = rule.check(literal).err()?;
     Some(ManifestError::Value {
         record: record.clone(),
         field,
-        value: if rule.may_show(literal) {
-            value.source().to_owned()
-        } else {
-            String::new()
-        },
+        value: value.source().to_owned(),
         source,
     })
 }

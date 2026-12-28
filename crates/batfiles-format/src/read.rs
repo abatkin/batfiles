@@ -10,15 +10,11 @@ use serde::de::{
 use serde::{Deserialize, forward_to_deserialize_any};
 use toml_datetime::de::DatetimeDeserializer;
 
-use crate::credentials::may_hold_credentials;
 use crate::document::{Entry, Kind, Table, Value};
 use crate::path::{FieldPath, Part, Step};
 
 /// The field that says which variant of an enum a table is.
 const TAG: &str = "type";
-
-/// What a message shows for a string that may hold a credential.
-const HIDDEN: &str = "<hidden>";
 
 /// Why a document is not the type its caller asked for. Displays as its message alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,16 +43,6 @@ impl ReadError {
     fn at_key(mut self, key: &str) -> Self {
         self.part = Part::Key;
         self.within(Step::Key(key.to_owned()))
-    }
-
-    /// This error about the string `value`, not showing a value that may hold a credential.
-    fn about(mut self, value: &str) -> Self {
-        if may_hold_credentials(value) {
-            for shown in [value, &value.escape_debug().to_string()] {
-                self.message = self.message.replace(shown, HIDDEN);
-            }
-        }
-        self
     }
 }
 
@@ -91,13 +77,8 @@ fn read_value<'de, S: DeserializeSeed<'de>>(
     value: &'de Value,
     step: Step,
 ) -> Result<S::Value, ReadError> {
-    seed.deserialize(ValueReader(value)).map_err(|error| {
-        match &value.kind {
-            Kind::String(text) => error.about(text),
-            _ => error,
-        }
-        .within(step)
-    })
+    seed.deserialize(ValueReader(value))
+        .map_err(|error| error.within(step))
 }
 
 #[derive(Clone, Copy)]
@@ -234,7 +215,7 @@ impl<'de> MapAccess<'de> for Fields<'de> {
         self.current
             .map(|entry| {
                 seed.deserialize(BorrowedStrDeserializer::new(&entry.key))
-                    .map_err(|error: ReadError| error.about(&entry.key).at_key(&entry.key))
+                    .map_err(|error: ReadError| error.at_key(&entry.key))
             })
             .transpose()
     }

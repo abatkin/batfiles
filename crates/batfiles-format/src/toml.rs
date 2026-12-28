@@ -5,9 +5,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use toml_edit::{InlineTable, Item, Key, TableLike};
-use toml_parser::lexer::TokenKind;
 
-use crate::credentials::may_hold_credentials;
 use crate::document::{Comments, Data, Document, Entry, Kind, Line, List, Table, Value};
 
 /// The section kept as text.
@@ -34,71 +32,6 @@ pub(crate) fn read(text: &str) -> Result<Document, SyntaxError> {
         }
     })?;
     Ok(convert(text, &parsed))
-}
-
-/// Whether the line of `text` that holds byte `at` may hold a credential, or a part of one whose
-/// name or beginning is on an earlier line. `text` need not be valid.
-pub fn line_may_hold_credentials(text: &str, at: usize) -> bool {
-    let (start, _) = line_around(text, at);
-    // The header the line is under, and the brackets open where it starts.
-    let mut header = None;
-    let mut open = Vec::new();
-    let mut starts_statement = true;
-    for token in toml_parser::Source::new(text).lex() {
-        let position = token.span().start();
-        if position >= start {
-            break;
-        }
-        match token.kind() {
-            TokenKind::Whitespace | TokenKind::Comment => continue,
-            TokenKind::Newline => {
-                starts_statement |= open.is_empty();
-                continue;
-            }
-            TokenKind::LeftSquareBracket | TokenKind::LeftCurlyBracket => {
-                if starts_statement {
-                    header = Some(position);
-                }
-                open.push(position);
-            }
-            TokenKind::RightSquareBracket | TokenKind::RightCurlyBracket => {
-                open.pop();
-            }
-            _ => {}
-        }
-        starts_statement = false;
-    }
-    let named_by_header = header.is_some_and(|header| {
-        let line = line_in_full(text, header);
-        may_hold_credentials(&line.replace(['[', ']'], " = "))
-    });
-    named_by_header
-        || open
-            .into_iter()
-            .chain([at])
-            .any(|at| may_hold_credentials(line_in_full(text, at)))
-}
-
-/// The line of `text` that holds byte `at`, with the lines before and after it that a string
-/// joins to it.
-fn line_in_full(text: &str, at: usize) -> &str {
-    let (mut start, mut end) = line_around(text, at);
-    let strings: Vec<_> = toml_parser::Source::new(text)
-        .lex()
-        .map(|token| token.span())
-        .filter(|span| text[span.start()..span.end()].trim_end().contains('\n'))
-        .collect();
-    for string in strings.iter().rev() {
-        if string.start() < end && string.end() > start {
-            start = start.min(line_around(text, string.start()).0);
-        }
-    }
-    for string in &strings {
-        if string.start() < end && string.end() > start {
-            end = end.max(line_around(text, string.end()).1);
-        }
-    }
-    &text[start..end]
 }
 
 /// The bounds of the line that holds byte `at`, without its newline.
@@ -480,6 +413,3 @@ fn without_comments(mut table: Table) -> Table {
     }
     table
 }
-
-#[cfg(test)]
-mod tests;

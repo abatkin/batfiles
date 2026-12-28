@@ -213,7 +213,6 @@ dependencies = [
  "serde",
  "toml_datetime",
  "toml_edit",
- "toml_parser",
 ]
 
 [[package]]

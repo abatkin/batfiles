@@ -860,6 +860,61 @@ fn an_unwritten_stamp_leaves_an_unstamped_materialization_to_move_aside() {
 #[cfg(target_os = "linux")]
 const TOKEN: &str = "ghs_fixture0token0value";
 
+/// `sync` for `tree`, trusting `authority` and asking a Git helper that answers with [`TOKEN`].
+#[cfg(target_os = "linux")]
+fn sync_with_token(tree: &Tree, authority: &Authority) -> assert_cmd::Command {
+    let bundle = tree.path("authority.pem");
+    fs::write(&bundle, authority.pem()).expect("the authority's certificate");
+    let config = tree.path("gitconfig");
+    fs::write(
+        &config,
+        format!(
+            "[credential]\n\thelper = \"!f() {{ cat >/dev/null; printf 'username=x-access-token\\\\npassword={TOKEN}\\\\n'; }}; f\"\n"
+        ),
+    )
+    .expect("a Git configuration");
+    let mut command = sync(tree);
+    command
+        .env("SSL_CERT_FILE", &bundle)
+        .env_remove("SSL_CERT_DIR")
+        .env("GIT_CONFIG_GLOBAL", &config);
+    command
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_token_from_git_is_never_printed() {
+    let authority = Authority::fresh();
+    for accepted in [TOKEN, "another"] {
+        let forge = ForgeServer::https(
+            &authority,
+            vec![ForgeAsset::new(101, ARCHIVE, &archive(FIRST))],
+            accepted,
+        );
+        let tree = Tree::new();
+        tree.write_manifest(&manifest(&forge, "git", ARCHIVE_REMOTE));
+
+        let assertion = sync_with_token(&tree, &authority).arg("-vv").assert();
+        let output = assertion.get_output().clone();
+        let shown = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        // The token was sent, whether or not the forge took it.
+        let bearer = format!("Bearer {TOKEN}");
+        assert_eq!(forge.asked()[0].authorization.as_deref(), Some(&*bearer));
+        assert_eq!(output.status.success(), accepted == TOKEN, "{shown}");
+        assert_eq!(
+            shown.contains("the server answered 404"),
+            accepted != TOKEN,
+            "{shown}"
+        );
+        assert!(!shown.contains(TOKEN), "{shown}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_private_release_is_installed_and_updated_with_a_token_from_git() {
@@ -871,24 +926,7 @@ fn a_private_release_is_installed_and_updated_with_a_token_from_git() {
     );
     let tree = Tree::new();
     tree.write_manifest(&manifest(&forge, "git", ARCHIVE_REMOTE));
-    let bundle = tree.path("authority.pem");
-    fs::write(&bundle, authority.pem()).expect("the authority's certificate");
-    let config = tree.path("gitconfig");
-    fs::write(
-        &config,
-        format!(
-            "[credential]\n\thelper = \"!f() {{ cat >/dev/null; printf 'username=x-access-token\\\\npassword={TOKEN}\\\\n'; }}; f\"\n"
-        ),
-    )
-    .expect("a Git configuration");
-    let sync = || {
-        let mut command = sync(&tree);
-        command
-            .env("SSL_CERT_FILE", &bundle)
-            .env_remove("SSL_CERT_DIR")
-            .env("GIT_CONFIG_GLOBAL", &config);
-        command
-    };
+    let sync = || sync_with_token(&tree, &authority);
 
     sync().assert().success();
     let installed = materialization(&tree);

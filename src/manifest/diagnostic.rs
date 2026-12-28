@@ -5,13 +5,11 @@ use std::fmt;
 use std::ops::Range;
 use std::path::Path;
 
-use batfiles_format::{
-    Document, FieldPath, Part, ReadError, SyntaxError, line_may_hold_credentials,
-};
+use batfiles_format::{Document, FieldPath, Part, ReadError, SyntaxError};
 use thiserror::Error;
 
 use super::check::ManifestError;
-use super::condition::Position;
+use super::condition::{Position, escape_controls};
 
 /// A broken rule and the fields that break it.
 #[derive(Debug, Error)]
@@ -64,14 +62,17 @@ pub(crate) enum LoadError {
 }
 
 impl LoadError {
-    /// The whole message, for the manifest at `path`.
+    /// The whole message, for the manifest at `path`. What it quotes from the manifest cannot act
+    /// on a terminal.
     pub fn in_file(&self, path: &Path) -> String {
         let path = path.display();
         match self {
             Self::Malformed { message, place } => {
+                let message = escape_controls(message);
                 format!("invalid TOML in {path}:\nTOML parse error {place}\n{message}")
             }
             Self::Invalid { error, place } => {
+                let error = escape_controls(&error.to_string());
                 format!("invalid configuration in {path}: {error}\n{place}")
             }
         }
@@ -105,12 +106,12 @@ impl LoadError {
 }
 
 /// A place in a manifest, and that of the earlier declaration it conflicts with. Displays as
-/// `at line L, column C`, then the line itself if it is safe to show.
+/// `at line L, column C`, then the line itself.
 #[derive(Debug)]
 pub(crate) struct Place {
     at: Position,
     first: Option<Position>,
-    excerpt: Option<Excerpt>,
+    excerpt: Excerpt,
 }
 
 impl Place {
@@ -130,12 +131,10 @@ impl fmt::Display for Place {
         if let Some(Position { line, column }) = self.first {
             write!(f, " (first at line {line}, column {column})")?;
         }
-        if let Some(Excerpt { text, marker }) = &self.excerpt {
-            let number = line.to_string();
-            let gutter = " ".repeat(number.len());
-            write!(f, "\n{gutter} |\n{number} | {text}\n{gutter} | {marker}")?;
-        }
-        Ok(())
+        let Excerpt { text, marker } = &self.excerpt;
+        let number = line.to_string();
+        let gutter = " ".repeat(number.len());
+        write!(f, "\n{gutter} |\n{number} | {text}\n{gutter} | {marker}")
     }
 }
 
@@ -166,12 +165,9 @@ struct Excerpt {
 }
 
 impl Excerpt {
-    /// The line where `span` starts. None if anything on it may be a credential.
-    fn of(text: &str, span: &Range<usize>) -> Option<Self> {
+    /// The line where `span` starts.
+    fn of(text: &str, span: &Range<usize>) -> Self {
         let start = character_at(text, span.start);
-        if line_may_hold_credentials(text, start) {
-            return None;
-        }
         let line_start = text[..start].rfind('\n').map_or(0, |newline| newline + 1);
         let before = without_mark(&text[line_start..start]);
         let after = text[start..].split('\n').next().unwrap_or_default();
@@ -180,12 +176,12 @@ impl Excerpt {
         let indent = before
             .chars()
             .map(|character| if character == '\t' { '\t' } else { ' ' });
-        Some(Self {
+        Self {
             text: format!("{before}{after}").replace(is_hidden, "\u{fffd}"),
             marker: indent
                 .chain(std::iter::repeat_n('^', marked.chars().count().max(1)))
                 .collect(),
-        })
+        }
     }
 }
 
