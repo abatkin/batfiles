@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::manifest::item::{ItemAddress, ItemKind};
+use crate::manifest::read_record;
+use crate::manifest::vars::VarFields;
 
 /// The record the checks below report against.
 fn record() -> DeclarationName {
@@ -12,7 +14,7 @@ fn record() -> DeclarationName {
 fn declaring(ids: &[&str]) -> BTreeMap<ItemId, Remote> {
     ids.iter()
         .map(|id| {
-            let remote = toml::from_str("type = \"git\"\nurl = \"https://e.example/r.git\"\n")
+            let remote = read_record("type = \"git\"\nurl = \"https://e.example/r.git\"\n")
                 .expect("a well-formed remote");
             (
                 ItemId::try_from((*id).to_owned()).expect("valid ID"),
@@ -28,15 +30,16 @@ fn local(source: &str) -> RepoPath {
     RepoPath::local(source.to_owned())
 }
 
-fn source_error(source: &str) -> ManifestError {
-    check_source(
+fn source_error(source: &str) -> ManifestErrorKind {
+    let refused = check_source(
         &local(source),
         SourceShape::Any,
         "dest",
         &record(),
         &declaring(&[]),
     )
-    .expect_err("expected the source to be refused")
+    .expect_err("expected the source to be refused");
+    *refused.kind
 }
 
 #[test]
@@ -45,6 +48,7 @@ fn every_kind_of_record_is_named_the_way_its_document_names_it() {
     assert_eq!(
         DeclarationName::Candidate {
             kind: ItemKind::Group,
+            index: 0,
             address: ItemAddress::try_from("core.gui".to_owned()).expect("valid address"),
         }
         .to_string(),
@@ -77,7 +81,8 @@ fn a_source_may_not_leave_its_repository() {
         assert!(
             matches!(
                 source_error(escaping),
-                ManifestError::SourceNotRelative { .. } | ManifestError::SourceOutsideTree { .. }
+                ManifestErrorKind::SourceNotRelative { .. }
+                    | ManifestErrorKind::SourceOutsideTree { .. }
             ),
             "`{escaping}` was accepted"
         );
@@ -103,14 +108,14 @@ fn a_windows_rooted_or_drive_relative_source_is_refused() {
         assert!(
             matches!(
                 source_error(anchored),
-                ManifestError::SourceNotRelative { .. }
+                ManifestErrorKind::SourceNotRelative { .. }
             ),
             "`{anchored}` was accepted"
         );
     }
     assert!(matches!(
         source_error(r"C:\config"),
-        ManifestError::SourceNotRelative { .. }
+        ManifestErrorKind::SourceNotRelative { .. }
     ));
 }
 
@@ -118,11 +123,14 @@ fn a_windows_rooted_or_drive_relative_source_is_refused() {
 fn a_source_may_not_name_the_whole_repository() {
     assert!(matches!(
         source_error(""),
-        ManifestError::SourceEmpty { .. }
+        ManifestErrorKind::SourceEmpty { .. }
     ));
     for whole in [".", "./", "shell/.."] {
         assert!(
-            matches!(source_error(whole), ManifestError::SourceIsWholeTree { .. }),
+            matches!(
+                source_error(whole),
+                ManifestErrorKind::SourceIsWholeTree { .. }
+            ),
             "`{whole}` was not recognized as the whole repository"
         );
     }
@@ -136,15 +144,16 @@ fn remote_path(written: &str) -> RepoPath {
         .expect("the value that was just read")
 }
 
-fn remote_error(written: &str) -> ManifestError {
-    check_source(
+fn remote_error(written: &str) -> ManifestErrorKind {
+    let refused = check_source(
         &remote_path(written),
         SourceShape::Any,
         "dest",
         &record(),
         &declaring(&["core"]),
     )
-    .expect_err("expected the source to be refused")
+    .expect_err("expected the source to be refused");
+    *refused.kind
 }
 
 #[test]
@@ -186,8 +195,8 @@ fn a_source_may_only_name_a_remote_the_manifest_declares() {
     )
     .expect_err("expected an undeclared remote to be refused");
     assert!(matches!(
-        refused,
-        ManifestError::SourceRemoteUndeclared { .. }
+        *refused.kind,
+        ManifestErrorKind::SourceRemoteUndeclared { .. }
     ));
     let message = refused.to_string();
     assert!(message.contains("does not declare"), "{message}");
@@ -205,8 +214,10 @@ fn a_path_that_breaks_a_rule_is_reported_as_that_rather_than_as_an_undeclared_re
             &record(),
             &declaring(&[])
         )
-        .expect_err("expected the source to be refused"),
-        ManifestError::SourceOutsideTree { .. }
+        .expect_err("expected the source to be refused")
+        .kind
+        .as_ref(),
+        ManifestErrorKind::SourceOutsideTree { .. }
     ));
 }
 
@@ -231,7 +242,7 @@ fn a_refused_remote_reference_names_the_remote_rather_than_the_repository() {
 fn a_path_within_a_remote_may_not_start_the_reference_over() {
     assert!(matches!(
         remote_error("@core/@other/zshrc"),
-        ManifestError::SourceStartsWithRemotePrefix { .. }
+        ManifestErrorKind::SourceStartsWithRemotePrefix { .. }
     ));
     let structured: BTreeMap<String, RepoPath> =
         toml::from_str("source = { remote = \"core\", path = \"@other/zshrc\" }\n")
@@ -244,14 +255,16 @@ fn a_path_within_a_remote_may_not_start_the_reference_over() {
             &record(),
             &declaring(&["core"])
         )
-        .expect_err("expected the source to be refused"),
-        ManifestError::SourceStartsWithRemotePrefix { .. }
+        .expect_err("expected the source to be refused")
+        .kind
+        .as_ref(),
+        ManifestErrorKind::SourceStartsWithRemotePrefix { .. }
     ));
 }
 
 /// A manifest's `[remotes]` declaring one file remote, `pathogen`.
 fn declaring_a_file() -> BTreeMap<ItemId, Remote> {
-    let remote = toml::from_str("type = \"file\"\nurl = \"https://e.example/p.vim\"\n")
+    let remote = read_record("type = \"file\"\nurl = \"https://e.example/p.vim\"\n")
         .expect("a well-formed remote");
     BTreeMap::from([(
         ItemId::try_from("pathogen".to_owned()).expect("valid ID"),
@@ -386,8 +399,8 @@ fn an_empty_filter_is_written_as_much_as_a_full_one() {
 
 #[test]
 fn an_included_action_installs_from_the_repository_that_declared_it() {
-    assert!(check_included_source(&local("files/zshrc"), &record()).is_ok());
-    let message = check_included_source(&remote_path("@shared/vimrc"), &record())
+    assert!(check_included_source(&local("files/zshrc"), "source", &record()).is_ok());
+    let message = check_included_source(&remote_path("@shared/vimrc"), "source", &record())
         .expect_err("expected a remote reference to be refused")
         .to_string();
     assert!(message.contains("`@shared/vimrc`"), "{message}");
@@ -541,9 +554,6 @@ fn a_release_host_is_a_base_the_release_path_can_be_appended_to() {
         assert!(message.starts_with(reason), "`{refused}`: {message}");
         assert!(!message.contains("token"), "{message}");
     }
-    assert!(ValueRule::ReleaseHost.may_show("https://ghe.example"));
-    assert!(!ValueRule::ReleaseHost.may_show("htps://me:token@ghe.example"));
-    assert!(ValueRule::Url.may_show("https://me@ghe.example"));
 }
 
 #[test]
@@ -579,13 +589,16 @@ fn a_repository_is_owner_slash_repo_as_github_spells_them() {
     }
 }
 
+/// The variable `v`, as `document` declares it in `[vars]`.
+fn declared(document: &str) -> VarSpec {
+    let vars: BTreeMap<VarName, VarFields> = read_record(document).expect("a declaration");
+    let (name, fields) = vars.into_iter().next().expect("declared");
+    fields.into_spec(&name).expect("one kind of declaration")
+}
+
 #[test]
 fn a_declaration_checks_each_literal_field_and_names_the_one_that_fails() {
-    let var = |document: &str| -> VarSpec {
-        let mut vars: BTreeMap<VarName, VarSpec> =
-            toml::from_str(&format!("v = {document}\n")).expect("a declaration");
-        vars.remove("v").expect("declared")
-    };
+    let var = |document: &str| declared(&format!("v = {document}\n"));
     let name = VarName::try_from("v".to_owned()).expect("valid name");
     let refused = |document: &str| {
         check_var(&var(document), &name)
@@ -612,11 +625,7 @@ fn a_declaration_checks_each_literal_field_and_names_the_one_that_fails() {
 
 #[test]
 fn every_case_is_checked_and_a_failure_names_its_case_and_field() {
-    let var = |document: &str| -> VarSpec {
-        let mut vars: BTreeMap<VarName, VarSpec> =
-            toml::from_str(&format!("v = {{ cases = [{document}] }}\n")).expect("cases");
-        vars.remove("v").expect("declared")
-    };
+    let var = |document: &str| declared(&format!("v = {{ cases = [{document}] }}\n"));
     let name = VarName::try_from("v".to_owned()).expect("valid name");
     let refused = |document: &str| {
         check_var(&var(document), &name)
@@ -679,8 +688,10 @@ fn an_archive_root_that_could_match_no_entry_is_refused_as_written() {
         assert!(
             matches!(
                 check_archive_root(Some(refused), &record())
-                    .expect_err("expected the archive root to be refused"),
-                ManifestError::ArchiveRootNotInside { .. }
+                    .expect_err("expected the archive root to be refused")
+                    .kind
+                    .as_ref(),
+                ManifestErrorKind::ArchiveRootNotInside { .. }
             ),
             "`{refused}` was accepted"
         );

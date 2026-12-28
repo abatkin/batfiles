@@ -1,10 +1,11 @@
 use super::*;
 use crate::manifest::actions::Action;
+use crate::manifest::read_record;
 
 /// The trigger of a `run` record written with `trigger`, or the error reading it.
 fn trigger(trigger: &str) -> Result<Trigger, String> {
     let record = format!("type = \"run\"\nid = \"r\"\ncommand = \"true\"\ntrigger = {trigger}\n");
-    match toml::from_str::<Action>(&record) {
+    match read_record::<Action>(&record) {
         Ok(Action::Run(action)) => Ok(action.trigger),
         Ok(_) => panic!("a run record"),
         Err(error) => Err(error.to_string()),
@@ -17,8 +18,7 @@ fn id(text: &str) -> ItemId {
 
 #[test]
 fn a_run_action_runs_always_unless_it_says_otherwise() {
-    let Action::Run(action) =
-        toml::from_str("type = \"run\"\ncommand = \"true\"\n").expect("parse")
+    let Action::Run(action) = read_record("type = \"run\"\ncommand = \"true\"\n").expect("parse")
     else {
         panic!("a run record");
     };
@@ -36,7 +36,7 @@ fn a_copy_or_fetch_action_seeds_missing_content_unless_it_says_otherwise() {
         "type = \"fetch-archive\"\nsource = \"https://e.example/a.tar\"\ndest = \"~/b\"\n",
     ] {
         let read = |record: &str| {
-            let action: Action = toml::from_str(record).expect("parse");
+            let action: Action = read_record(record).expect("parse");
             action.trigger().cloned()
         };
         assert_eq!(read(record), Some(Trigger::Missing), "{record}");
@@ -81,7 +81,6 @@ fn malformed_triggers_are_refused() {
     for (written, expected) in [
         ("\"daily\"", "`daily` is not a trigger"),
         ("{ after = [] }", "an empty `after` list"),
-        ("{ every = \"1h\", after = \"a\" }", "not both"),
         ("{}", "writes `every` or `after`"),
         ("{ every = \"soon\" }", "not a valid duration"),
         ("{ before = \"a\" }", "unknown field `before`"),
@@ -106,7 +105,7 @@ fn missing_always_and_bootstrap_keep_no_state() {
 fn a_command_is_shown_as_written() {
     let shown = |command: &str| {
         let Action::Run(action) =
-            toml::from_str(&format!("type = \"run\"\ncommand = {command}\n")).expect("parse")
+            read_record(&format!("type = \"run\"\ncommand = {command}\n")).expect("parse")
         else {
             panic!("a run record");
         };
@@ -121,17 +120,17 @@ fn a_command_is_shown_as_written() {
 
 #[test]
 fn an_empty_command_list_and_a_zero_timeout_are_refused() {
-    let error = toml::from_str::<Action>("type = \"run\"\ncommand = []\n").expect_err("empty");
+    let error = read_record::<Action>("type = \"run\"\ncommand = []\n").expect_err("empty");
     assert!(error.to_string().contains("nothing to run"), "{error}");
     let error =
-        toml::from_str::<Action>("type = \"run\"\ncommand = \"true\"\ncommand-timeout = \"0s\"\n")
+        read_record::<Action>("type = \"run\"\ncommand = \"true\"\ncommand-timeout = \"0s\"\n")
             .expect_err("zero");
     assert!(error.to_string().contains("greater than zero"), "{error}");
 }
 
 #[test]
 fn a_run_action_reads_its_directory_and_environment() {
-    let Action::Run(action) = toml::from_str(
+    let Action::Run(action) = read_record(
         "type = \"run\"\ncommand = \"true\"\ncwd = \"~/src\"\nenv = { TOOL_HOME = \"~/t\", PATH = \"${env.PATH}\" }\n",
     )
     .expect("parse") else {
@@ -148,7 +147,7 @@ fn a_run_action_reads_its_directory_and_environment() {
 #[test]
 fn an_environment_name_is_not_empty_and_holds_no_equals_sign() {
     for written in ["{ \"\" = \"x\" }", "{ \"A=B\" = \"x\" }"] {
-        let error = toml::from_str::<Action>(&format!(
+        let error = read_record::<Action>(&format!(
             "type = \"run\"\ncommand = \"true\"\nenv = {written}\n"
         ))
         .expect_err(written);
@@ -159,7 +158,7 @@ fn an_environment_name_is_not_empty_and_holds_no_equals_sign() {
             "{error}"
         );
     }
-    let error = toml::from_str::<Action>("type = \"run\"\ncommand = \"true\"\nenv = { A = 1 }\n")
+    let error = read_record::<Action>("type = \"run\"\ncommand = \"true\"\nenv = { A = 1 }\n")
         .expect_err("not a string");
     assert!(error.to_string().contains("invalid type"), "{error}");
 }

@@ -7,10 +7,11 @@ use serde::Deserialize;
 use super::DeclarationName;
 use super::ReadAs;
 use super::check::{
-    ManifestError, SourceShape, ValueRule, check_archive_root, check_child_filter, check_edit,
+    SourceShape, ValueRule, check_archive_root, check_child_filter, check_edit,
     check_inclusion_data, check_inclusion_filters, check_inclusion_remote, check_inclusion_vars,
     check_optional_template, check_run, check_source, check_template, check_trigger,
 };
+use super::diagnostic::ManifestError;
 use super::duration::FriendlyDuration;
 use super::file_mode::FileMode;
 use super::remote::Remote;
@@ -24,9 +25,9 @@ use crate::manifest::repo_path::RepoPath;
 use crate::manifest::template::TemplateString;
 use crate::vars::name::VarName;
 
-/// One entry of `[[actions]]`.
+/// One entry of `[[actions]]`, whose `type` field the document's reader takes the variant from.
 #[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum Action {
     Symlink(SymlinkAction),
     SymlinkDir(SymlinkDirAction),
@@ -195,17 +196,17 @@ impl Action {
         }
     }
 
-    /// The repository path this record installs from, if any. Fetching
+    /// The repository path this record installs from and the field it is written in, if any. Fetching
     /// actions and `git-clone` name an external source instead; `create-dir`,
     /// `edit-config`, and `include-remote` have none.
-    pub fn source(&self) -> Option<&RepoPath> {
+    pub fn source(&self) -> Option<(&'static str, &RepoPath)> {
         match self {
-            Self::Symlink(action) => Some(&action.source),
-            Self::SymlinkDir(action) => Some(&action.source_dir),
-            Self::Copy(action) => Some(&action.source),
-            Self::CopyDir(action) => Some(&action.source_dir),
-            Self::Template(action) => Some(&action.source),
-            Self::GitCloneList(action) => Some(&action.source),
+            Self::Symlink(action) => Some(("source", &action.source)),
+            Self::SymlinkDir(action) => Some(("source-dir", &action.source_dir)),
+            Self::Copy(action) => Some(("source", &action.source)),
+            Self::CopyDir(action) => Some(("source-dir", &action.source_dir)),
+            Self::Template(action) => Some(("source", &action.source)),
+            Self::GitCloneList(action) => Some(("source", &action.source)),
             Self::CreateDir(_)
             | Self::EditConfig(_)
             | Self::FetchFile(_)
@@ -628,22 +629,23 @@ fn positive_timeout<'de, D: serde::Deserializer<'de>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::read_record;
 
     fn described(record: &str, number: usize) -> String {
-        let action: Action = toml::from_str(record).expect("the record should parse");
+        let action: Action = read_record(record).expect("the record should parse");
         action.describe(number, Contributor::Leaf)
     }
 
     /// The heading for a record contributed by the inclusion `inclusion`.
     fn described_under(record: &str, number: usize, inclusion: &str) -> String {
-        let action: Action = toml::from_str(record).expect("the record should parse");
+        let action: Action = read_record(record).expect("the record should parse");
         let inclusion = ItemId::try_from(inclusion.to_owned()).expect("valid ID");
         action.describe(number, Contributor::Inclusion(&inclusion))
     }
 
     /// The heading for a record contributed by an unnamed inclusion.
     fn described_from(record: &str, number: usize, label: &str) -> String {
-        let action: Action = toml::from_str(record).expect("the record should parse");
+        let action: Action = read_record(record).expect("the record should parse");
         action.describe(number, Contributor::UnnamedInclusion(label))
     }
 
@@ -736,8 +738,7 @@ mod tests {
             ("vars = { rank = 9 }\n", "expected a string"),
         ] {
             let record = format!("type = \"include-remote\"\nremote = \"core\"\n{document}");
-            let error =
-                toml::from_str::<Action>(&record).expect_err("the record should be refused");
+            let error = read_record::<Action>(&record).expect_err("the record should be refused");
             assert!(error.to_string().contains(expected), "{error}");
         }
     }
@@ -762,7 +763,7 @@ mod tests {
     }
 
     fn parse_inclusion(filters: &str) -> Action {
-        toml::from_str(&format!(
+        read_record(&format!(
             "type = \"include-remote\"\nid = \"corp\"\nremote = \"core\"\n{filters}"
         ))
         .expect("the record should parse")
@@ -778,7 +779,7 @@ mod tests {
 
     #[test]
     fn an_inclusion_names_the_remote_it_includes() {
-        let error = toml::from_str::<Action>("type = \"include-remote\"\n")
+        let error = read_record::<Action>("type = \"include-remote\"\n")
             .expect_err("a record naming no remote should be refused");
         assert!(
             error.to_string().contains("missing field `remote`"),

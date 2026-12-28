@@ -138,9 +138,13 @@ impl GlobFilter {
         &self.0
     }
 
-    /// Whether some pattern contains `/`, and so could only match below a direct child.
-    pub fn first_nested(&self) -> Option<&Pattern> {
-        self.0.iter().find(|pattern| pattern.written.contains('/'))
+    /// The first pattern that contains `/`, and so could only match below a direct child, and
+    /// its index.
+    pub fn first_nested(&self) -> Option<(usize, &Pattern)> {
+        self.0
+            .iter()
+            .enumerate()
+            .find(|(_, pattern)| pattern.written.contains('/'))
     }
 }
 

@@ -172,16 +172,18 @@ executable = true
 release = { forge = "corp", repo = "platform/deploy", asset = "deploy-linux-amd64" }
 ```
 
-A manifest holds no secret. With `credentials = "git"`, batfiles runs
-`git credential fill` for the repository's clone URL under `origin`, as `git
-clone` would, and Git asks its configured helpers without prompting. The
-password a helper answers with is sent as a token, and only to the `api` URL's
-own scheme, host, and port: never past a redirect to another host, so the
-signed download URL a forge redirects an asset to receives none. To give
-batfiles a token, store it in a helper for the origin's host, as
-[the forge reference](../remotes.md#forges) shows. Without one, requests are
-anonymous, which serves public repositories; a private one fails, saying that
-Git had no credential.
+Store the token for the origin's host in a
+[Git credential helper](../remotes.md#forges). Keep it out of the manifest,
+even in comments. [Diagnostics](../repoformat.md#reading-the-manifest) can
+quote the entire line, including a URL that batfiles rejects.
+
+With `credentials = "git"`, batfiles runs `git credential fill` for the
+repository's clone URL under `origin`, as `git clone` would. Git asks its
+configured helpers without prompting. Batfiles never prints the token it
+receives. It sends the token only to the `api` URL's scheme, host, and port
+and stops sending it when a redirect leaves that scope. Without a token,
+requests are anonymous. Public repositories still work, but a private one
+fails with a message that Git had no credential.
 
 ## Caveats
 

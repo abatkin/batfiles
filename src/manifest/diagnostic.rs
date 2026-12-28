@@ -1,0 +1,201 @@
+//! Say where in a manifest's text an error is. See [reading the
+//! manifest](../../docs/repoformat.md#reading-the-manifest).
+
+use std::fmt;
+use std::ops::Range;
+use std::path::Path;
+
+use batfiles_format::{Document, FieldPath, Part, ReadError, SyntaxError};
+use thiserror::Error;
+use unicode_width::UnicodeWidthStr as _;
+
+use super::check::ManifestErrorKind;
+use super::condition::{Position, escape_controls};
+
+/// A rule the manifest breaks, and the fields that break it. A [`Document`] turns those into a
+/// [`ManifestLocation`].
+#[derive(Debug, Error)]
+#[error("{kind}")]
+pub(crate) struct ManifestError {
+    /// Boxed to keep a check's result small.
+    pub kind: Box<ManifestErrorKind>,
+    /// The bad value or the record that lacks one, or everything in conflict, in any order.
+    paths: Vec<FieldPath>,
+    part: Part,
+}
+
+impl ManifestErrorKind {
+    /// This error about the value at `path`, or about the record there if a field is missing.
+    pub(super) fn at(self, path: FieldPath) -> ManifestError {
+        self.between_values([path])
+    }
+
+    /// This error about several values, such as an ID used twice.
+    pub(super) fn between_values(self, paths: impl Into<Vec<FieldPath>>) -> ManifestError {
+        ManifestError {
+            kind: Box::new(self),
+            paths: paths.into(),
+            part: Part::Value,
+        }
+    }
+
+    /// This error about several fields that cannot be written together, whatever their values.
+    pub(super) fn between_fields(self, paths: impl Into<Vec<FieldPath>>) -> ManifestError {
+        ManifestError {
+            part: Part::Key,
+            ..self.between_values(paths)
+        }
+    }
+}
+
+/// Why a manifest's text was refused, and where.
+#[derive(Debug, Error)]
+pub(crate) enum LoadError {
+    /// The text is not TOML, or its values are not a manifest's.
+    #[error("{message}")]
+    Malformed {
+        message: String,
+        location: ManifestLocation,
+    },
+
+    /// The manifest breaks a rule that its values' types cannot express.
+    #[error("{kind}")]
+    Invalid {
+        kind: Box<ManifestErrorKind>,
+        location: ManifestLocation,
+    },
+}
+
+impl LoadError {
+    /// The whole message, for the manifest at `path`. What it quotes from the manifest cannot act
+    /// on a terminal.
+    pub fn in_file(&self, path: &Path) -> String {
+        let path = path.display();
+        match self {
+            Self::Malformed { message, location } => {
+                let message = escape_controls(message);
+                format!("invalid TOML in {path}:\nTOML parse error {location}\n{message}")
+            }
+            Self::Invalid { kind, location } => {
+                let message = escape_controls(&kind.to_string());
+                format!("invalid configuration in {path}: {message}\n{location}")
+            }
+        }
+    }
+
+    pub(super) fn syntax(text: &str, error: SyntaxError) -> Self {
+        Self::Malformed {
+            location: ManifestLocation::new(text, &error.span, error.first.as_ref()),
+            message: error.message,
+        }
+    }
+
+    pub(super) fn schema(text: &str, document: &Document, error: &ReadError) -> Self {
+        Self::Malformed {
+            message: error.to_string(),
+            location: ManifestLocation::new(text, &document.span(error.path(), error.part()), None),
+        }
+    }
+
+    pub(super) fn invalid(text: &str, document: &Document, error: ManifestError) -> Self {
+        let ManifestError { kind, paths, part } = error;
+        let mut spans: Vec<_> = paths.iter().map(|path| document.span(path, part)).collect();
+        spans.sort_unstable_by_key(|span| span.start);
+        let location = match spans.as_slice() {
+            [] => ManifestLocation::new(text, &(0..0), None),
+            [only] => ManifestLocation::new(text, only, None),
+            [first, second, ..] => ManifestLocation::new(text, second, Some(first)),
+        };
+        Self::Invalid { kind, location }
+    }
+}
+
+/// A location in a manifest, and that of the earlier declaration it conflicts with. Displays as
+/// `at line L, column C`, then the line itself.
+#[derive(Debug)]
+pub(crate) struct ManifestLocation {
+    at: Position,
+    first: Option<Position>,
+    excerpt: ManifestExcerpt,
+}
+
+impl ManifestLocation {
+    fn new(text: &str, span: &Range<usize>, first: Option<&Range<usize>>) -> Self {
+        Self {
+            at: position(text, span.start),
+            first: first.map(|first| position(text, first.start)),
+            excerpt: ManifestExcerpt::of(text, span),
+        }
+    }
+}
+
+impl fmt::Display for ManifestLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Position { line, column } = self.at;
+        write!(f, "at line {line}, column {column}")?;
+        if let Some(Position { line, column }) = self.first {
+            write!(f, " (first at line {line}, column {column})")?;
+        }
+        let ManifestExcerpt { text, marker } = &self.excerpt;
+        let number = line.to_string();
+        let gutter = " ".repeat(number.len());
+        write!(f, "\n{gutter} |\n{number} | {text}\n{gutter} | {marker}")
+    }
+}
+
+/// The byte order mark a file may start with, which is not part of its first line.
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// Where the character that holds byte `offset` starts, or the first one after a byte order mark.
+fn character_at(text: &str, offset: usize) -> usize {
+    let marked = text.len() - without_mark(text).len();
+    text.floor_char_boundary(offset).max(marked)
+}
+
+fn position(text: &str, offset: usize) -> Position {
+    let unmarked = without_mark(text);
+    let marked = text.len() - unmarked.len();
+    Position::at(unmarked, character_at(text, offset) - marked)
+}
+
+fn without_mark(text: &str) -> &str {
+    text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text)
+}
+
+/// The line an error is on, and carets that line up under the part it is about in a terminal,
+/// where a character can take two cells or none.
+#[derive(Debug)]
+struct ManifestExcerpt {
+    text: String,
+    marker: String,
+}
+
+impl ManifestExcerpt {
+    /// The line where `span` starts.
+    fn of(text: &str, span: &Range<usize>) -> Self {
+        let start = character_at(text, span.start);
+        let line_start = text[..start].rfind('\n').map_or(0, |newline| newline + 1);
+        let before = without_mark(&text[line_start..start]);
+        let after = text[start..].split('\n').next().unwrap_or_default();
+        let after = after.strip_suffix('\r').unwrap_or(after);
+        let marked = &after[..after.floor_char_boundary(span.len())];
+        let [before, after, marked] =
+            [before, after, marked].map(|part| part.replace(is_hidden, "\u{fffd}"));
+        let indent: Vec<String> = before
+            .split('\t')
+            .map(|part| " ".repeat(part.width()))
+            .collect();
+        Self {
+            text: format!("{before}{after}"),
+            marker: indent.join("\t") + &"^".repeat(marked.width().max(1)),
+        }
+    }
+}
+
+/// Whether a character of a line would act on a terminal instead of showing in it.
+fn is_hidden(character: char) -> bool {
+    character.is_control() && character != '\t'
+}
+
+#[cfg(test)]
+mod tests;

@@ -202,6 +202,7 @@ dependencies = [
  "toml",
  "toml_datetime",
  "toml_edit",
+ "unicode-width",
  "ureq",
  "zip",
 ]
@@ -211,7 +212,8 @@ name = "batfiles-format"
 version = "0.0.0"
 dependencies = [
  "serde",
- "toml",
+ "toml_datetime",
+ "toml_edit",
 ]
 
 [[package]]

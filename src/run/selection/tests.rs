@@ -35,7 +35,7 @@ fn included(id: &str, group: &str, inclusion: Option<&str>) -> RunRecord {
 }
 
 fn create_dir(id: &str, group: &str) -> Action {
-    toml::from_str(&format!(
+    crate::manifest::read_record(&format!(
         "type = \"create-dir\"\nid = \"{id}\"\ngroup = \"{group}\"\ndest = \"~/x\"\n"
     ))
     .expect("the record should parse")
@@ -135,7 +135,7 @@ fn expected_reason(
 /// A `create-dir` carrying one condition, in the spelling named.
 fn conditioned(spelling: &str, condition: &str) -> RunRecord {
     RunRecord::leaf(
-        toml::from_str(&format!(
+        crate::manifest::read_record(&format!(
             "type = \"create-dir\"\nid = \"zshrc\"\ngroup = \"shell\"\n\
                  dest = \"~/x\"\n{spelling} = \"{condition}\"\n"
         ))

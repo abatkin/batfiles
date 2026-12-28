@@ -475,7 +475,11 @@ be redeclared; declare github.com under another name to reach it without
 credentials. An included manifest's `[forges]` is ignored, as its
 [`[remotes]`](actions/include-remote.md#an-included-manifests-own-remotes) is.
 
-A manifest holds no secret. With `credentials = "git"`, batfiles asks
+Keep tokens out of `origin`, `api`, and the rest of the manifest.
+[Manifest diagnostics](repoformat.md#reading-the-manifest) can quote a
+rejected URL in full.
+
+With `credentials = "git"`, batfiles asks
 `git credential fill` for the origin's host and port and the path
 `OWNER/REPO.git` under the origin's path, as Git does for a clone. Git asks only
 its configured helpers, such as `store`, `cache`, or an OS keychain, and

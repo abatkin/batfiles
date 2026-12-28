@@ -6,9 +6,10 @@ use serde::Deserialize;
 
 use super::DeclarationName;
 use super::check::{
-    ManifestError, ValueRule, check_archive_root, check_conditions, check_optional_template,
+    ManifestErrorKind, ValueRule, check_archive_root, check_conditions, check_optional_template,
     check_template,
 };
+use super::diagnostic::ManifestError;
 use crate::manifest::condition::{Condition, Gate};
 use crate::manifest::entry_filter::GlobFilter;
 use crate::manifest::item::ItemId;
@@ -31,9 +32,10 @@ impl<Id> From<Option<Id>> for Tree<Id> {
     }
 }
 
-/// A remote declaration, selected by its required `type` field and identified by its map key.
+/// A remote declaration, identified by its map key. The document's reader takes the variant from
+/// its required `type` field.
 #[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum Remote {
     Git(GitRemote),
     File(FileRemote),
@@ -151,10 +153,19 @@ fn check_source(
     match (url, release) {
         (Some(url), None) => check_template(url, "url", ValueRule::Url, record),
         (None, Some(release)) => release.validate(forges, record),
-        (url, _) => Err(ManifestError::RemoteSource {
-            record: record.clone(),
-            both: url.is_some(),
-        }),
+        (url, _) => {
+            let both = url.is_some();
+            let error = ManifestErrorKind::RemoteSource {
+                record: record.clone(),
+                both,
+            };
+            Err(match both {
+                true => {
+                    error.between_fields(["url", "release"].map(|field| record.path().key(field)))
+                }
+                false => error.at(record.path()),
+            })
+        }
     }
 }
 
@@ -247,10 +258,12 @@ pub(crate) struct ArchiveRemote {
 
 #[cfg(test)]
 mod tests {
+    use batfiles_format::ReadError;
+
     use super::*;
 
-    fn parse(document: &str) -> Result<Remote, toml::de::Error> {
-        toml::from_str(document)
+    fn parse(document: &str) -> Result<Remote, ReadError> {
+        crate::manifest::read_record(document)
     }
 
     fn checked(document: &str) -> Result<(), ManifestError> {

@@ -9,6 +9,7 @@ pub(crate) mod clone_list;
 pub(crate) mod condition;
 pub(crate) mod data;
 pub(crate) mod default_disabled;
+pub(crate) mod diagnostic;
 pub(crate) mod disabled;
 pub(crate) mod duration;
 pub(crate) mod entry_filter;
@@ -25,6 +26,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
+use batfiles_format::{Document, FieldPath, ReadError};
 use serde::Deserialize;
 
 use crate::error::Error as CrateError;
@@ -33,13 +35,14 @@ use crate::manifest::actions::Action;
 use crate::manifest::check::{check_conditions, check_included_source, check_var};
 use crate::manifest::data::DataTable;
 use crate::manifest::default_disabled::DefaultDisabled;
+use crate::manifest::diagnostic::{LoadError, ManifestError};
 use crate::manifest::item::{ItemAddress, ItemId, ItemKind};
 use crate::manifest::release::Forge;
 use crate::manifest::remote::Remote;
-use crate::manifest::vars::VarSpec;
+use crate::manifest::vars::{VarFields, VarSpec};
 use crate::vars::name::VarName;
 
-pub(crate) use crate::manifest::check::ManifestError;
+use crate::manifest::check::ManifestErrorKind;
 
 /// What a manifest declares, as validation errors name it: a one-based position for actions, a
 /// bootstrap candidate's kind and address, a remote ID, or a variable name.
@@ -47,9 +50,10 @@ pub(crate) use crate::manifest::check::ManifestError;
 pub(crate) enum DeclarationName {
     /// An action, by its one-based position in `[[actions]]`.
     Action(usize),
-    /// A `[default-disabled]` candidate, by its list and the address it names.
+    /// A `[default-disabled]` candidate, by its list, its index there, and the address it names.
     Candidate {
         kind: ItemKind,
+        index: usize,
         address: ItemAddress,
     },
     /// A `[remotes]` entry, by the ID it was declared under.
@@ -63,11 +67,36 @@ pub(crate) enum DeclarationName {
     VarCase { name: Box<VarName>, case: usize },
 }
 
+impl DeclarationName {
+    /// Where the manifest declares it.
+    pub fn path(&self) -> FieldPath {
+        let section = |name| FieldPath::default().key(name);
+        match self {
+            Self::Action(number) => section("actions").index(number - 1),
+            Self::Candidate { kind, index, .. } => section("default-disabled")
+                .key(match kind {
+                    ItemKind::Action => "actions",
+                    ItemKind::Group => "groups",
+                })
+                .index(*index),
+            Self::Remote(id) => section("remotes").key(id.as_str()),
+            Self::Forge(id) => section("forges").key(id.as_str()),
+            Self::Var(name) => section("vars").key(name.as_str()),
+            Self::VarCase { name, case } => section("vars")
+                .key(name.as_str())
+                .key("cases")
+                .index(case - 1),
+        }
+    }
+}
+
 impl fmt::Display for DeclarationName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Action(number) => write!(f, "action {number}"),
-            Self::Candidate { kind, address } => write!(f, "default-disabled {kind} `{address}`"),
+            Self::Candidate { kind, address, .. } => {
+                write!(f, "default-disabled {kind} `{address}`")
+            }
             Self::Remote(id) => write!(f, "remote `{id}`"),
             Self::Forge(id) => write!(f, "forge `{id}`"),
             Self::Var(name) => write!(f, "variable `{name}`"),
@@ -88,34 +117,63 @@ pub(crate) enum ReadAs {
     Included,
 }
 
-/// A parsed `batfiles.toml`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+/// A validated `batfiles.toml`.
+#[derive(Debug)]
 pub(crate) struct Manifest {
     /// Remote declarations keyed by ID. Sync materializes admitted remotes in ID order,
     /// including unreferenced ones.
-    #[serde(default)]
     pub remotes: BTreeMap<ItemId, Remote>,
 
     /// Forges a remote's `release` may name besides the built-in `github`.
-    #[serde(default)]
     pub forges: BTreeMap<ItemId, Forge>,
 
     /// Actions in execution order.
-    #[serde(default)]
     pub actions: Vec<Action>,
 
     /// Validated static values and dynamic declarations, keyed by variable name.
-    #[serde(default)]
     pub vars: BTreeMap<VarName, VarSpec>,
 
     /// Literal structured data, by top-level key.
-    #[serde(default)]
     pub data: DataTable,
 
     /// Validated action and group candidates for bootstrap disabled state.
-    #[serde(default)]
     pub default_disabled: DefaultDisabled,
+}
+
+/// A manifest as its schema reads it, before anything is decided from several fields at once.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct ManifestFields {
+    #[serde(default)]
+    remotes: BTreeMap<ItemId, Remote>,
+    #[serde(default)]
+    forges: BTreeMap<ItemId, Forge>,
+    #[serde(default)]
+    actions: Vec<Action>,
+    #[serde(default)]
+    vars: BTreeMap<VarName, VarFields>,
+    #[serde(default)]
+    data: DataTable,
+    #[serde(default)]
+    default_disabled: DefaultDisabled,
+}
+
+/// Why a document is not a manifest.
+enum Refusal {
+    Schema(ReadError),
+    Invalid(ManifestError),
+}
+
+impl From<ReadError> for Refusal {
+    fn from(error: ReadError) -> Self {
+        Self::Schema(error)
+    }
+}
+
+impl From<ManifestError> for Refusal {
+    fn from(error: ManifestError) -> Self {
+        Self::Invalid(error)
+    }
 }
 
 impl Manifest {
@@ -134,17 +192,36 @@ impl Manifest {
 
     fn load_as(path: &Path, read_as: ReadAs) -> Result<Self, CrateError> {
         let text = tomlfile::read_text(path)?;
-        let manifest: Self =
-            batfiles_format::from_toml(&text).map_err(|source| CrateError::Parse {
-                path: path.to_path_buf(),
-                source,
-            })?;
-        manifest
-            .validate(read_as)
-            .map_err(|source| CrateError::InvalidManifest {
-                path: path.to_path_buf(),
-                source,
-            })?;
+        Self::parse(&text, read_as).map_err(|source| CrateError::Manifest {
+            path: path.to_path_buf(),
+            source: Box::new(source),
+        })
+    }
+
+    /// Read and validate the text of a manifest, locating in it whatever is refused.
+    pub fn parse(text: &str, read_as: ReadAs) -> Result<Self, LoadError> {
+        let document = Document::from_toml(text).map_err(|error| LoadError::syntax(text, error))?;
+        Self::from_document(&document, read_as).map_err(|refusal| match refusal {
+            Refusal::Schema(error) => LoadError::schema(text, &document, &error),
+            Refusal::Invalid(error) => LoadError::invalid(text, &document, error),
+        })
+    }
+
+    fn from_document(document: &Document, read_as: ReadAs) -> Result<Self, Refusal> {
+        let fields: ManifestFields = document.read()?;
+        let manifest = Self {
+            remotes: fields.remotes,
+            forges: fields.forges,
+            actions: fields.actions,
+            vars: fields
+                .vars
+                .into_iter()
+                .map(|(name, fields)| Ok((name.clone(), fields.into_spec(&name)?)))
+                .collect::<Result<_, ManifestError>>()?,
+            data: fields.data,
+            default_disabled: fields.default_disabled,
+        };
+        manifest.validate(read_as)?;
         Ok(manifest)
     }
 
@@ -160,10 +237,13 @@ impl Manifest {
             for (id, remote) in &self.remotes {
                 remote.validate(id, &self.forges)?;
                 if let Some(one) = directories.insert(id.as_str().to_ascii_lowercase(), id) {
-                    return Err(ManifestError::RemotesShareOneDirectory {
+                    return Err(ManifestErrorKind::RemotesShareOneDirectory {
                         one: one.clone(),
                         other: id.clone(),
-                    });
+                    }
+                    .between_fields(
+                        [one, id].map(|id| DeclarationName::Remote(id.clone()).path()),
+                    ));
                 }
             }
         }
@@ -183,11 +263,15 @@ impl Manifest {
             if let Some(id) = action.id()
                 && let Some(first) = seen.insert(id, action_number)
             {
-                return Err(ManifestError::DuplicateActionId {
+                return Err(ManifestErrorKind::DuplicateActionId {
                     id: id.clone(),
                     first,
                     second: action_number,
-                });
+                }
+                .between_values(
+                    [first, action_number]
+                        .map(|number| DeclarationName::Action(number).path().key("id")),
+                ));
             }
 
             let metadata = action.metadata();
@@ -195,9 +279,9 @@ impl Manifest {
 
             // Report the forbidden remote reference before checking whether that remote exists.
             if let ReadAs::Included = read_as
-                && let Some(source) = action.source()
+                && let Some((field, source)) = action.source()
             {
-                check_included_source(source, &record)?;
+                check_included_source(source, field, &record)?;
             }
 
             action.validate(&record, &positions, &self.remotes, read_as)?;
@@ -208,3 +292,14 @@ impl Manifest {
         self.default_disabled.validate()
     }
 }
+
+/// Read `text` as one `T`, a record that holds an enum with a `type` field.
+#[cfg(test)]
+pub(crate) fn read_record<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, ReadError> {
+    Document::from_toml(text)
+        .unwrap_or_else(|error| panic!("{}", error.message))
+        .read()
+}
+
+#[cfg(test)]
+mod tests;

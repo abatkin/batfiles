@@ -141,8 +141,9 @@ fn fire(
 ) -> Fires {
     let ran = |since: Duration| Fires::No(format!("ran {}", ago(since)));
     match trigger {
-        // An action that fires on `missing` keeps what occupies its destinations itself.
-        Trigger::Missing | Trigger::Always => Fires::Yes,
+        // An action that fires on `missing` keeps what occupies its destinations itself. No
+        // validated manifest has a trigger in both table forms.
+        Trigger::Missing | Trigger::Always | Trigger::EveryAndAfter => Fires::Yes,
         Trigger::Bootstrap if bootstrap => Fires::Yes,
         Trigger::Bootstrap => Fires::No("not a bootstrap run".to_owned()),
         Trigger::Once => match entry.last_success {

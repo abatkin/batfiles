@@ -8,7 +8,8 @@ use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use super::DeclarationName;
-use super::check::{ManifestError, check_conditions};
+use super::check::check_conditions;
+use super::diagnostic::ManifestError;
 use crate::manifest::condition::{Condition, Gate};
 use crate::manifest::item::{ItemAddress, ItemKind};
 
@@ -29,9 +30,10 @@ impl DefaultDisabled {
             (ItemKind::Action, &self.actions),
             (ItemKind::Group, &self.groups),
         ] {
-            for entry in entries {
+            for (index, entry) in entries.iter().enumerate() {
                 let record = DeclarationName::Candidate {
                     kind,
+                    index,
                     address: entry.id.clone(),
                 };
                 check_conditions(entry.when.as_ref(), entry.unless.as_ref(), &record)?;
