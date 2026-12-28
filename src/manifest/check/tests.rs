@@ -29,8 +29,14 @@ fn local(source: &str) -> RepoPath {
 }
 
 fn source_error(source: &str) -> ManifestError {
-    check_source(&local(source), SourceShape::Any, &record(), &declaring(&[]))
-        .expect_err("expected the source to be refused")
+    check_source(
+        &local(source),
+        SourceShape::Any,
+        "dest",
+        &record(),
+        &declaring(&[]),
+    )
+    .expect_err("expected the source to be refused")
 }
 
 #[test]
@@ -55,6 +61,7 @@ fn a_source_names_a_path_within_its_repository() {
             check_source(
                 &local(accepted),
                 SourceShape::Any,
+                "dest",
                 &record(),
                 &declaring(&[])
             )
@@ -133,6 +140,7 @@ fn remote_error(written: &str) -> ManifestError {
     check_source(
         &remote_path(written),
         SourceShape::Any,
+        "dest",
         &record(),
         &declaring(&["core"]),
     )
@@ -146,6 +154,7 @@ fn a_remote_reference_follows_the_same_rules_as_a_local_source() {
             check_source(
                 &remote_path(accepted),
                 SourceShape::Any,
+                "dest",
                 &record(),
                 &declaring(&["core"])
             )
@@ -158,9 +167,24 @@ fn a_remote_reference_follows_the_same_rules_as_a_local_source() {
 #[test]
 fn a_source_may_only_name_a_remote_the_manifest_declares() {
     let written = remote_path("@core/shell/zshrc");
-    assert!(check_source(&written, SourceShape::Any, &record(), &declaring(&["core"])).is_ok());
-    let refused = check_source(&written, SourceShape::Any, &record(), &declaring(&["work"]))
-        .expect_err("expected an undeclared remote to be refused");
+    assert!(
+        check_source(
+            &written,
+            SourceShape::Any,
+            "dest",
+            &record(),
+            &declaring(&["core"])
+        )
+        .is_ok()
+    );
+    let refused = check_source(
+        &written,
+        SourceShape::Any,
+        "dest",
+        &record(),
+        &declaring(&["work"]),
+    )
+    .expect_err("expected an undeclared remote to be refused");
     assert!(matches!(
         refused,
         ManifestError::SourceRemoteUndeclared { .. }
@@ -177,6 +201,7 @@ fn a_path_that_breaks_a_rule_is_reported_as_that_rather_than_as_an_undeclared_re
         check_source(
             &remote_path("@core/../secrets"),
             SourceShape::Any,
+            "dest",
             &record(),
             &declaring(&[])
         )
@@ -193,6 +218,7 @@ fn a_refused_remote_reference_names_the_remote_rather_than_the_repository() {
             "@core//etc/passwd",
             "is not relative to the root of remote `core`",
         ),
+        ("@core/~/zshrc", "must be a path within remote `core`"),
         ("@core", "names the whole of remote `core`"),
         ("@core/shell/..", "names the whole of remote `core`"),
     ] {
@@ -214,6 +240,7 @@ fn a_path_within_a_remote_may_not_start_the_reference_over() {
         check_source(
             &structured["source"],
             SourceShape::Any,
+            "dest",
             &record(),
             &declaring(&["core"])
         )
@@ -235,12 +262,22 @@ fn declaring_a_file() -> BTreeMap<ItemId, Remote> {
 #[test]
 fn a_file_remote_is_named_whole_and_never_as_a_directory() {
     let remotes = declaring_a_file();
-    let check =
-        |written: &str, shape| check_source(&remote_path(written), shape, &record(), &remotes);
+    let check = |written: &str, shape| {
+        check_source(&remote_path(written), shape, "dest", &record(), &remotes)
+    };
     assert!(check("@pathogen", SourceShape::Any).is_ok());
     let structured: BTreeMap<String, RepoPath> =
         toml::from_str("source = { remote = \"pathogen\" }\n").expect("a well-formed reference");
-    assert!(check_source(&structured["source"], SourceShape::Any, &record(), &remotes).is_ok());
+    assert!(
+        check_source(
+            &structured["source"],
+            SourceShape::Any,
+            "dest",
+            &record(),
+            &remotes
+        )
+        .is_ok()
+    );
 
     let inside = check("@pathogen/autoload/pathogen.vim", SourceShape::Any)
         .expect_err("a file remote has no paths inside it")

@@ -84,11 +84,17 @@ impl Action {
         match self {
             Self::Run(action) => check_run(action, record),
             Self::Symlink(action) => {
-                check_source(&action.source, SourceShape::Any, record, remotes)?;
+                check_source(&action.source, SourceShape::Any, "dest", record, remotes)?;
                 check_template(&action.dest, "dest", ValueRule::Destination, record)
             }
             Self::SymlinkDir(action) => {
-                check_source(&action.source_dir, SourceShape::Directory, record, remotes)?;
+                check_source(
+                    &action.source_dir,
+                    SourceShape::Directory,
+                    "dest-dir",
+                    record,
+                    remotes,
+                )?;
                 check_child_filter("include", action.include.as_ref(), record)?;
                 check_child_filter("exclude", action.exclude.as_ref(), record)?;
                 check_template(&action.dest_dir, "dest-dir", ValueRule::Destination, record)
@@ -97,15 +103,21 @@ impl Action {
                 check_template(&action.dest, "dest", ValueRule::Destination, record)
             }
             Self::Copy(action) => {
-                check_source(&action.source, SourceShape::Any, record, remotes)?;
+                check_source(&action.source, SourceShape::Any, "dest", record, remotes)?;
                 check_template(&action.dest, "dest", ValueRule::Destination, record)
             }
             Self::CopyDir(action) => {
-                check_source(&action.source_dir, SourceShape::Directory, record, remotes)?;
+                check_source(
+                    &action.source_dir,
+                    SourceShape::Directory,
+                    "dest-dir",
+                    record,
+                    remotes,
+                )?;
                 check_template(&action.dest_dir, "dest-dir", ValueRule::Destination, record)
             }
             Self::Template(action) => {
-                check_source(&action.source, SourceShape::Any, record, remotes)?;
+                check_source(&action.source, SourceShape::Any, "dest", record, remotes)?;
                 check_template(&action.dest, "dest", ValueRule::Destination, record)
             }
             Self::EditConfig(action) => {
@@ -139,7 +151,13 @@ impl Action {
                 check_template(&action.dest, "dest", ValueRule::Destination, record)
             }
             Self::GitCloneList(action) => {
-                check_source(&action.source, SourceShape::Any, record, remotes)?;
+                check_source(
+                    &action.source,
+                    SourceShape::Any,
+                    "dest-dir",
+                    record,
+                    remotes,
+                )?;
                 check_template(&action.dest_dir, "dest-dir", ValueRule::Destination, record)
             }
             // Nested inclusions are dropped later, so their remote references need not resolve.

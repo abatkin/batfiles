@@ -186,7 +186,7 @@ allow-env-templates = true
 
 Without it, a lookup in `env` fails the record, in a [template
 file](../variables.md#template-files) or an
-[`edit-config`](edit-config.md#assignments) expression as in a field. The remote's `[vars]`
+[`edit-config`](edit-config.md#assignments) expression or template as in a field. The remote's `[vars]`
 values are templates under the same permission: without it, one reading `env`
 has [no value](../variables.md#variables-with-no-value), so that `${x}` in a URL
 cannot carry what `x = "${env.TOKEN}"` read. A dynamic declaration's

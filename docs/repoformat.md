@@ -103,6 +103,9 @@ The structured form is closed and requires `remote`; omitting `path` means
 - Tree paths must be nonempty, relative, and remain strictly inside the tree.
   `.` and `..` are allowed only within that constraint. `.`, `./`, `shell/..`,
   and a tree remote with no path are invalid.
+- A path within a tree may not be `~` or start with `~/`; the usual cause is a
+  swapped source and destination. Elsewhere `~` is ordinary text, as in `~foo`
+  and `files/~/foo`.
 - Use `/` separators. Anchored paths and drive prefixes are rejected according
   to the host's path syntax. Symlinks within a repository may point outside it.
 - An initial `@` is reserved with no escape, including inside a structured
