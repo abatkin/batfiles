@@ -81,8 +81,8 @@ string, number, boolean, list, or dictionary with string keys, but not null.
 
 **`template`** is text with `${...}` in it, and always gives a string: where
 `expression = "data.port"` assigns the number `8080`, `template = "${data.port}"`
-assigns `"8080"`. As in any template, `$${` writes a literal `${`, and a
-`${...}` that gives a list, dictionary, or null is an error.
+assigns `"8080"`. As in any template, `$${` writes a literal `${`. Each `${...}`
+must evaluate to a string, number, or boolean.
 
 An expression or template reads what a condition on the action reads, and `env`.
 In an included manifest, that is the
