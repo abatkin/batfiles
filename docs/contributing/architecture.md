@@ -119,7 +119,7 @@ policy differs from seeds.
 | Package | Owns |
 | --- | --- |
 | `batfiles`, at the root | The binary, and everything the other package does not: file access, output, the manifest types under `src/manifest/`, and their validation. Its `Cargo.toml` holds the version the release scripts read. |
-| `crates/batfiles-format` | Manifest text in TOML or the native format, the document either is read into, and how the native format writes each record type. Also the text of `data.toml`, and the nesting guard for TOML that `toml_edit` parses. It takes text from its caller, touches no files, and prints nothing. |
+| `crates/batfiles-format` | Manifest text in TOML or the native format, the document either is read into, and how the native format writes each record type. Also the text of clone lists and `data.toml`, and the nesting guard for TOML that `toml_edit` parses. It takes text from its caller, touches no files, and prints nothing. |
 
 `batfiles-format` reads the text of a leaf or included manifest into a
 `Document`: its sections, records, and fields in the order they were written,
@@ -129,6 +129,8 @@ only the comments and places differ. A document knows nothing of what batfiles
 accepts, so it holds any manifest that parses, including one that validation
 refuses. `[data]` also keeps its original text, and cannot be edited.
 `data.toml` is read into a document too, in which every top-level key is data.
+So is a clone list, whose entries are native records with no section header or
+type.
 
 A native record gives its required fields without their names, and what quotes
 mean in a value depends on its field, so the native reader has to know each

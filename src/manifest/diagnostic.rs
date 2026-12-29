@@ -1,4 +1,4 @@
-//! Say where in the text of a manifest, or of a `data.toml`, an error is. See [reading the
+//! Say where in the text of a manifest, a clone list, or a `data.toml` an error is. See [reading the
 //! manifest](../../docs/repoformat.md#reading-the-manifest).
 
 use std::fmt;
@@ -134,17 +134,10 @@ impl LoadError {
         error: ManifestError,
     ) -> Self {
         let ManifestError { kind, paths, part } = error;
-        let mut spans: Vec<_> = paths.iter().map(|path| document.span(path, part)).collect();
-        spans.sort_unstable_by_key(|span| span.start);
-        let location = match spans.as_slice() {
-            [] => ManifestLocation::new(text, &(0..0), None),
-            [only] => ManifestLocation::new(text, only, None),
-            [first, second, ..] => ManifestLocation::new(text, second, Some(first)),
-        };
         Self::Invalid {
             format,
             kind,
-            location,
+            location: ManifestLocation::of(text, document, &paths, part),
         }
     }
 }
@@ -159,7 +152,19 @@ pub(crate) struct ManifestLocation {
 }
 
 impl ManifestLocation {
-    fn new(text: &str, span: &Range<usize>, first: Option<&Range<usize>>) -> Self {
+    /// The location of `part` of the field at each of `paths`, which conflict if there are
+    /// several, in any order.
+    pub(super) fn of(text: &str, document: &Document, paths: &[FieldPath], part: Part) -> Self {
+        let mut spans: Vec<_> = paths.iter().map(|path| document.span(path, part)).collect();
+        spans.sort_unstable_by_key(|span| span.start);
+        match spans.as_slice() {
+            [] => Self::new(text, &(0..0), None),
+            [only] => Self::new(text, only, None),
+            [first, second, ..] => Self::new(text, second, Some(first)),
+        }
+    }
+
+    pub(super) fn new(text: &str, span: &Range<usize>, first: Option<&Range<usize>>) -> Self {
         Self {
             at: position(text, span.start),
             first: first.map(|first| position(text, first.start)),
@@ -191,7 +196,8 @@ fn character_at(text: &str, offset: usize) -> usize {
     text.floor_char_boundary(offset).max(marked)
 }
 
-fn position(text: &str, offset: usize) -> Position {
+/// The position of the character that holds byte `offset` of a file's `text`.
+pub(super) fn position(text: &str, offset: usize) -> Position {
     let unmarked = without_mark(text);
     let marked = text.len() - unmarked.len();
     Position::at(unmarked, character_at(text, offset) - marked)

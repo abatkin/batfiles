@@ -49,6 +49,7 @@ pub(crate) struct Condition {
 
 impl Condition {
     /// Parse a condition, returning an error for invalid syntax.
+    #[cfg(test)]
     pub fn new(source: &str) -> Result<Self, SyntaxError> {
         let condition = Self::from(source.to_owned());
         condition.syntax().map_err(SyntaxError::clone)?;

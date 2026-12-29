@@ -259,8 +259,8 @@ Clone-list exclusions appear under their parent in entry order. Unrequested
 entries are silent; expected exclusions are verbose detail:
 
 ```text
-not cloning https://github.com/company/internal-zsh-tools.git (plugins.txt line 2): when "work" is false
-not cloning https://github.com/romkatv/powerlevel10k.git (id=p10k, plugins.txt line 3): action `zsh-plugins.p10k` is disabled
+not cloning https://github.com/romkatv/powerlevel10k.git (id=p10k, plugins.txt line 5): action `zsh-plugins.p10k` is disabled
+not cloning https://github.com/company/internal-zsh-tools.git (plugins.txt line 7): when "work" is false
 ```
 
 Failed entry conditions warn in the same `not cloning` frame and leave other

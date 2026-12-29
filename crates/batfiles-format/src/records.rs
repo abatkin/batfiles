@@ -1,8 +1,8 @@
-//! What each record of a native manifest is written with: its required fields in the order they
-//! are written, and how the value of each field is read.
+//! What each record of a native manifest or a clone list is written with: its required fields in
+//! the order they are written, and how the value of each field is read.
 //!
-//! The manifest types of the `batfiles` package decide which records are valid. A test there
-//! holds these descriptions to those types.
+//! The types of the `batfiles` package decide which records are valid. Tests there hold these
+//! descriptions to those types.
 
 use crate::document::{Content, Document};
 use crate::path::{FieldPath, Step};
@@ -19,6 +19,9 @@ pub const SECTIONS: [&str; 6] = [
     DATA,
     "default-disabled",
 ];
+
+/// The section that holds the entries of a clone list, which writes no header for it.
+pub const ENTRIES: &str = "entries";
 
 /// What a record is written with. A position is permanent: a field added later is an attribute.
 #[derive(Debug, Clone, Copy)]
@@ -65,6 +68,7 @@ pub fn record_at(document: &Document, path: &FieldPath) -> Option<(usize, &'stat
         ("actions", _) => Some((2, typed(ACTIONS)?)),
         ("remotes", _) => Some((2, typed(REMOTES)?)),
         ("forges", _) => Some((2, &FORGE)),
+        (ENTRIES, _) => Some((2, &ENTRY)),
         ("vars", _) => match steps.get(2..4) {
             Some([Step::Key(cases), Step::Index(_)]) if VARIABLE.block == Some(cases) => {
                 Some((4, &CASE))
@@ -345,6 +349,14 @@ pub const CASE: RecordType = RecordType {
     name: "a case",
     positional: &[template("value")],
     attributes: &[&[literal("when")], CAPTURE],
+    block: None,
+};
+
+/// One entry of a clone list. An `id` comes first, as its label.
+pub const ENTRY: RecordType = RecordType {
+    name: "a clone-list entry",
+    positional: &[literal("repository")],
+    attributes: &[&[literal("ref"), literal("dest-name")], GATE],
     block: None,
 };
 

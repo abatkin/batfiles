@@ -4,7 +4,7 @@
 use super::fields;
 use crate::document::{Comments, Content, Document, Entry, List, Table, Value};
 use crate::native::quoted::Quoted;
-use crate::native::{check_characters, read};
+use crate::native::{check_characters, read, read_clone_list};
 use crate::records::{ACTIONS, CANDIDATES, CASE, FORGE, Field, Kind, REMOTES, RecordType};
 use crate::syntax::SyntaxError;
 
@@ -647,7 +647,10 @@ fn quotes_hold_what_they_do_in_toml() {
 
 /// Nothing a file can hold makes reading panic, and every error is somewhere in it.
 fn check(text: &str) {
-    if let Err(error) = read(text) {
+    for error in [read(text), read_clone_list(text)]
+        .into_iter()
+        .filter_map(Result::err)
+    {
         let first = error.first.unwrap_or_default();
         for span in [error.span, first] {
             assert!(text.get(span.clone()).is_some(), "{span:?} of\n{text}");
@@ -677,6 +680,7 @@ fn a_manifest_cut_short_or_changed_anywhere_is_read_or_refused() {
             "[actions]\n- edit-config a {\n  a = ",
             "[actions]\n- include-remote a data.b=",
             "[data]\n",
+            "a: b\n  ref=",
             "",
         ]);
         check(&format!("{start}{}", random.pieces(12)));

@@ -283,40 +283,63 @@ Missing or unreadable files fail when the action runs, naming the path.
 
 ## The clone list format
 
-A `git-clone-list` source is a text file with one repository per line:
+A `git-clone-list` source is a text file with one entry per repository, written
+the same way whichever format the manifest is in:
 
 ```text
 # vim plugins
 https://github.com/tpope/vim-fugitive.git
-https://github.com/romkatv/powerlevel10k.git dest-name=p10k id=p10k
-https://github.com/company/internal-zsh-tools.git when="work" # work only
+
+# zsh plugins
+p10k: https://github.com/romkatv/powerlevel10k.git
+  dest-name=powerlevel10k
+-     https://github.com/company/internal-zsh-tools.git when=work
 ```
 
 ```text
-<repository> [<key>=<value> ...] [# <comment>]
+[<id>: | -] <repository> [<key>=<value> ...] [# <comment>]
 ```
 
-The repository is the first whitespace-delimited field, passed unchanged to
-Git. Blank lines are ignored. The first `#` outside quoted values begins a
-comment; encode a repository URL's literal `#` as `%23`.
+An entry starts at the left margin, and an indented line continues the entry
+above it. Extra spaces and blank lines mean nothing.
 
-| Key | Type | Description |
+The optional ID is the first word and ends with a colon. It follows the
+[ID rules](#names-and-ids), permits
+[individual selection](cmdline.md#addresses), and appears in diagnostics as
+`id=p10k, plugins.txt line 5`. Other entries are named by file and line alone,
+the line being the one the entry starts on. `-` holds the place of an ID, so that
+repositories line up, and means the same as leaving it out. IDs are never derived
+from directory names: `ack.vim` is a valid directory name but not an ID.
+
+The repository is required and is passed to Git as its text says. The attributes
+after it are optional, in any order:
+
+| Attribute | Type | Description |
 | --- | --- | --- |
-| `id` | ID | Entry address suffix and diagnostic name |
 | `ref` | string | Branch, tag, or commit; follows [ref rules](actions/git-clone.md#ref-following-one-branch-tag-or-commit) |
 | `dest-name` | string | Explicit clone directory name |
 | `when` / `unless` | condition | Entry gate; at most one |
 
-Unknown keys, repeated keys, empty `key=` values, and fields lacking `=` fail.
-Values may be quoted with `'` or `"` to contain spaces or `#`. Inside quotes,
-only `\\`, `\"`, and `\'` are escapes; other escapes and unclosed quotes fail.
+An attribute has no space around its `=`. Unknown, repeated, and empty
+attributes fail, and so does a second value without a key.
 
 Conditions use the enclosing action's scope and the shared
 [condition rules](variables.md#conditions). See [preparation](cmdline.md#clone-list-preparation)
-for evaluation timing. An explicit `id` permits [individual selection](cmdline.md#addresses)
-and appears in diagnostics as `id=p10k, plugins.txt line 3`; otherwise entries
-are named by file and line. IDs are never derived from directory names:
-`ack.vim` is a valid directory name but not an ID.
+for evaluation timing.
+
+### Quotes in a clone list
+
+- A `#` at the start of a word begins a comment. Inside a word it is text, so
+  `https://example.com/a.git#part` keeps `#part`.
+- Text without quotes has no escapes: `C:\src\tools` keeps its backslashes. Text
+  needs quotes if it has a space, a comma, or a quote character in it, or starts
+  with a bracket, a brace, or `#`. The quotes go around all of a repository or
+  value, as in `dest-name="my plugin"`.
+- Double quotes take TOML's escapes, such as `\"` and `\\`. Single quotes take
+  none and keep their contents exactly.
+- Batfiles evaluates nothing in a repository, `ref`, or `dest-name`. An unescaped
+  `${` outside single quotes fails: write `'${name}'` or `$${name}` for the text
+  `${name}`.
 
 ### What a clone is called
 
@@ -330,7 +353,8 @@ asks for an explicit `dest-name`.
 Destination names must be unique ignoring case on every platform; entry IDs
 must also be unique. Duplicate errors name both lines. One repository under two
 distinct destination names is valid, and destination spelling is preserved.
-The first error stops list loading, identifying the file, line, and fault.
+The first error stops list loading. It names the list, line, and column, and quotes
+the line, as [manifest errors](#reading-the-manifest) do.
 
 ## Default-disabled bootstrap entries
 

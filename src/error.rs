@@ -448,11 +448,10 @@ pub(crate) enum Error {
     UnsupportedOnPlatform { action_type: &'static str },
 
     /// A clone list failed parsing or validation.
-    #[error("invalid clone list in {}, line {line}: {source}", .path.display())]
+    #[error("invalid clone list in {}: {source}", .path.display())]
     CloneList {
         path: PathBuf,
-        line: usize,
-        source: clone_list::CloneListError,
+        source: Box<clone_list::CloneListError>,
     },
 
     /// A download failed during connection, transfer, or redirect handling.

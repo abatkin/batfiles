@@ -1,5 +1,5 @@
-//! What messages about a native manifest say where a TOML one's wording would name tables, keys,
-//! or fields that the author did not write.
+//! What messages about a native manifest or a clone list say where a TOML manifest's wording would
+//! name tables, keys, or fields that the author did not write.
 
 use batfiles_format::records::{self, Field, Kind, RecordType};
 use batfiles_format::{Content, Document, FieldPath, Problem, ReadError, Step};
@@ -104,7 +104,7 @@ fn add_remote(id: &str) -> String {
     format!("add it to `[remotes]`, such as `{id}: git <url>`")
 }
 
-/// Why the native manifest `document` does not follow the schema, for `error` from reading it.
+/// Why the native manifest or clone list `document` does not follow the schema, for `error` from reading it.
 pub(super) fn schema_message(document: &Document, error: &ReadError) -> String {
     let steps = error.path().steps();
     let Some((depth, shape)) = records::record_at(document, error.path()) else {
@@ -229,6 +229,7 @@ fn expected_in(shape: &RecordType, keys: &[&str], described: &str) -> String {
             "git-clone" => "the URL or path of one Git repository".to_owned(),
             _ => "one URL".to_owned(),
         },
+        ["repository"] => "the URL or path of one Git repository".to_owned(),
         ["source" | "source-dir"] => "a repository path or `@remote/path`".to_owned(),
         [name] if matches!(kind, Some(Kind::Templates | Kind::Data)) => {
             format!("written an entry at a time, as `{name}.<name>=<value>`")

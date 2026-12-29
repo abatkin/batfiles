@@ -107,7 +107,7 @@ fn an_entry_carries_a_condition_of_its_own() {
     let origin = BareRepo::new();
     let tree = one_list(&format!(
         "{origin} dest-name=everywhere\n\
-         {origin} dest-name=only-at-work when=\"work\" id=at-work\n\
+         at-work: {origin} dest-name=only-at-work when=\"work\"\n\
          {origin} dest-name=not-on-windows unless=\"facts.family == 'windows'\"\n",
         origin = display(&origin.origin())
     ));
@@ -245,14 +245,14 @@ fn missing_repository(origin: &BareRepo) -> std::path::PathBuf {
 fn a_failing_entry_names_its_id_where_it_has_one() {
     let origin = BareRepo::new();
     let tree = one_list(&format!(
-        "{} id=p10k dest-name=gone\n",
+        "# prompt\n\np10k:\n  {}\n  dest-name=gone\n",
         display(&missing_repository(&origin))
     ));
 
     let assertion = tree.batfiles().arg("sync").assert().success();
 
     assert!(
-        stderr_of(&assertion).contains("(id=p10k, plugins.txt line 1)"),
+        stderr_of(&assertion).contains("(id=p10k, plugins.txt line 3)"),
         "{}",
         stderr_of(&assertion)
     );
@@ -441,7 +441,7 @@ dest-dir = "~/.plugins"
     let stderr = stderr_of(&assertion);
     assert!(stderr.contains("plugins.txt"), "{stderr}");
     assert!(stderr.contains("line 2"), "{stderr}");
-    assert!(stderr.contains("unknown key `colour`"), "{stderr}");
+    assert!(stderr.contains("unknown attribute `colour`"), "{stderr}");
 }
 
 #[test]
@@ -623,7 +623,7 @@ fn every_fault_names_what_is_wrong_with_the_line() {
     for (list, expected) in [
         (
             "https://e.example/a.git https://e.example/b.git\n",
-            "which is not `key=value` metadata",
+            "one value too many: a clone-list entry takes `repository`",
         ),
         (
             "https://e.example/a.git when=\"work &&\"\n",
@@ -639,19 +639,25 @@ fn every_fault_names_what_is_wrong_with_the_line() {
         ),
         (
             "https://e.example/a.git ref=\"unfinished\n",
-            "opens a quote that never closes",
+            "this quote is never closed",
         ),
-        ("https://e.example/a.git id=ack.vim\n", "is not a valid ID"),
-        ("git@host:\n", "write `dest-name=` to say what to call"),
+        (
+            "ack.vim: https://e.example/a.git\n",
+            "`ack.vim` is not a valid ID",
+        ),
+        (
+            "https://e.example/.git\n",
+            "write `dest-name=` to say what to call",
+        ),
         (
             "https://e.example/a.git\n\
              https://elsewhere.example/a.git\n",
-            "which line 1 already clones into",
+            "two entries clone into `a`; write `dest-name=`",
         ),
         (
             "https://e.example/Plugin.git\n\
              https://elsewhere.example/plugin.git\n",
-            "differs only in case",
+            "differ only in case",
         ),
     ] {
         let tree = one_list(list);
@@ -664,6 +670,86 @@ fn every_fault_names_what_is_wrong_with_the_line() {
             stderr_of(&assertion)
         );
     }
+}
+
+/// The whole error `sync` stops with on the list `list`, with the list named `LIST`.
+fn refused(list: &str) -> String {
+    let tree = one_list(list);
+    let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+    stderr_of(&assertion).replace(&display(&tree.path("repo/plugins.txt")), "LIST")
+}
+
+#[test]
+fn a_fault_shows_the_list_place_and_line_it_is_on() {
+    assert_eq!(
+        refused(
+            "https://e.example/a.git\n\
+             b: https://e.example/b.git\n  ref=main\n  colour=blue\n"
+        ),
+        "error: invalid clone list in LIST: unknown attribute `colour`: a clone-list entry takes \
+         `ref`, `dest-name`, `when`, `unless`\n\
+         at line 4, column 3\n  |\n\
+         4 |   colour=blue\n  \
+           |   ^^^^^^\n"
+    );
+    assert_eq!(
+        refused("https://e.example/a.git\n- https://e.example/b.git\n  dest-name=A\n"),
+        "error: invalid clone list in LIST: two entries clone into `a` and `A`, which differ only \
+         in case; on a filesystem that ignores case they are one directory\n\
+         at line 3, column 13 (first at line 1, column 1)\n  |\n\
+         3 |   dest-name=A\n  \
+           |             ^\n"
+    );
+}
+
+#[test]
+fn an_id_written_as_an_attribute_is_answered_with_the_label_to_write() {
+    let error = refused("https://github.com/romkatv/powerlevel10k.git dest-name=p10k id=p10k\n");
+    assert!(
+        error.contains(
+            "`p10k: https://github.com/romkatv/powerlevel10k.git`\nat line 1, column 61\n"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_literal_placeholder_is_kept_and_an_interpolation_is_refused() {
+    let origin = BareRepo::new();
+    let tree = one_list(&format!(
+        "{origin} dest-name='${{one}}'\n{origin} dest-name=$${{two}}\n",
+        origin = display(&origin.origin())
+    ));
+
+    tree.batfiles().arg("sync").assert().success();
+
+    assert_eq!(entries(&tree.home(".plugins")), ["${one}", "${two}"]);
+    let error = refused("https://e.example/a.git ref=${env.REF}\n");
+    assert!(error.contains("nothing is evaluated here"), "{error}");
+    assert!(error.contains("at line 1, column 29\n"), "{error}");
+}
+
+#[test]
+fn a_native_manifest_reads_the_same_list_and_addresses_an_entry_by_its_label() {
+    let origin = BareRepo::new();
+    let tree = Tree::native();
+    tree.write_manifest("[actions]\nplugins: git-clone-list plugins.txt ~/.plugins\n");
+    tree.repo_file(
+        "plugins.txt",
+        &format!(
+            "one: {origin} dest-name=first\n-    {origin} dest-name=second\n",
+            origin = display(&origin.origin())
+        ),
+    );
+
+    tree.batfiles()
+        .args(["apply-action", "--id", "plugins.one"])
+        .assert()
+        .success();
+    assert_eq!(entries(&tree.home(".plugins")), ["first"]);
+
+    tree.batfiles().arg("sync").assert().success();
+    assert_eq!(entries(&tree.home(".plugins")), ["first", "second"]);
 }
 
 #[test]
