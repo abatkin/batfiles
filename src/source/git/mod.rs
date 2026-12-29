@@ -18,6 +18,8 @@ pub(crate) use clone::{clone_or_update, clone_repository, ref_suffix};
 pub(crate) use origin::{Origin, recorded_origin, same_origin};
 use process::{launch, stderr_summary};
 
+use crate::output::{escape_controls, shown_path};
+
 /// Failures when cloning or updating a repository.
 #[derive(Debug, ThisError)]
 pub(crate) enum GitError {
@@ -29,7 +31,7 @@ pub(crate) enum GitError {
     Unavailable { source: io::Error },
 
     /// A `git` command ran and failed, carrying git's own diagnostic.
-    #[error("git {command} failed in {}: {message}", .path.display())]
+    #[error("git {command} failed in {}: {message}", shown_path(.path))]
     Failed {
         command: &'static str,
         path: PathBuf,
@@ -40,7 +42,7 @@ pub(crate) enum GitError {
     #[error(
         "cannot update {}: it is a directory, and not a git clone; \
          move it aside and run sync again",
-        .path.display()
+        shown_path(.path)
     )]
     NotAClone { path: PathBuf },
 
@@ -48,7 +50,7 @@ pub(crate) enum GitError {
     #[error(
         "cannot update {}: its .git belongs to a checkout somewhere else, so updating it \
          would change that one; move it aside and run sync again",
-        .path.display()
+        shown_path(.path)
     )]
     CloneElsewhere { path: PathBuf },
 
@@ -56,14 +58,14 @@ pub(crate) enum GitError {
     #[error(
         "cannot update {}: it has a .git but nothing checked out, so it is an incomplete \
          or damaged clone ({message}); move it aside and run sync again",
-        .path.display()
+        shown_path(.path)
     )]
     CloneIncomplete { path: PathBuf, message: String },
 
     /// The declared ref resolves to no branch, tag, or commit in the clone.
     #[error(
-        "cannot follow `{git_ref}` in {}: no branch, tag, or commit of that name is in the clone",
-        .path.display()
+        "cannot follow `{}` in {}: no branch, tag, or commit of that name is in the clone",
+        escape_controls(.git_ref), shown_path(.path)
     )]
     RefUnresolvable { path: PathBuf, git_ref: String },
 }

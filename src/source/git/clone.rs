@@ -11,7 +11,7 @@ use crate::error::Error;
 use crate::filesystem::directory;
 use crate::filesystem::paths::{self, ExistingNode, Occupancy, RepositoryRoot};
 use crate::filesystem::replace::{ConflictDecision, ConflictResolver, ExistingContent};
-use crate::output::{Reporter, Verb};
+use crate::output::{Reporter, Verb, escape_controls, shown_path};
 
 /// Clone into a vacant or replaceable destination, or update an existing clone. Resolve other
 /// occupants, including unusable clones, using `resolver`. Existing clones retain their
@@ -34,7 +34,7 @@ pub(crate) fn clone_or_update(
                 reporter.info(&format!(
                     "{} {}",
                     Verb::Update.for_mode(mode),
-                    dest.display()
+                    shown_path(dest)
                 ));
                 return Ok(false);
             }
@@ -67,8 +67,8 @@ pub(crate) fn clone_or_update(
             reporter.info(&format!(
                 "{} the symlink at {} to {} to make room for the clone",
                 Verb::Remove.for_mode(mode),
-                dest.display(),
-                written.display()
+                shown_path(dest),
+                shown_path(&written)
             ));
             clone_here()
         }
@@ -108,9 +108,10 @@ fn clone(
         clone_repository(url, dest, git_ref, reporter)?;
     }
     reporter.info(&format!(
-        "{} {} from {url}{}",
+        "{} {} from {}{}",
         Verb::Clone.for_mode(mode),
-        dest.display(),
+        shown_path(dest),
+        escape_controls(url),
         ref_suffix(git_ref)
     ));
     Ok(true)
@@ -143,9 +144,11 @@ pub(crate) fn clone_repository(
     Ok(())
 }
 
-/// ` at <ref>`, or nothing where none was declared.
+/// ` at <ref>` for a message, or nothing where none was declared.
 pub(crate) fn ref_suffix(git_ref: Option<&str>) -> String {
-    git_ref.map(|it| format!(" at {it}")).unwrap_or_default()
+    git_ref
+        .map(|it| format!(" at {}", escape_controls(it)))
+        .unwrap_or_default()
 }
 
 /// Require a real `.git` directory, a worktree rooted at `dest`, and a resolvable

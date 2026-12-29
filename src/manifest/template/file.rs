@@ -11,6 +11,7 @@ use simple_expressions::types::error::{Error as ExpressionError, ErrorKind};
 use super::{TemplateScope, render};
 use crate::error::Error;
 use crate::manifest::condition::{self, COERCIONS, Position};
+use crate::output::escape_controls;
 
 /// How many `if` and `for` blocks may enclose one another.
 const MAX_BLOCK_DEPTH: usize = 256;
@@ -103,7 +104,7 @@ fn position(error: &ExpressionError) -> Position {
 /// what the author wrote where the error is.
 fn syntax(error: &ExpressionError) -> String {
     match error.kind() {
-        ErrorKind::Parse(message) => condition::escape_controls(message),
+        ErrorKind::Parse(message) => escape_controls(message),
         _ => condition::UNPARSEABLE.to_owned(),
     }
 }

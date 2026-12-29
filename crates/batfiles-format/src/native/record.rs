@@ -230,7 +230,7 @@ impl Reader<'_> {
     }
 
     /// Refuse the `id` attribute here, whose `=` is at `equals`, showing the label to write
-    /// instead, with the ID and the repository as the entry has them if they serve.
+    /// instead, with the ID and the repository that the entry has before here if they serve.
     fn id_attribute(&self, equals: usize, entry: &Table) -> SyntaxError {
         let mut value = self.from(equals + 1);
         if self.text[..equals].ends_with([' ', '\t']) {
@@ -239,6 +239,7 @@ impl Reader<'_> {
         let named = Named {
             name: ID,
             has_key: true,
+            is_scalar: true,
         };
         let id = match value.value(Kind::Literal, named) {
             Ok(Value {
@@ -248,7 +249,7 @@ impl Reader<'_> {
             _ => String::new(),
         };
         let id = match id.trim_start_matches(['-', '_']) {
-            "" => "name",
+            "" => "<id>",
             id => id,
         };
         let repository = entry
@@ -256,7 +257,7 @@ impl Reader<'_> {
             .filter(|value| matches!(&value.content, Content::String(text) if !text.is_empty()))
             .and_then(|value| self.text.get(value.span.clone()?))
             .filter(|written| !written.contains('\n'))
-            .unwrap_or("https://github.com/romkatv/powerlevel10k.git");
+            .unwrap_or("<repository>");
         SyntaxError::new(
             self.at..equals + 1,
             format!(
@@ -467,7 +468,7 @@ impl Reader<'_> {
             }
             let (field, mut value) = match self.assigned_key() {
                 Some((parts, equals, is_spaced)) => {
-                    if shape.name == ENTRY.name && parts[0].name == ID {
+                    if shape.is_clone_list_entry() && parts[0].name == ID {
                         return Err(self.id_attribute(equals, &record.table));
                     }
                     let value = self.attribute(shape, &parts, equals, is_spaced)?;
@@ -486,6 +487,7 @@ impl Reader<'_> {
                     let named = Named {
                         name: field.name,
                         has_key: false,
+                        is_scalar: shape.is_clone_list_entry(),
                     };
                     let value = self.value(field.kind, named)?;
                     last = Some(Word {
@@ -576,7 +578,7 @@ impl Reader<'_> {
         let start = self.at;
         let written = self.text[start..equals].trim_end();
         let refused = |message: String| Err(SyntaxError::new(start..equals + 1, message));
-        let is_entry = shape.name == ENTRY.name;
+        let is_entry = shape.is_clone_list_entry();
         self.at = equals + 1;
         if is_spaced {
             return refused(format!(
@@ -636,6 +638,7 @@ impl Reader<'_> {
         let named = Named {
             name: written,
             has_key: true,
+            is_scalar: is_entry,
         };
         self.value(kind, named)
     }
@@ -651,7 +654,7 @@ impl Reader<'_> {
         let refused = |message| SyntaxError::new(word.clone(), message);
         if self.starts_line(self.at) {
             let start = match continues {
-                Continues::Indented if shape.name == ENTRY.name => {
+                Continues::Indented if shape.is_clone_list_entry() => {
                     "an entry starts at the left margin"
                 }
                 Continues::Indented => "a record or section starts at the left margin",

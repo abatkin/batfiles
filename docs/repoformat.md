@@ -303,7 +303,11 @@ p10k: https://github.com/romkatv/powerlevel10k.git
 An entry starts at the left margin, and an indented line continues the entry
 above it. Extra spaces and blank lines mean nothing.
 
-The optional ID is the first word and ends with a colon. It follows the
+The optional ID is the first word and ends with a colon, as in
+`p10k: https://example.com/pkg.git`. A space follows the colon, or a line break
+with the repository on an indented line. Without either, the colon is part of the
+repository and the entry has no ID, so `git@example.com:pkg.git` needs no quotes
+and `p10k:https://example.com/pkg.git` is all one repository. An ID follows the
 [ID rules](#names-and-ids), permits
 [individual selection](cmdline.md#addresses), and appears in diagnostics as
 `id=p10k, plugins.txt line 5`. Other entries are named by file and line alone,
@@ -321,7 +325,8 @@ after it are optional, in any order:
 | `when` / `unless` | condition | Entry gate; at most one |
 
 An attribute has no space around its `=`. Unknown, repeated, and empty
-attributes fail, and so does a second value without a key.
+attributes fail, and so does a second value without a key. A NUL character fails
+in a repository, `ref`, or `dest-name`.
 
 Conditions use the enclosing action's scope and the shared
 [condition rules](variables.md#conditions). See [preparation](cmdline.md#clone-list-preparation)

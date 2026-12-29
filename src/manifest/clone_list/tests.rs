@@ -1,3 +1,4 @@
+use batfiles_format::Problem;
 use batfiles_format::records::ENTRY;
 
 use super::*;
@@ -227,6 +228,19 @@ fn what_an_error_quotes_cannot_act_on_a_terminal() {
 }
 
 #[test]
+fn an_entry_is_on_the_line_it_starts_on() {
+    let list = "# plugins\r\n\r\na.git\r\nb: b.git\r\n  # Pinned.\r\n  ref=main\r\n\r\n- c.git\r\nd:\r\n  d.git";
+    for list in [
+        list.to_owned(),
+        list.replace('\r', ""),
+        format!("\u{feff}{list}"),
+    ] {
+        let lines: Vec<usize> = entries(&list).iter().map(|entry| entry.line).collect();
+        assert_eq!(lines, [3, 4, 8, 9], "{list:?}");
+    }
+}
+
+#[test]
 fn names_that_differ_are_not_in_conflict() {
     assert_eq!(
         entries(
@@ -243,12 +257,11 @@ fn names_that_differ_are_not_in_conflict() {
 #[test]
 fn an_entry_is_described_as_it_is_read() {
     let document = Document::from_clone_list("a nope=1\n").expect("the syntax");
-    let error = document
-        .read::<ListFields>()
-        .err()
-        .expect("an unknown field")
-        .to_string();
-    let mut read: Vec<&str> = error.split('`').skip(3).step_by(2).collect();
+    let error = document.read::<ListFields>().err().expect("an error");
+    let Problem::UnknownField(read) = error.problem() else {
+        panic!("{error}");
+    };
+    let mut read = read.to_vec();
     let mut described = vec!["id"];
     described.extend(ENTRY.positional.iter().map(|field| field.name));
     described.extend(ENTRY.attributes().map(|field| field.name));

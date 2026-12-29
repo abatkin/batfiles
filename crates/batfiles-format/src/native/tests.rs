@@ -1012,15 +1012,9 @@ fn clone_list_errors_say_what_to_write_instead_and_point_to_it() {
             "`p10k: https://e.example/a`",
         ),
         ("'my repo' ref=b\n  «id =» \"a.b\"\n", "`a-b: 'my repo'`"),
-        ("a: b «id=»\n", "`name: b`"),
-        (
-            "«id=»p10k https://e.example/a\n",
-            "`p10k: https://github.com/romkatv/powerlevel10k.git`",
-        ),
-        (
-            "'' «id=»[a]\n",
-            "`name: https://github.com/romkatv/powerlevel10k.git`",
-        ),
+        ("a: b «id=»\n", "`<id>: b`"),
+        ("«id=»p10k https://e.example/a\n", "`p10k: <repository>`"),
+        ("'' «id=»[a]\n", "`<id>: <repository>`"),
         // Values.
         ("«a»:\n", "`repository` is missing"),
         ("«-»\na\n", "is the next line missing its indentation?"),
@@ -1039,6 +1033,23 @@ fn clone_list_errors_say_what_to_write_instead_and_point_to_it() {
         ("a «ref»=b «ref»=c\n", "`ref` is written twice"),
         ("a «{»\n", "takes no block"),
         ("a ref=«'»b\n", "this quote is never closed"),
+        // One value, and never a list or a table.
+        (
+            "foo.git ref=a«,»b when=c\n",
+            "`ref` takes one value: a value with a comma in it needs quotes, as in `ref=\"a,b\"`",
+        ),
+        ("a ref=b«,»\\c\n", "as in `ref=\"...\"`"),
+        (
+            "a«,»b\n",
+            "`repository` takes one value: a value with a comma in it needs quotes, as in `\"a,b\"`",
+        ),
+        (
+            "a ref=«{b}»\n",
+            "`ref` takes one value: a value that starts with `{` needs quotes, as in `ref=\"{b}\"`",
+        ),
+        ("«{a}»\n", "as in `\"{a}\"`"),
+        ("a ref=«{» b = 1 }\n", "as in `ref=\"...\"`"),
+        ("a ref=b«,» c\n", "as in `ref=\"...\"`"),
         ("a ref=\"b«\\q»\"\n", "not an escape"),
         ("a ref=\"b«\u{7}»\"\n", "the control character U+0007"),
         // Interpolation.

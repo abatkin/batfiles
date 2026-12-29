@@ -11,10 +11,11 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::error::Error;
-use crate::manifest::condition::{Condition, Gate, SyntaxError, escape_controls};
-use crate::manifest::diagnostic::{ManifestLocation, position};
+use crate::manifest::condition::{Condition, Gate, GateFault, SyntaxError};
+use crate::manifest::diagnostic::ManifestLocation;
 use crate::manifest::item::ItemId;
 use crate::manifest::wording::schema_message;
+use crate::output::escape_controls;
 
 /// One repository the list names.
 #[derive(Debug)]
@@ -94,14 +95,22 @@ fn parse(text: &str) -> Result<Vec<CloneListEntry>, Box<CloneListError>> {
             located(&[error.path().clone()], error.part()),
         )
     })?;
-    let line = |path: &FieldPath| position(text, document.span(path, Part::Value).start).line;
+    // Entries are in the order they are written, so each line is counted from the last.
+    let (mut counted, mut line) = (0, 1);
+    let line = |path: &FieldPath| {
+        let start = document.span(path, Part::Value).start;
+        line += text[counted..start].matches('\n').count();
+        counted = start;
+        line
+    };
     entries(list, line).map_err(|fault| refused(fault.kind, located(&fault.paths, fault.part)))
 }
 
-/// Check each entry of `list` and against those before it. `line` gives the line a path is on.
+/// Check each entry of `list` and against those before it. `line` gives the line an entry starts
+/// on, and is asked about each in order.
 fn entries(
     list: ListFields,
-    line: impl Fn(&FieldPath) -> usize,
+    mut line: impl FnMut(&FieldPath) -> usize,
 ) -> Result<Vec<CloneListEntry>, Fault> {
     let mut entries: Vec<CloneListEntry> = Vec::new();
     // What is taken, and the field that took it.
@@ -154,27 +163,34 @@ fn entry(fields: EntryFields, path: &FieldPath, line: usize) -> Result<CloneList
     if repository.is_empty() {
         return Err(CloneListErrorKind::RepositoryEmpty.at(at("repository")));
     }
-    let source = |condition: &Option<Condition>| condition.as_ref().map(|it| it.source().len());
-    for (key, length) in [
-        ("ref", git_ref.as_ref().map(String::len)),
-        ("dest-name", dest_name.as_ref().map(String::len)),
-        ("when", source(&when)),
-        ("unless", source(&unless)),
+    for (key, value) in [
+        ("ref", git_ref.as_deref()),
+        ("dest-name", dest_name.as_deref()),
+        ("when", when.as_ref().map(Condition::source)),
+        ("unless", unless.as_ref().map(Condition::source)),
     ] {
-        if length == Some(0) {
+        if value.is_some_and(str::is_empty) {
             return Err(CloneListErrorKind::EmptyValue { key }.at(at(key)));
         }
     }
-    if when.is_some() && unless.is_some() {
-        return Err(
-            CloneListErrorKind::BothConditions.between([at("when"), at("unless")], Part::Key)
-        );
-    }
-    for (key, condition) in [("when", &when), ("unless", &unless)] {
-        if let Some(Err(error)) = condition.as_ref().map(Condition::syntax) {
-            return Err(CloneListErrorKind::Condition(Box::new(error.clone())).at(at(key)));
+    // Neither Git's arguments nor a path can hold one.
+    for (key, value) in [
+        ("repository", Some(repository.as_str())),
+        ("ref", git_ref.as_deref()),
+        ("dest-name", dest_name.as_deref()),
+    ] {
+        if value.is_some_and(|value| value.contains('\0')) {
+            return Err(CloneListErrorKind::Nul { key }.at(at(key)));
         }
     }
+    Gate::check(when.as_ref(), unless.as_ref()).map_err(|fault| match fault {
+        GateFault::Both => {
+            CloneListErrorKind::BothConditions.between([at("when"), at("unless")], Part::Key)
+        }
+        GateFault::Syntax(key, error) => {
+            CloneListErrorKind::Condition(Box::new(error.clone())).at(at(key))
+        }
+    })?;
 
     let dest_name = match dest_name {
         Some(name) if !is_one_component(&name) => {
@@ -270,6 +286,9 @@ enum CloneListErrorKind {
 
     #[error("`{key}` is empty: give it a value, or leave it out")]
     EmptyValue { key: &'static str },
+
+    #[error("`{key}` holds a NUL character, which neither Git nor a path can take")]
+    Nul { key: &'static str },
 
     /// An invalid `when` or `unless` expression, with the parser's diagnostic.
     #[error(transparent)]

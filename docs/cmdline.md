@@ -95,6 +95,9 @@ Requested data has no labels or color. Errors and warnings raised by batfiles
 use `error:` and `warning:` labels, colored bold red and bold yellow when
 [color](environment.md#color) is enabled. Verbose detail is unlabeled.
 
+Messages about a clone show each control character in its repository, ref, or
+destination as an escape, such as `\n`. Text that Git printed is shown as it is.
+
 Dynamic commands inherit standard error unless `--quiet` disconnects it; their
 output is otherwise captured or discarded. See
 [dynamic-command execution](environment.md#how-dynamic-commands-are-run).

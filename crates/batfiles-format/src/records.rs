@@ -26,6 +26,7 @@ pub const ENTRIES: &str = "entries";
 /// What a record is written with. A position is permanent: a field added later is an attribute.
 #[derive(Debug, Clone, Copy)]
 pub struct RecordType {
+    kind: RecordKind,
     /// The type as a record writes it, or what an error calls a record that writes none.
     pub name: &'static str,
     /// The fields written as values without a key, in order. All are required, except that a
@@ -36,7 +37,19 @@ pub struct RecordType {
     pub block: Option<&'static str>,
 }
 
+/// Which file a record is written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordKind {
+    Manifest,
+    CloneList,
+}
+
 impl RecordType {
+    /// Whether this is an entry of a clone list, whose every field takes one value.
+    pub(crate) fn is_clone_list_entry(&self) -> bool {
+        self.kind == RecordKind::CloneList
+    }
+
     /// The fields written as `key=value`, in any order.
     pub fn attributes(&self) -> impl Iterator<Item = &'static Field> {
         self.attributes.iter().copied().flatten()
@@ -169,48 +182,56 @@ const FROM_ELSEWHERE: &[Field] = &[template("source"), template("dest")];
 /// Every type of `[actions]` record. An `id` comes before the type.
 pub const ACTIONS: &[RecordType] = &[
     RecordType {
+        kind: RecordKind::Manifest,
         name: "symlink",
         positional: FROM_REPOSITORY,
         attributes: &[GROUP, GATE],
         block: None,
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "symlink-dir",
         positional: CHILDREN,
         attributes: &[GROUP, GATE, &[boolean("dot-prefix")], FILTER],
         block: None,
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "create-dir",
         positional: &[template("dest")],
         attributes: &[GROUP, GATE],
         block: None,
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "copy",
         positional: FROM_REPOSITORY,
         attributes: &[GROUP, GATE, FILTER, TRIGGER],
         block: None,
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "copy-dir",
         positional: CHILDREN,
         attributes: &[GROUP, GATE, &[boolean("dot-prefix")], FILTER, TRIGGER],
         block: None,
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "template",
         positional: FROM_REPOSITORY,
         attributes: &[GROUP, GATE, &[literal("mode")], TRIGGER],
         block: None,
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "edit-config",
         positional: &[template("dest")],
         attributes: &[GROUP, GATE, &[literal("format")], TRIGGER],
         block: Some("values"),
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "fetch-file",
         positional: FROM_ELSEWHERE,
         attributes: &[
@@ -226,6 +247,7 @@ pub const ACTIONS: &[RecordType] = &[
         block: None,
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "fetch-archive",
         positional: FROM_ELSEWHERE,
         attributes: &[
@@ -242,18 +264,21 @@ pub const ACTIONS: &[RecordType] = &[
         block: None,
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "git-clone",
         positional: FROM_ELSEWHERE,
         attributes: &[GROUP, GATE, &[template("ref")]],
         block: None,
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "git-clone-list",
         positional: &[literal("source"), template("dest-dir")],
         attributes: &[GROUP, GATE],
         block: None,
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "include-remote",
         positional: &[literal("remote")],
         attributes: &[
@@ -272,6 +297,7 @@ pub const ACTIONS: &[RecordType] = &[
         block: None,
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "run",
         positional: &[template("command")],
         attributes: &[
@@ -292,6 +318,7 @@ pub const ACTIONS: &[RecordType] = &[
 /// Every type of `[remotes]` record.
 pub const REMOTES: &[RecordType] = &[
     RecordType {
+        kind: RecordKind::Manifest,
         name: "git",
         positional: &[template("url")],
         attributes: &[
@@ -306,6 +333,7 @@ pub const REMOTES: &[RecordType] = &[
         block: None,
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "file",
         positional: &[],
         attributes: &[
@@ -316,6 +344,7 @@ pub const REMOTES: &[RecordType] = &[
         block: None,
     },
     RecordType {
+        kind: RecordKind::Manifest,
         name: "archive",
         positional: &[],
         attributes: &[
@@ -330,6 +359,7 @@ pub const REMOTES: &[RecordType] = &[
 
 /// A `[forges]` record.
 pub const FORGE: RecordType = RecordType {
+    kind: RecordKind::Manifest,
     name: "a forge",
     positional: &[literal("origin"), literal("api")],
     attributes: &[&[literal("credentials")]],
@@ -338,6 +368,7 @@ pub const FORGE: RecordType = RecordType {
 
 /// A `[vars]` record. One with only a value is that string, and not a table.
 pub const VARIABLE: RecordType = RecordType {
+    kind: RecordKind::Manifest,
     name: "a variable",
     positional: &[template("value")],
     attributes: &[CAPTURE],
@@ -346,6 +377,7 @@ pub const VARIABLE: RecordType = RecordType {
 
 /// One line of a variable's block.
 pub const CASE: RecordType = RecordType {
+    kind: RecordKind::Manifest,
     name: "a case",
     positional: &[template("value")],
     attributes: &[&[literal("when")], CAPTURE],
@@ -354,6 +386,7 @@ pub const CASE: RecordType = RecordType {
 
 /// One entry of a clone list. An `id` comes first, as its label.
 pub const ENTRY: RecordType = RecordType {
+    kind: RecordKind::CloneList,
     name: "a clone-list entry",
     positional: &[literal("repository")],
     attributes: &[&[literal("ref"), literal("dest-name")], GATE],
@@ -369,6 +402,7 @@ pub const CANDIDATES: &[(&str, RecordType)] = &[
 
 const fn candidate(name: &'static str) -> RecordType {
     RecordType {
+        kind: RecordKind::Manifest,
         name,
         positional: ADDRESS,
         attributes: &[GATE],

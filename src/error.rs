@@ -15,7 +15,7 @@ use crate::manifest::diagnostic::LoadError;
 use crate::manifest::file::ManifestFormat;
 use crate::manifest::item::{ItemAddress, ItemAddressError, ItemId, ItemKind};
 use crate::manifest::template::TemplateError;
-use crate::output::quoted_value;
+use crate::output::{quoted_value, shown_path};
 use crate::release;
 use crate::source::archive;
 use crate::source::fetch;
@@ -49,11 +49,11 @@ pub(crate) enum Error {
 
     // Touching the filesystem, for documents, actions, and state files alike.
     /// A path could not be read or inspected.
-    #[error("could not read {}: {source}", .path.display())]
+    #[error("could not read {}: {source}", shown_path(.path))]
     Read { path: PathBuf, source: io::Error },
 
     /// A path that could not be created or replaced.
-    #[error("could not write {}: {source}", .path.display())]
+    #[error("could not write {}: {source}", shown_path(.path))]
     Write { path: PathBuf, source: io::Error },
 
     // The documents batfiles parses.
@@ -391,7 +391,7 @@ pub(crate) enum Error {
     #[error(
         "cannot install: something is already at {}. If it is left over from an \
          interrupted run, remove it and run sync again",
-        .path.display()
+        shown_path(.path)
     )]
     StagingPathTaken { path: PathBuf },
 
@@ -420,12 +420,12 @@ pub(crate) enum Error {
     /// A tool-owned destination contains an unmanaged node.
     #[error(
         "{} already exists and is {found}; move it aside and run sync again",
-        .path.display()
+        shown_path(.path)
     )]
     DestinationExists { path: PathBuf, found: ExistingNode },
 
     /// Installation failed after moving the existing node aside, and restoring it also failed.
-    #[error("{source}; what was at {} is now at {}", .path.display(), .aside.display())]
+    #[error("{source}; what was at {} is now at {}", shown_path(.path), shown_path(.aside))]
     SetAside {
         path: PathBuf,
         aside: PathBuf,
@@ -435,12 +435,12 @@ pub(crate) enum Error {
     /// Standard input ended while waiting for a conflict decision.
     #[error(
         "no answer about {}: standard input ended; nothing was done there",
-        .path.display()
+        shown_path(.path)
     )]
     NoAnswer { path: PathBuf },
 
     /// A conflict decision could not be read from standard input.
-    #[error("could not read an answer about {}: {source}", .path.display())]
+    #[error("could not read an answer about {}: {source}", shown_path(.path))]
     Prompt { path: PathBuf, source: io::Error },
 
     /// An action type this build of batfiles cannot carry out on this platform.

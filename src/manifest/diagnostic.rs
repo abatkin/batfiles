@@ -10,9 +10,10 @@ use thiserror::Error;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::check::ManifestErrorKind;
-use super::condition::{Position, escape_controls};
+use super::condition::Position;
 use super::file::ManifestFormat;
 use super::wording::schema_message;
+use crate::output::escape_controls;
 
 /// A rule the manifest breaks, and the fields that break it. A [`Document`] turns those into a
 /// [`ManifestLocation`].
@@ -196,8 +197,7 @@ fn character_at(text: &str, offset: usize) -> usize {
     text.floor_char_boundary(offset).max(marked)
 }
 
-/// The position of the character that holds byte `offset` of a file's `text`.
-pub(super) fn position(text: &str, offset: usize) -> Position {
+fn position(text: &str, offset: usize) -> Position {
     let unmarked = without_mark(text);
     let marked = text.len() - unmarked.len();
     Position::at(unmarked, character_at(text, offset) - marked)

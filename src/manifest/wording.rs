@@ -119,7 +119,7 @@ pub(super) fn schema_message(document: &Document, error: &ReadError) -> String {
         .collect();
     let found = document.get(error.path()).map(|value| &value.content);
     match error.problem() {
-        Problem::UnknownField => unknown_attribute(shape, &inside),
+        Problem::UnknownField(_) => unknown_attribute(shape, &inside),
         Problem::MissingField(field) => {
             let key = inside.iter().chain([field]).copied().collect::<Vec<_>>();
             format!("`{}` is missing", dotted_key(&key))

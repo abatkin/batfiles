@@ -3,6 +3,7 @@
 use crate::error::Error;
 use crate::manifest::check::ValueRule;
 use crate::manifest::template::Resolver;
+use crate::output::escape_controls;
 use crate::run::clone_list::PreparedList;
 use crate::run::context::RunContext;
 use crate::run::selection::Disposition;
@@ -33,6 +34,13 @@ pub(super) fn git_clone_list(
     }
     for entry in list.entries() {
         let declared = &entry.declared;
+        let not_cloning = || {
+            escape_controls(&format!(
+                "not cloning {} ({})",
+                declared.repository,
+                declared.written_at(&name)
+            ))
+        };
         match &entry.disposition {
             Disposition::Allowed => {}
             Disposition::NotRequested => continue,
@@ -40,12 +48,7 @@ pub(super) fn git_clone_list(
                 unreachable!("an entry holds nothing to reach into, so it is never allowed in part")
             }
             Disposition::Excluded(exclusion) => {
-                let line = format!(
-                    "not cloning {} ({}): {}",
-                    declared.repository,
-                    declared.written_at(&name),
-                    exclusion.reason()
-                );
+                let line = format!("{}: {}", not_cloning(), exclusion.reason());
                 exclusion.report(context.reporter(), &line);
                 continue;
             }
@@ -60,13 +63,9 @@ pub(super) fn git_clone_list(
             &context.conflict_resolver(),
         ) {
             Ok(moved) => changed |= moved,
-            Err(failure) if is_recoverable_entry_error(&failure) => {
-                context.reporter().warn(&format!(
-                    "not cloning {} ({}): {failure}",
-                    declared.repository,
-                    declared.written_at(&name)
-                ))
-            }
+            Err(failure) if is_recoverable_entry_error(&failure) => context
+                .reporter()
+                .warn(&format!("{}: {failure}", not_cloning())),
             Err(failure) => return Err(failure),
         }
     }

@@ -31,8 +31,9 @@ pub struct ReadError {
 /// What kind of refusal a [`ReadError`] is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
-    /// The record at the end of the path has no such field. The path goes on to the field.
-    UnknownField,
+    /// The record at the end of the path has no such field, but these. The path goes on to the
+    /// field.
+    UnknownField(&'static [&'static str]),
     /// The record at the end of the path lacks this field.
     MissingField(&'static str),
     /// The value at the end of the path is not what the field holds, which is this.
@@ -118,7 +119,7 @@ impl de::Error for ReadError {
             [] => format!("unknown field `{field}`, there are no fields"),
             _ => format!("unknown field `{field}`, expected {fields}"),
         };
-        Self::of(Problem::UnknownField, message)
+        Self::of(Problem::UnknownField(expected), message)
     }
 
     fn missing_field(field: &'static str) -> Self {

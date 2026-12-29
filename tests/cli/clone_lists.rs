@@ -445,6 +445,97 @@ dest-dir = "~/.plugins"
 }
 
 #[test]
+fn a_nul_stops_the_run_before_the_first_action() {
+    for (list, field, place) in [
+        (
+            "plugin: \"local\\u0000repo\" dest-name=plugin\n",
+            "repository",
+            "at line 1, column 9\n",
+        ),
+        (
+            "plugin: local\n  ref=\"ma\\u0000in\"\n",
+            "ref",
+            "at line 2, column 7\n",
+        ),
+        (
+            "plugin: local\n  ref=main\n  dest-name=\"plu\\u0000gin\"\n",
+            "dest-name",
+            "at line 3, column 13\n",
+        ),
+    ] {
+        let tree = one_list(list);
+        let lists = fs::read_to_string(tree.manifest()).expect("the manifest");
+        tree.write_manifest(&format!(
+            "[[actions]]\ntype = \"create-dir\"\ndest = \"~/made\"\n\n{lists}"
+        ));
+
+        let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+
+        assert!(!tree.home("made").exists(), "{field}: an action ran");
+        assert!(!tree.home(".plugins").exists(), "{field}: the list ran");
+        let stderr = stderr_of(&assertion);
+        assert!(
+            stderr.contains(&format!("`{field}` holds a NUL character")),
+            "{stderr}"
+        );
+        assert!(stderr.contains(place), "{field}:\n{stderr}");
+    }
+}
+
+#[test]
+fn control_characters_in_an_entry_are_escaped_in_what_is_said_about_it() {
+    let list = "plugin: \"a\\nb\" ref=\"c\\u001Bd\" dest-name=plugin\n\
+                off: \"e\\nf\" dest-name=off when=\"1 == 2\"\n";
+    let assertion = one_list(list)
+        .batfiles()
+        .args(["sync", "--dry-run", "-v"])
+        .assert()
+        .success();
+
+    let stderr = stderr_of(&assertion);
+    assert!(
+        stderr.contains("plugin from a\\nb at c\\u{1b}d\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("not cloning e\\nf (id=off, plugins.txt line 2): when "),
+        "{stderr}"
+    );
+}
+
+/// Windows allows no control character in a name.
+#[cfg(unix)]
+#[test]
+fn a_clone_keeps_the_control_characters_that_messages_escape() {
+    let origin = BareRepo::new();
+    let odd = tempfile::tempdir().expect("a directory");
+    let repository = odd.path().join("a\nb");
+    std::os::unix::fs::symlink(origin.origin(), &repository).expect("a link");
+    let list = format!(
+        "\"{}\" dest-name=\"c\\u001Bd\"\n",
+        display(&repository).replace('\n', "\\n")
+    );
+    let tree = one_list(&list);
+
+    for said in ["cloned ", "unchanged "] {
+        let assertion = tree.batfiles().args(["sync", "-v"]).assert().success();
+        let stderr = stderr_of(&assertion);
+        assert!(stderr.contains(said), "{stderr}");
+        assert!(stderr.contains("/.plugins/c\\u{1b}d"), "{stderr}");
+        assert!(!stderr.contains('\u{1b}'), "{stderr}");
+    }
+    assert_eq!(entries(&tree.home(".plugins")), ["c\u{1b}d"]);
+
+    fs::remove_file(&repository).expect("no repository");
+    fs::remove_dir_all(tree.home(".plugins")).expect("no clone");
+    let stderr = stderr_of(&tree.batfiles().arg("sync").assert().success());
+    assert!(
+        stderr.contains("/a\\nb (plugins.txt line 1): git clone failed in "),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn a_list_the_repository_does_not_have_is_a_missing_source() {
     let tree = Tree::new();
     tree.write_manifest(
@@ -699,6 +790,18 @@ fn a_fault_shows_the_list_place_and_line_it_is_on() {
          at line 3, column 13 (first at line 1, column 1)\n  |\n\
          3 |   dest-name=A\n  \
            |             ^\n"
+    );
+}
+
+#[test]
+fn a_comma_in_a_value_is_answered_with_the_quotes_to_write() {
+    let error = refused("https://e.example/a.git ref=a,b\n");
+    assert!(
+        error.contains(
+            "`ref` takes one value: a value with a comma in it needs quotes, as in \
+             `ref=\"a,b\"`\nat line 1, column 30\n"
+        ),
+        "{error}"
     );
 }
 
