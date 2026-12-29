@@ -1,0 +1,323 @@
+//! What each record of a native manifest is written with: its required fields in the order they
+//! are written, and how the value of each field is read.
+//!
+//! The manifest types of the `batfiles` package decide which records are valid. A test there
+//! holds these descriptions to those types.
+
+/// The section that holds plain TOML, which a document keeps as text.
+pub(crate) const DATA: &str = "data";
+
+/// Every section of a manifest.
+pub const SECTIONS: [&str; 6] = [
+    "remotes",
+    "forges",
+    "actions",
+    "vars",
+    DATA,
+    "default-disabled",
+];
+
+/// What a record is written with. A position is permanent: a field added later is an attribute.
+#[derive(Debug, Clone, Copy)]
+pub struct RecordType {
+    /// The type as a record writes it, or what an error calls a record that writes none.
+    pub name: &'static str,
+    /// The fields written as values without a key, in order. All are required, except that a
+    /// variable or a case can have a `command` instead.
+    pub positional: &'static [Field],
+    attributes: &'static [&'static [Field]],
+    /// The field written as a block of lines between braces, if any.
+    pub block: Option<&'static str>,
+}
+
+impl RecordType {
+    /// The fields written as `key=value`, in any order.
+    pub fn attributes(&self) -> impl Iterator<Item = &'static Field> {
+        self.attributes.iter().copied().flatten()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Field {
+    pub name: &'static str,
+    /// How the field's own value is read.
+    pub kind: Kind,
+    /// If the field may be a table, the fields written after its name and a dot.
+    pub fields: &'static [Field],
+}
+
+/// How a value is read. A list is read an item at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Text in which `${...}` means nothing.
+    Literal,
+    /// Text that batfiles evaluates the `${...}` in.
+    Template,
+    Boolean,
+    /// A table of templates with keys of the author's choosing, one to an attribute.
+    Templates,
+    /// A table of plain TOML values, one to an attribute.
+    Data,
+}
+
+const fn field(name: &'static str, kind: Kind) -> Field {
+    Field {
+        name,
+        kind,
+        fields: &[],
+    }
+}
+
+const fn literal(name: &'static str) -> Field {
+    field(name, Kind::Literal)
+}
+
+const fn template(name: &'static str) -> Field {
+    field(name, Kind::Template)
+}
+
+const fn boolean(name: &'static str) -> Field {
+    field(name, Kind::Boolean)
+}
+
+const GATE: &[Field] = &[literal("when"), literal("unless")];
+const GROUP: &[Field] = &[literal("group")];
+const FILTER: &[Field] = &[literal("include"), literal("exclude")];
+const TRIGGER: &[Field] = &[Field {
+    name: "trigger",
+    kind: Kind::Literal,
+    fields: &[literal("every"), literal("after")],
+}];
+/// Where a file or archive remote comes from. The two are alternatives, so neither has a position.
+const ORIGIN: &[Field] = &[
+    template("url"),
+    Field {
+        name: "release",
+        kind: Kind::Template,
+        fields: &[
+            template("repo"),
+            literal("forge"),
+            template("tag"),
+            template("asset"),
+            template("libc"),
+            template("glibc-min"),
+            literal("verify"),
+            template("checksums"),
+        ],
+    },
+    template("sha256"),
+];
+/// What a command declaration takes, as a variable or as one case of one.
+const CAPTURE: &[Field] = &[
+    template("command"),
+    literal("capture"),
+    literal("command-timeout"),
+    literal("cache"),
+];
+
+const ADDRESS: &[Field] = &[literal("id")];
+const FROM_REPOSITORY: &[Field] = &[literal("source"), template("dest")];
+const CHILDREN: &[Field] = &[literal("source-dir"), template("dest-dir")];
+const FROM_ELSEWHERE: &[Field] = &[template("source"), template("dest")];
+
+/// Every type of `[actions]` record. An `id` comes before the type.
+pub const ACTIONS: &[RecordType] = &[
+    RecordType {
+        name: "symlink",
+        positional: FROM_REPOSITORY,
+        attributes: &[GROUP, GATE],
+        block: None,
+    },
+    RecordType {
+        name: "symlink-dir",
+        positional: CHILDREN,
+        attributes: &[GROUP, GATE, &[boolean("dot-prefix")], FILTER],
+        block: None,
+    },
+    RecordType {
+        name: "create-dir",
+        positional: &[template("dest")],
+        attributes: &[GROUP, GATE],
+        block: None,
+    },
+    RecordType {
+        name: "copy",
+        positional: FROM_REPOSITORY,
+        attributes: &[GROUP, GATE, FILTER, TRIGGER],
+        block: None,
+    },
+    RecordType {
+        name: "copy-dir",
+        positional: CHILDREN,
+        attributes: &[GROUP, GATE, &[boolean("dot-prefix")], FILTER, TRIGGER],
+        block: None,
+    },
+    RecordType {
+        name: "template",
+        positional: FROM_REPOSITORY,
+        attributes: &[GROUP, GATE, &[literal("mode")], TRIGGER],
+        block: None,
+    },
+    RecordType {
+        name: "edit-config",
+        positional: &[template("dest")],
+        attributes: &[GROUP, GATE, &[literal("format")], TRIGGER],
+        block: Some("values"),
+    },
+    RecordType {
+        name: "fetch-file",
+        positional: FROM_ELSEWHERE,
+        attributes: &[
+            GROUP,
+            GATE,
+            &[
+                template("sha256"),
+                boolean("executable"),
+                boolean("decompress"),
+            ],
+            TRIGGER,
+        ],
+        block: None,
+    },
+    RecordType {
+        name: "fetch-archive",
+        positional: FROM_ELSEWHERE,
+        attributes: &[
+            GROUP,
+            GATE,
+            &[
+                template("sha256"),
+                literal("archive-root"),
+                literal("executable"),
+            ],
+            FILTER,
+            TRIGGER,
+        ],
+        block: None,
+    },
+    RecordType {
+        name: "git-clone",
+        positional: FROM_ELSEWHERE,
+        attributes: &[GROUP, GATE, &[template("ref")]],
+        block: None,
+    },
+    RecordType {
+        name: "git-clone-list",
+        positional: &[literal("source"), template("dest-dir")],
+        attributes: &[GROUP, GATE],
+        block: None,
+    },
+    RecordType {
+        name: "include-remote",
+        positional: &[literal("remote")],
+        attributes: &[
+            GROUP,
+            GATE,
+            &[
+                literal("install-actions"),
+                literal("install-groups"),
+                literal("exclude-actions"),
+                literal("exclude-groups"),
+                field("vars", Kind::Templates),
+                field(DATA, Kind::Data),
+                literal("pass-data"),
+            ],
+        ],
+        block: None,
+    },
+    RecordType {
+        name: "run",
+        positional: &[template("command")],
+        attributes: &[
+            GROUP,
+            GATE,
+            &[
+                template("cwd"),
+                field("env", Kind::Templates),
+                literal("command-timeout"),
+                boolean("allow-failure"),
+            ],
+            TRIGGER,
+        ],
+        block: None,
+    },
+];
+
+/// Every type of `[remotes]` record.
+pub const REMOTES: &[RecordType] = &[
+    RecordType {
+        name: "git",
+        positional: &[template("url")],
+        attributes: &[
+            &[
+                template("ref"),
+                boolean("allow-dynamic-vars"),
+                boolean("allow-env-templates"),
+                boolean("allow-commands"),
+            ],
+            GATE,
+        ],
+        block: None,
+    },
+    RecordType {
+        name: "file",
+        positional: &[],
+        attributes: &[
+            ORIGIN,
+            &[boolean("executable"), boolean("decompress")],
+            GATE,
+        ],
+        block: None,
+    },
+    RecordType {
+        name: "archive",
+        positional: &[],
+        attributes: &[
+            ORIGIN,
+            &[literal("archive-root"), literal("executable")],
+            FILTER,
+            GATE,
+        ],
+        block: None,
+    },
+];
+
+/// A `[forges]` record.
+pub const FORGE: RecordType = RecordType {
+    name: "a forge",
+    positional: &[literal("origin"), literal("api")],
+    attributes: &[&[literal("credentials")]],
+    block: None,
+};
+
+/// A `[vars]` record. One with only a value is that string, and not a table.
+pub const VARIABLE: RecordType = RecordType {
+    name: "a variable",
+    positional: &[template("value")],
+    attributes: &[CAPTURE],
+    block: Some("cases"),
+};
+
+/// One line of a variable's block.
+pub const CASE: RecordType = RecordType {
+    name: "a case",
+    positional: &[template("value")],
+    attributes: &[&[literal("when")], CAPTURE],
+    block: None,
+};
+
+/// The types of `[default-disabled]` record, and the list each goes in. One with only an `id` is
+/// that string, and not a table.
+pub const CANDIDATES: &[(&str, RecordType)] = &[
+    ("actions", candidate("action")),
+    ("groups", candidate("group")),
+];
+
+const fn candidate(name: &'static str) -> RecordType {
+    RecordType {
+        name,
+        positional: ADDRESS,
+        attributes: &[GATE],
+        block: None,
+    }
+}

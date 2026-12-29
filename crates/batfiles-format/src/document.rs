@@ -6,9 +6,11 @@ use std::ops::Range;
 use serde::Deserialize;
 use toml_datetime::Datetime;
 
+use crate::native;
 use crate::path::{FieldPath, Part, Step};
 use crate::read::{self, ReadError};
-use crate::toml::{self, SyntaxError};
+use crate::syntax::SyntaxError;
+use crate::toml;
 
 /// A manifest as written, valid or not. Every field may be edited but those of `[data]`.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,8 +55,8 @@ pub struct List {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Table {
     pub entries: Vec<Entry>,
-    /// The lines between the last field and the closing brace or, in a document's sections, after
-    /// the last record.
+    /// The lines after the last field: before the closing brace, or indented as part of a native
+    /// record. In a document's sections, the lines after the last record.
     pub closing: Vec<Line>,
 }
 
@@ -103,6 +105,13 @@ impl Document {
     /// Read the text of a `batfiles.toml`.
     pub fn from_toml(text: &str) -> Result<Self, SyntaxError> {
         toml::read(text)
+    }
+
+    /// Read the text of a `batfiles.conf`. Values and records are the same as those of the
+    /// `batfiles.toml` that says the same thing: a literal `${` in a
+    /// [template](crate::records::Kind::Template) is escaped as it is there. Nothing is evaluated.
+    pub fn from_native(text: &str) -> Result<Self, SyntaxError> {
+        native::read(text)
     }
 
     /// Build a `T` from the document. An enum is read from a string that names its variant, or

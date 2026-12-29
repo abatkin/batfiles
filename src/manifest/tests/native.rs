@@ -1,0 +1,514 @@
+//! Native manifests: the fixtures in both formats, and the format package's record descriptions
+//! held to the types in this one.
+
+use batfiles_format::Data;
+use batfiles_format::records::{self, CANDIDATES, CASE, FORGE, Field, Kind, RecordType, VARIABLE};
+
+use super::*;
+
+/// A fixture's name, and its manifest in each format.
+type Twin = (&'static str, &'static str, &'static str);
+
+macro_rules! twins {
+    ($($name:literal),+ $(,)?) => {
+        [$((
+            $name,
+            include_str!(concat!("../../../tests/fixtures/", $name, "/batfiles.toml")),
+            include_str!(concat!("../../../tests/fixtures-native/", $name, "/batfiles.conf")),
+        )),+]
+    };
+}
+
+/// Every fixture, which `tests/hygiene.rs` holds this list to.
+const TWINS: [Twin; 9] = twins![
+    "alpha",
+    "beta",
+    "cloning",
+    "clonelist",
+    "composed",
+    "corporate",
+    "fetching",
+    "inclusion",
+    "leaf",
+];
+
+/// `text` with the address that its tests put in place of a `{placeholder}`.
+fn addressed(text: &str) -> String {
+    text.replace("{server}", "http://localhost")
+}
+
+fn native(text: &str) -> Document {
+    Document::from_native(text)
+        .unwrap_or_else(|error| panic!("{} at {:?}\n{text}", error.message, error.span))
+}
+
+fn load(text: &str) -> Result<Manifest, LoadError> {
+    Manifest::of(text, Document::from_native(text), ReadAs::Leaf)
+}
+
+#[test]
+fn both_manifests_of_a_fixture_are_the_same() {
+    for (name, toml, conf) in TWINS {
+        let toml = built(&document(&addressed(toml)));
+        assert_eq!(built(&native(&addressed(conf))), toml, "{name}");
+    }
+}
+
+/// Every comment and blank line in `document`, in any order.
+fn lines_of(document: &Document) -> Vec<String> {
+    fn add(lines: &mut Vec<String>, more: &[Line]) {
+        lines.extend(more.iter().map(|line| match line {
+            Line::Blank => String::new(),
+            Line::Comment(comment) => comment.clone(),
+        }));
+    }
+    fn table(lines: &mut Vec<String>, table: &Table) {
+        for entry in &table.entries {
+            value(lines, &entry.value);
+        }
+        add(lines, &table.closing);
+    }
+    fn value(lines: &mut Vec<String>, value_of: &Value) {
+        add(lines, &value_of.comments.above);
+        lines.extend(value_of.comments.beside.clone());
+        match &value_of.content {
+            Content::List(list) => {
+                for item in &list.items {
+                    value(lines, item);
+                }
+                add(lines, &list.closing);
+            }
+            Content::Table(inner) => table(lines, inner),
+            Content::Data(data) => lines.extend(written_lines(Data::text(data))),
+            _ => {}
+        }
+    }
+    let mut lines = Vec::new();
+    table(&mut lines, &document.sections);
+    lines.sort();
+    lines
+}
+
+/// Every blank line of `text` and comment on a line of its own.
+fn written_lines(text: &str) -> impl Iterator<Item = String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| line.is_empty() || line.starts_with('#'))
+        .map(str::to_owned)
+}
+
+#[test]
+fn every_comment_and_blank_line_of_a_fixture_is_kept_once() {
+    for (name, _, conf) in TWINS {
+        let mut written: Vec<String> = written_lines(conf).collect();
+        written.sort();
+        assert_eq!(lines_of(&native(conf)), written, "{name}");
+    }
+}
+
+/// More of what indentation matters to than the fixtures hold.
+const INDENTED: &str = r#"[remotes]
+corporate: git https://git.example.com/dotfiles.git
+mise: file
+  release.repo=jdx/mise
+  executable=true
+fzf: archive release=junegunn/fzf
+
+[data.ports]
+web = 8080
+list = [
+  1,
+  2,
+]
+[[data.servers]]
+name = "a"
+
+[vars]
+work: false
+email: command=[git, config, user.email]
+  cache=1d
+editor: {
+  # on a Mac
+  code when="facts.os == 'macos'"
+  command=[which, vi]
+    cache=1h
+    when="env.DISPLAY != ''"
+  vim
+}
+shell: {
+  sh
+}
+home:
+  ~/projects
+
+[default-disabled]
+action zsh
+  when=work
+group gui
+
+[actions]
+theme: fetch-file https://downloads.example.com/theme.toml
+  ~/.config/theme.toml
+  trigger.every=24h
+zsh: symlink files/zsh ~/.zsh
+settings: edit-config ~/.config/settings.json
+  group=gui
+  trigger=always {
+  models = ${[
+    "a",
+    "b"
+  ]}
+  patterns = [
+    'x',
+    'y'
+  ]
+  size = 3
+}
+tools: run [
+  make,
+  install
+]
+  cwd=~/src
+corp: include-remote corporate when=work
+  data.packages=["git",
+    "curl"]
+"#;
+
+#[test]
+fn a_line_with_the_wrong_indentation_is_refused_or_means_the_same() {
+    let manifests = TWINS
+        .iter()
+        .map(|(_, _, conf)| addressed(conf))
+        .chain([INDENTED.to_owned()]);
+    // An expression keeps the space between its words, which means nothing.
+    let unspaced = |shown: String| shown.replace("\\n", "").replace("\\t", "").replace(' ', "");
+    let mut refused = 0;
+    for text in manifests {
+        let expected = unspaced(built(&native(&text)));
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            for indent in ["", " ", "  ", "   ", "    ", "      ", "\t"] {
+                let line = format!("{indent}{}", line.trim_start());
+                let mut changed = lines.clone();
+                changed[index] = &line;
+                let changed = changed.join("\n");
+                match load(&changed) {
+                    Ok(manifest) => {
+                        let manifest = unspaced(format!("{manifest:#?}"));
+                        assert!(
+                            manifest == expected,
+                            "line {}, `{line}`, reads as something else",
+                            index + 1
+                        );
+                    }
+                    Err(_) => refused += 1,
+                }
+            }
+        }
+    }
+    assert!(refused > 200, "only {refused} were refused");
+}
+
+/// What a native manifest is refused with, and where.
+fn refused(text: &str) -> String {
+    load(text).expect_err(text).to_string()
+}
+
+fn refused_location(text: &str) -> String {
+    match load(text).expect_err(text) {
+        LoadError::Malformed { location, .. } | LoadError::Invalid { location, .. } => {
+            location.to_string()
+        }
+    }
+}
+
+#[test]
+fn a_bad_value_or_repeated_key_is_located_where_it_is_written() {
+    for (text, message, location) in [
+        (
+            "[actions]\n- fetch-file https://e.example/é ~/a executable=yes\n",
+            "invalid type: string \"yes\", expected a boolean",
+            "at line 2, column 49\n",
+        ),
+        (
+            "[actions]\na: copy a ~/a\nb: copy b ~/b\n  trigger.after=[a, 'b c']\n",
+            "`after` target `b c`",
+            "at line 4, column 21\n",
+        ),
+        (
+            "[actions]\n- symlink a ~/a group=x\n  when=work group=y\n",
+            "`group` is written twice",
+            "at line 3, column 13 (first at line 2, column 17)\n",
+        ),
+        (
+            "[remotes]\na: git x\n\n# again\na: git y\n",
+            "`a` is already in `[remotes]`",
+            "at line 5, column 1 (first at line 2, column 1)\n",
+        ),
+        (
+            "[actions]\na: symlink a ~/a\na: symlink b ~/b\n",
+            "`a`",
+            "at line 3, column 1 (first at line 2, column 1)\n",
+        ),
+        (
+            "[actions]\n- symlink a ~/a colour=red\n",
+            "unknown field `colour`",
+            "at line 2, column 17\n",
+        ),
+        (
+            "[actions]\n- edit-config ~/a.json {\n  a.b = 1\n  c = 2\n  a = {}\n}\n",
+            "a",
+            "at line 5, column 3 (first at line 3, column 3)\n",
+        ),
+        (
+            "[data]\na = 1\nb = nan\n",
+            "data key `b` holds NaN",
+            "at line 3, column 5\n",
+        ),
+        (
+            "[actions]\n- include-remote a data.x=[1, nan]\n",
+            "data key `x[1]` holds NaN",
+            "at line 2, column 31\n",
+        ),
+        (
+            "[remotes]\na: file release.tag=v1\n",
+            "missing field `repo`",
+            "at line 2, column 9\n",
+        ),
+    ] {
+        assert!(refused(text).contains(message), "{}", refused(text));
+        let found = refused_location(text);
+        assert!(found.starts_with(location), "{text}\n{found}");
+    }
+}
+
+/// A placeholder that is only text is that text after the escapes of both formats.
+#[test]
+fn a_literal_placeholder_in_a_template_is_the_text_it_was_written_as() {
+    for (written, literal) in [
+        ("'${x}'", Some("${x}")),
+        ("\"$${x}\"", Some("${x}")),
+        ("$${x}", Some("${x}")),
+        ("'$${x}'", Some("$${x}")),
+        ("'${x'", Some("${x")),
+        ("'$$${'", Some("$$${")),
+        ("\"Sam's $${w}\"", Some("Sam's ${w}")),
+        ("\"$${x} ${y}\"", None),
+        ("${x}", None),
+    ] {
+        let manifest = load(&format!("[vars]\na: {written}\n")).expect(written);
+        let [VarSpec::Static(value)] = &manifest.vars.values().collect::<Vec<_>>()[..] else {
+            panic!("{written} is not a static value");
+        };
+        assert_eq!(value.literal(), literal, "{written}");
+    }
+}
+
+/// The names that reading `text` as a manifest's fields says were expected instead of `nope`.
+fn expected(text: &str) -> Vec<String> {
+    let error = read_fields(text).expect_err(text);
+    let (_, names) = error
+        .strip_prefix("unknown ")
+        .and_then(|error| error.split_once("`nope`, expected "))
+        .unwrap_or_else(|| panic!("{text}\n{error}"));
+    let names = names.split('`').skip(1).step_by(2);
+    names.map(str::to_owned).collect()
+}
+
+/// What a manifest in TOML is read as before it is checked, or what its schema refuses it with.
+fn read_fields(text: &str) -> Result<String, String> {
+    let fields: ManifestFields = document(text).read().map_err(|error| error.to_string())?;
+    let vars: Vec<_> = fields
+        .vars
+        .into_iter()
+        .map(|(name, fields)| fields.into_spec(&name))
+        .collect();
+    let (remotes, forges, actions) = (fields.remotes, fields.forges, fields.actions);
+    let disabled = fields.default_disabled;
+    Ok(format!(
+        "{remotes:?} {forges:?} {actions:?} {vars:?} {disabled:?}"
+    ))
+}
+
+/// A record type, and the TOML around the fields of one such record.
+struct Described {
+    shape: RecordType,
+    around: (String, &'static str),
+}
+
+impl Described {
+    /// Whether what the record starts with is an alternative to a `command`, and not required.
+    fn is_alternative(&self) -> bool {
+        [VARIABLE.name, CASE.name].contains(&self.shape.name)
+    }
+
+    /// A record that has `field` before its required fields, but not `without`.
+    fn record(&self, field: &str, without: &str) -> String {
+        let positional = self.shape.positional.iter().map(|field| field.name);
+        let required = positional.map(|name| (name, "'a'"));
+        let block = self.shape.block.map(|name| (name, "[]"));
+        let required = required
+            .chain(block)
+            .filter(|(name, _)| !self.is_alternative() && *name != without)
+            .map(|(name, value)| format!("{name} = {value}"));
+        let fields: Vec<String> = Some(field.to_owned())
+            .into_iter()
+            .chain(required)
+            .filter(|field| !field.is_empty())
+            .collect();
+        format!("{}{}{}", self.around.0, fields.join(", "), self.around.1)
+    }
+
+    /// What the record is read as when its field `name` is `value`.
+    fn with(&self, name: &str, value: &str) -> Result<String, String> {
+        read_fields(&self.record(&format!("{name} = {value}"), name))
+    }
+
+    /// Check that `field` holds what it is described to, where `value` makes its value, or that
+    /// of the table it is in, from its own.
+    fn check(&self, name: &str, field: &Field, value: impl Fn(&str) -> String) {
+        let what = format!("`{}` of `{}`", field.name, self.shape.name);
+        let given = |own: &str| self.with(name, &value(own));
+        let is_template =
+            |own: &str| given(own).is_ok_and(|shown| shown.contains("TemplateString(\"mark/er\")"));
+        let is_boolean = given("'x'").is_err_and(|error| error.ends_with("expected a boolean"));
+        assert_eq!(is_boolean, field.kind == Kind::Boolean, "{what}");
+        assert_eq!(
+            is_template("'mark/er'"),
+            field.kind == Kind::Template,
+            "{what}"
+        );
+
+        let is_table_of_templates = is_template("{ nope = 'mark/er' }");
+        assert_eq!(
+            is_table_of_templates,
+            field.kind == Kind::Templates,
+            "{what}"
+        );
+        let is_table_of_data = given("{ nope = [1, { a = true }] }").is_ok();
+        assert_eq!(is_table_of_data, field.kind == Kind::Data, "{what}");
+
+        let is_table = given("{ nope = 1 }").is_err_and(|error| error.contains("unknown field"));
+        if !is_table {
+            assert!(field.fields.is_empty(), "{what}");
+            return;
+        }
+        let names = expected(&self.record(&format!("{name} = {}", value("{ nope = 1 }")), name));
+        // A repository path has a table spelling, and `@remote/path` says the same.
+        if names != ["remote", "path"] {
+            let described = field.fields.iter().map(|field| field.name).collect();
+            assert_same(names, described, &what);
+        }
+    }
+}
+
+fn assert_same(mut expected: Vec<String>, mut described: Vec<&str>, what: &str) {
+    expected.sort();
+    described.sort_unstable();
+    assert_eq!(described, expected, "{what}");
+}
+
+/// Every record type the format package describes.
+fn described() -> Vec<Described> {
+    let typed = |section: &str, shape: &RecordType, after| Described {
+        shape: *shape,
+        around: (format!("{section}{{ type = '{}', ", shape.name), after),
+    };
+    let actions = records::ACTIONS.iter();
+    let remotes = records::REMOTES.iter();
+    let plain = |shape, before: &str, after| Described {
+        shape,
+        around: (before.to_owned(), after),
+    };
+    actions
+        .map(|shape| typed("actions = [", shape, "}]"))
+        .chain(remotes.map(|shape| typed("remotes.a = ", shape, "}")))
+        .chain([
+            plain(FORGE, "forges.a = {", "}"),
+            plain(VARIABLE, "vars.a = {", "}"),
+            plain(CASE, "vars.a = { cases = [{", "}] }"),
+        ])
+        .chain(CANDIDATES.iter().map(|(list, shape)| Described {
+            shape: *shape,
+            around: (format!("default-disabled.{list} = [{{"), "}]"),
+        }))
+        .collect()
+}
+
+#[test]
+fn records_are_described_as_the_manifest_types_read_them() {
+    assert_same(expected("nope = 1"), records::SECTIONS.to_vec(), "sections");
+    let lists = CANDIDATES.iter().map(|(list, _)| *list).collect();
+    assert_same(
+        expected("default-disabled = { nope = 1 }"),
+        lists,
+        "candidates",
+    );
+    for (text, types) in [
+        ("actions = [{ type = 'nope' }]", records::ACTIONS),
+        ("remotes.a = { type = 'nope' }", records::REMOTES),
+    ] {
+        let types = types.iter().map(|shape| shape.name).collect();
+        assert_same(expected(text), types, text);
+    }
+
+    for record in described() {
+        let shape = &record.shape;
+        let is_action = records::ACTIONS.iter().any(|one| one.name == shape.name)
+            && record.around.0.starts_with("actions");
+        // A variable with only a value is that string and has no table.
+        let has_value = shape.name != VARIABLE.name;
+        let positional = || shape.positional.iter().filter(|_| has_value);
+
+        let expected = expected(&record.record("nope = 1", ""));
+        let mut names: Vec<&str> = positional().map(|field| field.name).collect();
+        let in_order: Vec<&String> = expected
+            .iter()
+            .filter(|name| names.contains(&name.as_str()))
+            .collect();
+        assert_eq!(in_order, names, "positions of `{}`", shape.name);
+        names.extend(shape.attributes().map(|field| field.name));
+        names.extend(shape.block);
+        names.extend(is_action.then_some("id"));
+        assert_same(expected, names, shape.name);
+
+        for field in positional().map(|field| field.name).chain(shape.block) {
+            if !record.is_alternative() {
+                let error = read_fields(&record.record("", field)).expect_err(field);
+                assert_eq!(error, format!("missing field `{field}`"), "{}", shape.name);
+            }
+        }
+        if !record.is_alternative() {
+            let read = read_fields(&record.record("", ""));
+            assert!(read.is_ok(), "{read:?}");
+        }
+
+        for field in positional().chain(shape.attributes()) {
+            record.check(field.name, field, str::to_owned);
+            for inner in field.fields {
+                record.check(field.name, inner, |own| {
+                    let repository = match field.name == "release" && inner.name != "repo" {
+                        true => ", repo = 'a/b'",
+                        false => "",
+                    };
+                    format!("{{ {} = {own}{repository} }}", inner.name)
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_field_is_read_as_its_own_record_type_says() {
+    let kind = |types: &[RecordType], name: &str, field: &str| {
+        let shape = types.iter().find(|shape| shape.name == name)?;
+        let mut fields = shape.positional.iter().chain(shape.attributes());
+        fields.find(|one| one.name == field).map(|one| one.kind)
+    };
+    let remotes = records::REMOTES;
+    assert_eq!(kind(remotes, "file", "executable"), Some(Kind::Boolean));
+    assert_eq!(kind(remotes, "archive", "executable"), Some(Kind::Literal));
+    let actions = records::ACTIONS;
+    assert_eq!(kind(actions, "fetch-file", "source"), Some(Kind::Template));
+    assert_eq!(kind(actions, "symlink", "source"), Some(Kind::Literal));
+}

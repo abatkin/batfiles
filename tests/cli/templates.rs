@@ -132,7 +132,7 @@ dest = "~/tool"
         )),
         "{stderr}"
     );
-    assert!(stderr.contains("at character 30"), "no position:\n{stderr}");
+    assert!(stderr.contains("at character 21"), "no position:\n{stderr}");
     assert!(!tree.home("first").exists(), "the load did not fail first");
 }
 

@@ -119,14 +119,24 @@ policy differs from seeds.
 | Package | Owns |
 | --- | --- |
 | `batfiles`, at the root | The binary, and everything the other package does not: file access, output, the manifest types under `src/manifest/`, and their validation. Its `Cargo.toml` holds the version the release scripts read. |
-| `crates/batfiles-format` | Manifest text, and the document it is read into. It takes text from its caller, touches no files, and prints nothing. |
+| `crates/batfiles-format` | Manifest text in TOML or the native format, the document either is read into, and how the native format writes each record type. It takes text from its caller, touches no files, and prints nothing. |
 
 `batfiles-format` reads the text of a leaf or included manifest into a
 `Document`: its sections, records, and fields in the order they were written,
 each with its typed value, its comments and blank lines, and its place in the
-text. A document knows TOML and nothing of what batfiles accepts, so it holds
-any manifest that parses, including one that validation refuses. `[data]` also
-keeps its original text, and cannot be edited.
+text. Both formats read into the same document: where they say the same thing,
+only the comments and places differ. A document knows nothing of what batfiles
+accepts, so it holds any manifest that parses, including one that validation
+refuses. `[data]` also keeps its original text, and cannot be edited.
+
+A native record gives its required fields without their names, and what quotes
+mean in a value depends on its field, so the native reader has to know each
+record type. `records.rs` describes them: the fields that have a position, in
+order, the attributes, and which are booleans, templates, or tables. A new field
+or type goes there as well as in the manifest types, and a test beside those
+types fails until the two agree. The reader applies the native format's quotes
+and escapes, and hands on each template as TOML would hold it. It parses every
+interpolation in the text for its end and its errors, but evaluates nothing.
 
 `Manifest::parse` builds the manifest's types from a document through serde and
 validates them. A refused value or a broken rule is reported by the
@@ -366,6 +376,10 @@ itself. The pinned toolchain and [Taskfile](../../Taskfile.yml) own toolchain se
 and checks.
 
 ### Acceptance repositories
+
+Every manifest in `tests/fixtures` has a twin of the same name in
+`tests/fixtures-native`, in the native format. Tests check that both load as the
+same manifest, so change the two together.
 
 Two fixture repositories stand in for real dotfiles under rule 8. The personal
 one, `tests/fixtures/leaf`, holds symlinks, seeded copies, and a tree with files
