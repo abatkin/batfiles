@@ -1,13 +1,16 @@
 use super::*;
 use crate::env::Environment;
+use crate::manifest::actions::Action;
 use crate::manifest::condition::Bindings;
 use crate::manifest::condition::HostNamespaces;
 use crate::manifest::item::ItemId;
 use crate::manifest::template::EnvAccess;
 use crate::manifest::template::file::FileTemplate;
+use crate::manifest::{Manifest, ReadAs};
 use crate::vars::data::ScopeData;
 use crate::vars::name::VarName;
 use crate::vars::scope::{VarScope, VarValue};
+use batfiles_format::Document;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
@@ -198,4 +201,37 @@ fn a_denied_environment_is_refused_only_when_it_is_read() {
         evaluate_as("false && env.TOKEN", "standard", denied),
         Ok(DataValue::Boolean(false))
     );
+}
+
+/// The value of the expression that a native manifest assigns as `${source}`.
+fn evaluated_from_native(source: &str) -> DataValue {
+    let text = format!("[actions]\nedit-config ~/x.json {{\n  items = ${{{source}}}\n}}\n");
+    let manifest = Manifest::of(&text, Document::from_native(&text), ReadAs::Leaf)
+        .unwrap_or_else(|error| panic!("{source}: {error}"));
+    let [Action::EditConfig(action)] = &manifest.actions[..] else {
+        panic!("{source}: not one edit-config");
+    };
+    let expression = action.values[0].expression.as_ref().expect("an expression");
+    evaluated(expression.source())
+}
+
+/// A comment ends at a `}` in an interpolation, and only with its line in an expression.
+#[test]
+fn an_expression_means_the_same_without_the_braces_of_its_interpolation() {
+    for (source, expected) in [
+        (
+            "[{\"a\": 1 // note}, {\"b\": 2\n  }]",
+            "[{ a = 1 }, { b = 2 }]",
+        ),
+        ("[{'a': 1 // it's}, {'b': 2}]", "[{ a = 1 }, { b = 2 }]"),
+        (
+            "{'a': {'b': 1 // one}, 'c': 2 // two}",
+            "{ a = { b = 1 }, c = 2 }",
+        ),
+        ("['// }', \"\\\"// }\", 1 // c\n]", "['// }', '\"// }', 1]"),
+        ("['a', // first\n 'b']", "['a', 'b']"),
+        ("[1, 2] // last ", "[1, 2]"),
+    ] {
+        assert_eq!(evaluated_from_native(source), literal(expected), "{source}");
+    }
 }

@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use toml_edit::{InlineTable, Item, Key, TableLike};
+use toml_parser::Source;
+use toml_parser::lexer::TokenKind;
 
 use crate::document::{Comments, Content, Data, Document, Entry, List, Table, Value};
 use crate::lines::{comment, comments_between, line_around, whole_lines};
@@ -12,7 +14,7 @@ use crate::records::DATA;
 use crate::syntax::{SyntaxError, moved};
 
 pub(crate) fn read(text: &str) -> Result<Document, SyntaxError> {
-    Ok(convert(text, &parse(text)?))
+    Ok(convert(text, &parse(text, 0)?))
 }
 
 /// Read the part of `text` at `range` as a TOML document of its own, locating it in the whole.
@@ -23,30 +25,113 @@ pub(crate) fn read_part(text: &str, range: Range<usize>) -> Result<Document, Syn
     Ok(document)
 }
 
-/// Read the part of `text` at `range` as one TOML `key = value`, whose key has `parts` parts, for
-/// its value, locating it in the whole.
+/// Read the part of `text` at `range` as one TOML `key = value`, whose key has no dots, for its
+/// value, locating it in the whole. The value goes `depth` deep in what holds it.
 pub(crate) fn read_value(
     text: &str,
     range: Range<usize>,
-    parts: usize,
+    depth: usize,
 ) -> Result<Value, SyntaxError> {
     let offset = range.start;
     let part = &text[range.clone()];
-    let parsed = parse(part).map_err(|error| error.moved(offset))?;
+    let parsed = parse(part, depth).map_err(|error| error.moved(offset))?;
     let mut fields = table(part, parsed.as_table(), &Placed::Lines);
     move_spans(&mut fields, offset);
-    let not_one = || SyntaxError::new(range.clone(), "expected one key and its value");
-    for _ in 1..parts {
-        fields = match fields.entries.pop().map(|entry| entry.value.content) {
-            Some(Content::Table(table)) => table,
-            _ => return Err(not_one()),
-        };
+    match fields.entries.pop() {
+        Some(entry) => Ok(entry.value),
+        None => Err(SyntaxError::new(range, "expected a key and its value")),
     }
-    let entry = fields.entries.pop().ok_or_else(not_one)?;
-    Ok(entry.value)
 }
 
-fn parse(text: &str) -> Result<toml_edit::Document<&str>, SyntaxError> {
+/// How deep values nest. Reading, converting, and dropping them recurse, and the parser limits
+/// the brackets and the parts of one key but not the two together.
+const MAX_DEPTH: usize = 128;
+
+/// Refuse `text`, which goes `outer` deep in what holds it, if anything in it nests past
+/// [`MAX_DEPTH`]. Nothing is built, and the text need not be TOML.
+fn check_depth(text: &str, outer: usize) -> Result<(), SyntaxError> {
+    /// The brackets or the line that a key is in.
+    struct Level {
+        /// The dots of the key being read or assigned to, each a level of its own.
+        dots: usize,
+        is_key: bool,
+        /// Whether it is an array, which has no keys: the dots in one are those of numbers.
+        is_array: bool,
+    }
+    const LINE: Level = Level {
+        dots: 0,
+        is_key: true,
+        is_array: false,
+    };
+    let mut levels = vec![LINE];
+    let mut header = 0;
+    let mut depth = outer;
+    let mut starts_line = true;
+    let mut is_header = false;
+    for token in Source::new(text).lex() {
+        let is_line = levels.len() == 1;
+        let kind = token.kind();
+        if is_line && starts_line && kind == TokenKind::LeftSquareBracket {
+            is_header = true;
+            depth -= header;
+            header = 0;
+        }
+        starts_line = kind == TokenKind::Newline || starts_line && kind == TokenKind::Whitespace;
+        let Some(level) = levels.last_mut() else {
+            break;
+        };
+        match kind {
+            TokenKind::Dot if is_header => {
+                header += 1;
+                depth += 1;
+            }
+            TokenKind::Newline if is_line => {
+                depth -= level.dots;
+                *level = LINE;
+                is_header = false;
+            }
+            _ if is_header => {}
+            TokenKind::Dot if level.is_key => {
+                level.dots += 1;
+                depth += 1;
+            }
+            TokenKind::Equals => level.is_key = false,
+            TokenKind::Comma if !is_line => {
+                depth -= level.dots;
+                level.dots = 0;
+                level.is_key = !level.is_array;
+            }
+            TokenKind::LeftSquareBracket | TokenKind::LeftCurlyBracket => {
+                let is_array = kind == TokenKind::LeftSquareBracket;
+                levels.push(Level {
+                    dots: 0,
+                    is_key: !is_array,
+                    is_array,
+                });
+                depth += 1;
+            }
+            TokenKind::RightSquareBracket | TokenKind::RightCurlyBracket if !is_line => {
+                depth -= level.dots + 1;
+                levels.pop();
+            }
+            _ => {}
+        }
+        if depth > MAX_DEPTH {
+            return Err(SyntaxError::new(
+                token.span().start()..token.span().end(),
+                format!(
+                    "this nests more than {MAX_DEPTH} deep, counting each bracket and each part \
+                     of a dotted key"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Parse `text`, which goes `depth` deep in what holds it.
+fn parse(text: &str, depth: usize) -> Result<toml_edit::Document<&str>, SyntaxError> {
+    check_depth(text, depth)?;
     toml_edit::Document::parse(text).map_err(|error| {
         let span = error.span().unwrap_or(0..0);
         SyntaxError {
@@ -246,15 +331,15 @@ fn header_table(text: &str, source: &toml_edit::Table) -> Value {
 }
 
 fn value(text: &str, source: &toml_edit::Value, comments: Comments) -> Value {
-    use toml_edit::Value as Source;
+    use toml_edit::Value as Parsed;
     let span = source.span();
     let content = match source {
-        Source::String(text) => Content::String(text.value().clone()),
-        Source::Integer(integer) => Content::Integer(*integer.value()),
-        Source::Float(float) => Content::Float(*float.value()),
-        Source::Boolean(boolean) => Content::Boolean(*boolean.value()),
-        Source::Datetime(datetime) => Content::Datetime(*datetime.value()),
-        Source::Array(array) => {
+        Parsed::String(text) => Content::String(text.value().clone()),
+        Parsed::Integer(integer) => Content::Integer(*integer.value()),
+        Parsed::Float(float) => Content::Float(*float.value()),
+        Parsed::Boolean(boolean) => Content::Boolean(*boolean.value()),
+        Parsed::Datetime(datetime) => Content::Datetime(*datetime.value()),
+        Parsed::Array(array) => {
             let starts: Vec<Range<usize>> =
                 array.iter().filter_map(toml_edit::Value::span).collect();
             let (mut comments, closing) = comments_between(text, span.as_ref(), &starts);
@@ -267,7 +352,7 @@ fn value(text: &str, source: &toml_edit::Value, comments: Comments) -> Value {
                 .collect();
             Content::List(List { items, closing })
         }
-        Source::InlineTable(inline) => {
+        Parsed::InlineTable(inline) => {
             let mut fields = Vec::new();
             fields_between(inline, &mut fields);
             fields.sort_by_key(|field| field.start);

@@ -334,9 +334,10 @@ when = "data.models.contains('model-a')"
 ```
 
 A value is a string, a boolean, a signed 64-bit integer, a finite float, or an
-array or table of these, nested to any depth TOML allows. Empty arrays and
-tables are kept. A date, a time, `nan`, or `inf` anywhere in it is a load error
-naming its key. Data is literal: `"${env.TOKEN}"` in it is that text, not a
+array or table of these. In a manifest they nest at most 128 deep, counting each
+bracket and each part of a dotted key or header. Empty arrays and tables are
+kept. A date, a time, `nan`, or `inf` anywhere in it is a load error naming its
+key. Data is literal: `"${env.TOKEN}"` in it is that text, not a
 [template](#templates), and it takes no commands or cases.
 
 This machine's `data.toml` and an inclusion can replace a top-level key; see

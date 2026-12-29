@@ -714,3 +714,64 @@ fn deep_nesting_is_read_or_refused() {
         check(&format!("{start}a{}}}", deep("[0]")));
     }
 }
+
+/// The parser limits the brackets and the parts of one key, and here neither is near its limit.
+#[test]
+fn dotted_keys_within_nested_brackets_are_counted_together() {
+    let nested = |parts: usize, tables: usize| {
+        let key = vec!["x"; parts].join(".");
+        (0..tables).fold("1".to_owned(), |value, _| format!("{{{key}={value}}}"))
+    };
+    let documents = |value: &str| {
+        [
+            Document::from_native(&format!(
+                "[actions]\nedit-config ~/x.json {{\n  a = {value}\n}}"
+            )),
+            Document::from_native(&format!("[actions]\ninclude-remote a data.b={value}")),
+            Document::from_native(&format!("[data]\na = {value}\n")),
+            Document::from_toml(&format!("[data]\na = {value}\n")),
+            Document::from_toml(&format!("[data]\na = [1.5, {value}]\n")),
+        ]
+    };
+    for (parts, tables) in [(50, 40), (79, 78), (2, 70), (50, 3)] {
+        for document in documents(&nested(parts, tables)) {
+            let error = document.expect_err("nests too deep");
+            assert!(
+                error.message.contains("nests more than 128 deep"),
+                "{parts} {tables}: {}",
+                error.message
+            );
+        }
+    }
+    let siblings = vec![nested(50, 2); 5].join(", ");
+    for value in [nested(50, 2), nested(1, 70), format!("[{siblings}]")] {
+        for document in documents(&value) {
+            assert!(document.is_ok(), "{value}");
+        }
+    }
+}
+
+/// Only what holds a value counts toward how deep it is, and not what is written before it.
+#[test]
+fn depth_is_that_of_each_value_alone() {
+    let floats = vec!["1.5"; 500].join(", ");
+    let long = vec!["x"; 70].join(".");
+    let lines: String = (0..20).map(|n| format!("{long}.y{n} = 1.5\n")).collect();
+    let headers: String = (0..20)
+        .map(|n| format!("[data.{long}.z{n}]\na.b = 1\n"))
+        .collect();
+    for text in [
+        format!("[data]\na = [{floats}]\n"),
+        format!("[data]\na = {{ {long} = [{floats}], b.c = 1.5 }}\n"),
+        format!("[data]\n{lines}"),
+        headers,
+        format!("[[data.{long}]]\na = 1\n[[data.{long}]]\na = 1\n"),
+    ] {
+        let toml = Document::from_toml(&text);
+        assert!(toml.is_ok(), "{text}: {:?}", toml.map(|_| ()));
+        assert!(Document::from_native(&text).is_ok(), "{text}");
+    }
+    let past = format!("[data.{long}]\n{long} = 1\n");
+    assert!(Document::from_toml(&past).is_err());
+    assert!(Document::from_native(&past).is_err());
+}

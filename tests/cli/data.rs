@@ -299,6 +299,17 @@ remote = "corporate"
 "#;
 
 #[test]
+fn data_nested_too_deep_is_a_load_error() {
+    let key = ["x"; 50].join(".");
+    let value = (0..40).fold("1".to_owned(), |value, _| format!("{{{key}={value}}}"));
+    let error = refused(&leaf(&format!("[data]\na = {value}\n")), "x");
+    assert!(error.contains("nests more than 128 deep"), "{error}");
+    let value = format!("{{{key}={{{key}=1}}}}");
+    let tree = leaf(&format!("[data]\na = {value}\n"));
+    assert_eq!(eval(&tree, "x"), "x");
+}
+
+#[test]
 fn data_must_be_a_table() {
     for (value, what) in [
         ("[1]", "sequence"),

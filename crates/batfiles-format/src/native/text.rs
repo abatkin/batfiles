@@ -6,7 +6,9 @@ use std::sync::Arc;
 use toml_parser::Source;
 use toml_parser::lexer::TokenKind;
 
-use super::quoted::{OPENER, Quoted, as_template, interpolation_end, not_a_template};
+use super::quoted::{
+    OPENER, Quoted, as_template, interpolation_end, not_a_template, without_braces,
+};
 use crate::document::{Comments, Content, Line, List, Value};
 use crate::lines::{comment, comments_between};
 use crate::records::Kind;
@@ -477,11 +479,12 @@ impl<'t> Reader<'t> {
         }
     }
 
-    /// Pass the interpolation here, and return what is between its braces.
-    pub fn expression(&mut self) -> Result<&'t str, SyntaxError> {
+    /// Pass the interpolation here, and return the expression in it as one of its own.
+    pub fn expression(&mut self) -> Result<String, SyntaxError> {
         let start = self.at;
         self.at = interpolation_end(&self.shared, start)?;
-        Ok(self.text[start + OPENER.len()..self.at - 1].trim())
+        let expression = self.text[start + OPENER.len()..self.at - 1].trim();
+        Ok(without_braces(expression))
     }
 }
 

@@ -23,8 +23,16 @@ const FIXTURES: &str = "tests/fixtures";
 /// Where each fixture's manifest is written in the native format, under the same name.
 const NATIVE_FIXTURES: &str = "tests/fixtures-native";
 
-/// The tests that compare the two, which name each fixture.
-const TWINS: &str = "src/manifest/tests/native.rs";
+include!("common/fixture_names.rs");
+
+macro_rules! names {
+    ($($name:literal),+ $(,)?) => {
+        [$($name),+]
+    };
+}
+
+/// The fixtures whose two manifests `src/manifest/tests/native.rs` compares.
+const COMPARED: &[&str] = &every_fixture!(names);
 
 /// Declared filesystem role for review. The scanner does not verify the role.
 #[derive(Debug, Clone, Copy)]
@@ -699,20 +707,14 @@ fn every_fixture_manifest_is_compared_with_its_native_twin() {
         names.sort();
         names
     };
-    let fixtures = names_in(FIXTURES, "batfiles.toml");
-    assert_eq!(
-        names_in(NATIVE_FIXTURES, "batfiles.conf"),
-        fixtures,
-        "{NATIVE_FIXTURES} does not have the manifests of {FIXTURES}"
-    );
-    let compared = fs::read_to_string(crate_dir().join(TWINS))
-        .unwrap_or_else(|error| panic!("{TWINS} compares the two: {error}"));
-    for name in fixtures {
-        assert!(
-            compared
-                .lines()
-                .any(|line| line == format!("    \"{name}\",")),
-            "{TWINS} does not compare `{name}`"
+    for (directory, file) in [
+        (FIXTURES, "batfiles.toml"),
+        (NATIVE_FIXTURES, "batfiles.conf"),
+    ] {
+        assert_eq!(
+            names_in(directory, file),
+            COMPARED,
+            "tests/common/fixture_names.rs does not list the manifests of {directory}"
         );
     }
 }

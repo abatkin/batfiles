@@ -433,6 +433,38 @@ fn data_is_never_interpolated_or_unescaped() {
     }
 }
 
+/// The path is a list, so how long it is does not depend on what is assigned to it.
+#[test]
+fn an_assigned_path_can_be_long_whatever_its_value() {
+    let path = vec!["x"; 81].join(".");
+    for (value, field, expected) in [
+        ("'one'", "value", "\"one\""),
+        ("\"${one}\"", "template", "\"${one}\""),
+        ("${1}", "expression", "\"1\""),
+        ("1", "value", "Integer(1)"),
+        ("[1]", "value", "[Integer(1)]"),
+        ("{ y.z = 1 }", "value", "{\"y\" = {\"z\" = Integer(1)}}"),
+    ] {
+        let text = format!("[actions]\nedit-config ~/x.json {{\n  {path} = {value}\n}}\n");
+        let assignment = at(&text, "actions.0.values.0");
+        let table = assignment.content.as_table().expect("a table");
+        let read = |key: &str| &table.entry(key).expect(key).value;
+        assert_eq!(content(read(field)), expected);
+        assert_eq!(
+            content(read("path")),
+            format!("[{}]", vec!["\"x\""; 81].join(", "))
+        );
+        let span = read(field).span.clone().expect("a place");
+        assert!(value.contains(&text[span.clone()]), "{value}: {span:?}");
+        assert!(!text[span].is_empty(), "{value}");
+    }
+    let text = format!("[actions]\nedit-config ~/x.json {{\n  {path} = [1, oops]\n}}\n");
+    assert_eq!(
+        refused(&text).span.start,
+        text.find("oops").expect("written")
+    );
+}
+
 #[test]
 fn data_can_start_with_any_of_its_headers() {
     for (text, expected) in [

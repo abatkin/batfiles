@@ -129,7 +129,8 @@ impl<'t> Reader<'t> {
         };
         self.at = equals + 1;
         self.space();
-        let (source, value) = self.assigned(start, parts.len())?;
+        let last = parts.last().map_or(start, |part| part.span.start);
+        let (source, value) = self.assigned(start, last)?;
         if !self.is_between_words() {
             return Err(self.after_assignment());
         }
@@ -163,12 +164,12 @@ impl<'t> Reader<'t> {
         )
     }
 
-    /// Pass the value here, assigned to a key of `parts` parts at `start`, and return it with the
-    /// field that says where it comes from.
+    /// Pass the value here, assigned to the key at `start` whose last part is at `last`, and return
+    /// it with the field that says where it comes from.
     fn assigned(
         &mut self,
         start: usize,
-        parts: usize,
+        last: usize,
     ) -> Result<(&'static str, Value), SyntaxError> {
         let at = self.at;
         let (source, content) = match self.next() {
@@ -180,7 +181,7 @@ impl<'t> Reader<'t> {
             }
             Some('$') if self.rest().starts_with(OPENER) => {
                 let expression = self.expression()?;
-                ("expression", Content::String(expression.to_owned()))
+                ("expression", Content::String(expression))
             }
             Some('"' | '\'') => {
                 let quoted = Quoted::read(self.text, at)?;
@@ -193,7 +194,7 @@ impl<'t> Reader<'t> {
             Some(_) => {
                 let end = self.toml_end(at, true)?;
                 self.at = end;
-                let mut value = self.literal(start, at..end, parts)?;
+                let mut value = self.literal(last, at..end)?;
                 self.unescape(&mut value)?;
                 return Ok(("value", value));
             }
@@ -206,14 +207,10 @@ impl<'t> Reader<'t> {
         Ok((source, value))
     }
 
-    /// The TOML value at `span`, assigned to a key of `parts` parts at `start`.
-    fn literal(
-        &self,
-        start: usize,
-        span: std::ops::Range<usize>,
-        parts: usize,
-    ) -> Result<Value, SyntaxError> {
-        toml::read_value(self.text, start..span.end, parts).map_err(|error| {
+    /// The TOML value at `span`, assigned to a key whose last part is at `last`. The path is a list
+    /// however long it is, so the parts before that are not read as tables.
+    fn literal(&self, last: usize, span: std::ops::Range<usize>) -> Result<Value, SyntaxError> {
+        toml::read_value(self.text, last..span.end, 0).map_err(|error| {
             let is_word = self.text[span.start..].starts_with(|c: char| c.is_ascii_alphabetic());
             // To TOML the `$` is a value of its own, and the error is that `{` follows it.
             let dollar = error.span.start.saturating_sub(1);

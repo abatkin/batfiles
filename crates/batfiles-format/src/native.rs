@@ -286,7 +286,7 @@ impl Reader<'_> {
 
     /// The first field, as written, of the table that `key = value` at `span` holds.
     fn first_field(&self, span: Range<usize>) -> Option<&str> {
-        let value = toml::read_value(self.text, span, 1).ok()?;
+        let value = toml::read_value(self.text, span, 0).ok()?;
         let entries = &value.content.as_table()?.entries;
         let start = entries.first()?.key_span.as_ref()?.start;
         let end = match entries.get(1) {

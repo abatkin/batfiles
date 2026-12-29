@@ -45,6 +45,14 @@ struct Word {
     span: Range<usize>,
 }
 
+/// How a record says which field a value is for.
+enum FieldName {
+    /// By where it is, which is where the field of this name goes.
+    Position(&'static str),
+    /// By a dotted key.
+    Written(Vec<KeyPart>),
+}
+
 impl Record {
     pub fn new(header: Range<usize>, above: Vec<Line>) -> Self {
         Self {
@@ -389,46 +397,17 @@ impl Reader<'_> {
         while gap.more {
             let at = self.at;
             if self.word().len() == 1 && self.next() == Some('{') {
-                let Some(block) = shape.block else {
-                    return Err(SyntaxError::new(
-                        self.word(),
-                        format!("{} takes no block of lines", shown(shape)),
-                    ));
-                };
-                self.at += 1;
-                let mut opening = Vec::new();
-                if let Some(comment) = self.block_opening(at)? {
-                    match self.text[start..at].contains('\n') {
-                        true => opening.push(Line::Comment(comment)),
-                        false => record.comments.beside = Some(comment),
-                    }
-                }
-                let mut value = self.block(at, block, opening)?;
-                value.comments.above = gap.above;
-                gap = self.gap(continues);
-                if gap.more {
-                    return Err(SyntaxError::new(
-                        self.word(),
-                        "the record above ended at its `}`: an attribute goes before the `{`, \
-                         and another record starts at the left margin",
-                    ));
-                }
-                value.comments.beside = gap.beside.take().map(|(_, comment)| comment);
-                record.table.entries.push(Entry {
-                    key: block.to_owned(),
-                    value,
-                    key_span: None,
-                });
-                break;
+                self.block_field(shape, continues, start, &mut record, gap)?;
+                return Ok(record);
             }
-            let (path, mut value) = match self.assigned_key() {
+            let (field, mut value) = match self.assigned_key() {
                 Some((parts, equals, is_spaced)) => {
                     let value = self.attribute(shape, &parts, equals, is_spaced)?;
                     last = Some(Word {
                         key: Some(at..equals),
                         span: at..self.at,
                     });
-                    (parts, value)
+                    (FieldName::Written(parts), value)
                 }
                 None => {
                     let has_key = last.as_ref().is_some_and(|word| word.key.is_some());
@@ -445,7 +424,7 @@ impl Reader<'_> {
                         key: None,
                         span: at..self.at,
                     });
-                    (Vec::new(), value)
+                    (FieldName::Position(field.name), value)
                 }
             };
             let end = self.at;
@@ -458,19 +437,64 @@ impl Reader<'_> {
                 &mut record.comments,
                 Some(&mut value.comments),
             );
-            if path.is_empty() {
-                let index = shape.positional.len() - positions.len() - 1;
-                record.table.entries.push(Entry {
-                    key: shape.positional[index].name.to_owned(),
+            match field {
+                FieldName::Position(name) => record.table.entries.push(Entry {
+                    key: name.to_owned(),
                     value,
                     key_span: None,
-                });
-            } else {
-                self.insert(&mut record.table, &path, value, at..end)?;
+                }),
+                FieldName::Written(path) => {
+                    self.insert(&mut record.table, &path, value, at..end)?;
+                }
             }
         }
         record.table.closing = gap.above;
         Ok(record)
+    }
+
+    /// Pass the block whose `{` is here, after `gap`, and the end of the `record` that starts at
+    /// `start`, which it is the last field of.
+    fn block_field(
+        &mut self,
+        shape: &RecordType,
+        continues: Continues<'_>,
+        start: usize,
+        record: &mut Record,
+        gap: Gap,
+    ) -> Result<(), SyntaxError> {
+        let at = self.at;
+        let Some(field) = shape.block else {
+            return Err(SyntaxError::new(
+                self.word(),
+                format!("{} takes no block of lines", shown(shape)),
+            ));
+        };
+        self.at += 1;
+        let mut opening = Vec::new();
+        if let Some(comment) = self.block_opening(at)? {
+            match self.text[start..at].contains('\n') {
+                true => opening.push(Line::Comment(comment)),
+                false => record.comments.beside = Some(comment),
+            }
+        }
+        let mut value = self.block(at, field, opening)?;
+        value.comments.above = gap.above;
+        let end = self.gap(continues);
+        if end.more {
+            return Err(SyntaxError::new(
+                self.word(),
+                "the record above ended at its `}`: an attribute goes before the `{`, and another \
+                 record starts at the left margin",
+            ));
+        }
+        value.comments.beside = end.beside.map(|(_, comment)| comment);
+        record.table.entries.push(Entry {
+            key: field.to_owned(),
+            value,
+            key_span: None,
+        });
+        record.table.closing = end.above;
+        Ok(())
     }
 
     /// Pass the attribute here, whose key is `parts` and whose `=` is at `equals`, for its value.
@@ -532,7 +556,8 @@ impl Reader<'_> {
         let kind = field.map_or(Kind::Template, |field| kind_at(field, &parts[1..]));
         if kind == Kind::Data && parts.len() > 1 {
             let end = self.toml_end(self.at, false)?;
-            let value = toml::read_value(self.text, start..end, parts.len())?;
+            let last = parts.last().map_or(start, |part| part.span.start);
+            let value = toml::read_value(self.text, last..end, parts.len())?;
             self.at = end;
             return Ok(value);
         }

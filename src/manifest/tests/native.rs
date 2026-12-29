@@ -19,18 +19,10 @@ macro_rules! twins {
     };
 }
 
-/// Every fixture, which `tests/hygiene.rs` holds this list to.
-const TWINS: [Twin; 9] = twins![
-    "alpha",
-    "beta",
-    "cloning",
-    "clonelist",
-    "composed",
-    "corporate",
-    "fetching",
-    "inclusion",
-    "leaf",
-];
+include!("../../../tests/common/fixture_names.rs");
+
+/// Every fixture.
+const TWINS: &[Twin] = &every_fixture!(twins);
 
 /// `text` with the address that its tests put in place of a `{placeholder}`.
 fn addressed(text: &str) -> String {

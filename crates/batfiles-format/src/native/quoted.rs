@@ -213,6 +213,32 @@ pub(super) fn interpolation_end(source: &Arc<str>, start: usize) -> Result<usize
     }
 }
 
+/// `expression`, which an interpolation holds, as it is written on its own. A `//` comment ends at
+/// a `}` in the one and only with its line in the other, so a line ends where such a comment did.
+pub(super) fn without_braces(expression: &str) -> String {
+    let mut written = String::new();
+    let mut quote = None;
+    let mut is_escaped = false;
+    let mut is_comment = false;
+    for character in expression.chars() {
+        if is_comment && character == '}' {
+            written.push('\n');
+            is_comment = false;
+        }
+        written.push(character);
+        match quote {
+            _ if is_comment => is_comment = character != '\n',
+            _ if is_escaped => is_escaped = false,
+            Some(_) if character == '\\' => is_escaped = true,
+            Some(open) if character == open => quote = None,
+            None if ['"', '\''].contains(&character) => quote = Some(character),
+            None => is_comment = written.ends_with("//"),
+            _ => {}
+        }
+    }
+    written
+}
+
 fn malformed(error: &ExpressionError, start: usize) -> SyntaxError {
     let span = error
         .location()
