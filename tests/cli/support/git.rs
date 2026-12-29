@@ -1,6 +1,6 @@
 //! Local Git repositories for clone and update tests.
 
-use super::{copy_tree, display, fixture_tree};
+use super::{copy_native_fixture, copy_tree, display, fixture_tree};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -20,9 +20,19 @@ impl BareRepo {
 
     /// Publish `tests/fixtures/<name>` as a bare repository.
     pub(crate) fn from_fixture(name: &str) -> Self {
+        Self::holding(name, |work| copy_tree(&fixture_tree(name), work))
+    }
+
+    /// [`Self::from_fixture`], with the repository's manifest in the native format.
+    pub(crate) fn from_native_fixture(name: &str) -> Self {
+        Self::holding(name, |work| copy_native_fixture(name, work))
+    }
+
+    /// Publish what `fill` puts in the working directory as the `name` repository.
+    fn holding(name: &str, fill: impl FnOnce(&Path)) -> Self {
         let repo = Self::empty();
         repo.stand_on("main");
-        copy_tree(&fixture_tree(name), &repo.work());
+        fill(&repo.work());
         repo.record("main", &format!("the {name} repository"), &["add", "-A"]);
         repo
     }

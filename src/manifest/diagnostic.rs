@@ -11,6 +11,8 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::check::ManifestErrorKind;
 use super::condition::{Position, escape_controls};
+use super::file::ManifestFormat;
+use super::wording::schema_message;
 
 /// A rule the manifest breaks, and the fields that break it. A [`Document`] turns those into a
 /// [`ManifestLocation`].
@@ -48,19 +50,22 @@ impl ManifestErrorKind {
     }
 }
 
-/// Why the text of a manifest or of a `data.toml` was refused, and where.
+/// Why the text of a manifest or of a `data.toml` was refused, and where. A `data.toml` is in the
+/// TOML format.
 #[derive(Debug, Error)]
 pub(crate) enum LoadError {
-    /// The text is not TOML, or its values are not a manifest's or data.
+    /// The text does not follow its format's syntax, or its values are not a manifest's or data.
     #[error("{message}")]
     Malformed {
+        format: ManifestFormat,
         message: String,
         location: ManifestLocation,
     },
 
     /// The manifest breaks a rule that its values' types cannot express.
-    #[error("{kind}")]
+    #[error("{}", .kind.message(*.format))]
     Invalid {
+        format: ManifestFormat,
         kind: Box<ManifestErrorKind>,
         location: ManifestLocation,
     },
@@ -72,32 +77,62 @@ impl LoadError {
     pub fn in_file(&self, path: &Path) -> String {
         let path = path.display();
         match self {
-            Self::Malformed { message, location } => {
+            Self::Malformed {
+                format,
+                message,
+                location,
+            } => {
                 let message = escape_controls(message);
-                format!("invalid TOML in {path}:\nTOML parse error {location}\n{message}")
+                match format {
+                    ManifestFormat::Native => {
+                        format!("invalid native manifest in {path}: {message}\n{location}")
+                    }
+                    ManifestFormat::Toml => {
+                        format!("invalid TOML in {path}:\nTOML parse error {location}\n{message}")
+                    }
+                }
             }
-            Self::Invalid { kind, location } => {
-                let message = escape_controls(&kind.to_string());
+            Self::Invalid {
+                format,
+                kind,
+                location,
+            } => {
+                let message = escape_controls(&kind.message(*format));
                 format!("invalid configuration in {path}: {message}\n{location}")
             }
         }
     }
 
-    pub(super) fn syntax(text: &str, error: SyntaxError) -> Self {
+    pub(super) fn syntax(text: &str, format: ManifestFormat, error: SyntaxError) -> Self {
         Self::Malformed {
+            format,
             location: ManifestLocation::new(text, &error.span, error.first.as_ref()),
             message: error.message,
         }
     }
 
-    pub(super) fn schema(text: &str, document: &Document, error: &ReadError) -> Self {
+    pub(super) fn schema(
+        text: &str,
+        document: &Document,
+        format: ManifestFormat,
+        error: &ReadError,
+    ) -> Self {
         Self::Malformed {
-            message: error.to_string(),
+            format,
+            message: match format {
+                ManifestFormat::Native => schema_message(document, error),
+                ManifestFormat::Toml => error.to_string(),
+            },
             location: ManifestLocation::new(text, &document.span(error.path(), error.part()), None),
         }
     }
 
-    pub(super) fn invalid(text: &str, document: &Document, error: ManifestError) -> Self {
+    pub(super) fn invalid(
+        text: &str,
+        document: &Document,
+        format: ManifestFormat,
+        error: ManifestError,
+    ) -> Self {
         let ManifestError { kind, paths, part } = error;
         let mut spans: Vec<_> = paths.iter().map(|path| document.span(path, part)).collect();
         spans.sort_unstable_by_key(|span| span.start);
@@ -106,7 +141,11 @@ impl LoadError {
             [only] => ManifestLocation::new(text, only, None),
             [first, second, ..] => ManifestLocation::new(text, second, Some(first)),
         };
-        Self::Invalid { kind, location }
+        Self::Invalid {
+            format,
+            kind,
+            location,
+        }
     }
 }
 

@@ -89,6 +89,36 @@ fn run_by_a_relative_name_it_still_finds_its_checkout() {
 }
 
 #[test]
+fn a_search_path_for_cd_does_not_mislead_it() {
+    let (machine, dir) = checkout();
+    stand_in(&machine.on_path().join("batfiles"), "on-path", "1.0.0");
+    let stub = || {
+        let mut command = machine.shell(Path::new("/bin/sh"));
+        command
+            .current_dir(dir.parent().expect("the checkout's parent"))
+            .env("CDPATH", ".")
+            .arg("dotfiles/install.sh");
+        command
+    };
+
+    stub()
+        .assert()
+        .success()
+        .stdout(synced("on-path", "1.0.0", &dir, ""));
+
+    fs::write(dir.join("batfiles.toml"), "").expect("a second manifest");
+    let assertion = stub().assert().code(1).stdout("");
+    assert!(
+        stderr_of(&assertion).contains(&format!(
+            "{} has both batfiles.conf and batfiles.toml",
+            dir.display()
+        )),
+        "{}",
+        stderr_of(&assertion)
+    );
+}
+
+#[test]
 fn piped_into_sh_it_points_at_the_clone_one_liner() {
     let (machine, dir) = checkout();
     let script = fs::read(dir.join("install.sh")).expect("the stub");
@@ -172,6 +202,88 @@ fn a_chosen_batfiles_is_the_only_candidate() {
         .assert()
         .success()
         .stdout(synced("chosen", "1.1.0", &dir, ""));
+}
+
+#[test]
+fn either_manifest_makes_a_checkout_and_both_stop_the_stub() {
+    let (machine, dir) = checkout();
+    stand_in(&machine.on_path().join("batfiles"), "on-path", "1.0.0");
+    let (native, toml) = (dir.join("batfiles.conf"), dir.join("batfiles.toml"));
+    let runs = || {
+        stub(&machine, &dir)
+            .assert()
+            .success()
+            .stdout(synced("on-path", "1.0.0", &dir, ""));
+    };
+    runs();
+    fs::rename(&native, &toml).expect("a manifest in TOML");
+    runs();
+
+    // Pinned to a release that has to be downloaded, so that nothing found would be enough.
+    let refused = |both: &str| {
+        let assertion = stub(&machine, &dir)
+            .env("BATFILES_VERSION", "1.2.3")
+            .assert()
+            .code(1)
+            .stdout("");
+        let stderr = stderr_of(&assertion);
+        assert!(
+            stderr.contains(&format!(
+                "{} has both batfiles.conf and batfiles.toml",
+                dir.display()
+            )),
+            "{both}: {stderr}"
+        );
+        assert!(!stderr.contains("passing over"), "{both}: {stderr}");
+        assert!(machine.installed().is_empty(), "{both}");
+    };
+    fs::write(&native, "").expect("a second manifest");
+    refused("two files");
+    fs::remove_file(&native).expect("the second manifest");
+    std::os::unix::fs::symlink("nowhere", &native).expect("a broken link");
+    refused("a file and a broken link");
+
+    for manifest in [&native, &toml] {
+        fs::remove_file(manifest).expect("the manifest");
+        fs::create_dir(manifest).expect("a directory of its name");
+    }
+    refused("two directories");
+
+    fs::remove_dir(&toml).expect("the second directory");
+    let assertion = stub(&machine, &dir).assert().code(1);
+    assert!(
+        stderr_of(&assertion).contains("this runs from a checkout of a batfiles repository"),
+        "{}",
+        stderr_of(&assertion)
+    );
+}
+
+#[test]
+fn a_new_repository_installs_what_is_added_to_its_starter_manifest() {
+    let (machine, dir) = checkout();
+    fs::copy(
+        assert_cmd::cargo::cargo_bin("batfiles"),
+        machine.on_path().join("batfiles"),
+    )
+    .expect("this batfiles on PATH");
+    fs::write(dir.join("files/greeting"), "hello\n").expect("a file to install");
+    add_action(&dir, "greeting: copy files/greeting ~/greeting");
+
+    stub(&machine, &dir).assert().success();
+
+    assert_eq!(
+        fs::read_to_string(machine.path("home/greeting")).expect("the installed file"),
+        "hello\n"
+    );
+}
+
+/// Write `action` in the starter manifest of the checkout `dir`, where its samples are.
+fn add_action(dir: &Path, action: &str) {
+    let manifest = dir.join("batfiles.conf");
+    let starter = fs::read_to_string(&manifest).expect("the starter manifest");
+    assert_eq!(starter.matches("\n[actions]\n").count(), 1, "{starter}");
+    let edited = starter.replace("\n[actions]\n", &format!("\n[actions]\n{action}\n"));
+    fs::write(manifest, edited).expect("an edited manifest");
 }
 
 #[test]

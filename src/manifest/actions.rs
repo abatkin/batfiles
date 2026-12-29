@@ -1,5 +1,6 @@
 //! Ordered action declarations from `[[actions]]`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -20,6 +21,7 @@ use crate::manifest::assignment::{Assignment, ConfigFormat};
 use crate::manifest::condition::{Condition, Gate};
 use crate::manifest::data::DataTable;
 use crate::manifest::entry_filter::GlobFilter;
+use crate::manifest::file::ManifestFormat;
 use crate::manifest::item::{ItemAddress, ItemId, ItemIdList};
 use crate::manifest::repo_path::RepoPath;
 use crate::manifest::template::TemplateString;
@@ -232,12 +234,18 @@ impl Action {
         self.metadata().gate()
     }
 
-    /// The record's report heading: type, name, group, and, for an unnamed
-    /// inclusion's record, its provenance.
+    /// The record's report heading: type, name, group, and, for a contributed record that its
+    /// name does not place in an inclusion, its provenance.
     ///
-    /// `number` is the one-based position in the declaring manifest, naming a
-    /// record without an `id`. `by` qualifies the names; see [`Contributor`].
-    pub fn describe(&self, number: usize, by: Contributor<'_>) -> String {
+    /// `number` is the one-based position in the declaring manifest, whose format is
+    /// `declared_in`, and names a record without an `id`. `by` qualifies the names; see
+    /// [`Contributor`].
+    pub fn describe(
+        &self,
+        number: usize,
+        by: Contributor<'_>,
+        declared_in: ManifestFormat,
+    ) -> String {
         let ActionMetadata {
             kind, id, group, ..
         } = self.metadata();
@@ -250,7 +258,7 @@ impl Action {
         // Group and provenance share one parenthetical.
         let about = [
             group.map(|group| format!("group {}", ItemAddress::qualified(qualifier, group))),
-            by.provenance(),
+            by.provenance(id.is_none().then_some(declared_in)),
         ];
         let about: Vec<String> = about.into_iter().flatten().collect();
         match about.is_empty() {
@@ -285,12 +293,19 @@ impl<'a> Contributor<'a> {
         }
     }
 
-    /// A `from <label>` clause, for an unnamed inclusion's record only.
-    fn provenance(self) -> Option<String> {
-        match self {
-            Self::UnnamedInclusion(label) => Some(format!("from {label}")),
-            Self::Leaf | Self::Inclusion(_) => None,
-        }
+    /// The clause that says which inclusion a record came from, unless its qualified `id` does. A
+    /// record named by its position is `positioned` in a manifest of that format, whose file the
+    /// clause names too.
+    fn provenance(self, positioned: Option<ManifestFormat>) -> Option<String> {
+        let label = match (self, positioned) {
+            (Self::Leaf, _) | (Self::Inclusion(_), None) => return None,
+            (Self::Inclusion(id), Some(_)) => Cow::Owned(format!("include-remote `{id}`")),
+            (Self::UnnamedInclusion(label), _) => Cow::Borrowed(label),
+        };
+        Some(match positioned {
+            Some(format) => format!("from {} of {label}", format.file_name()),
+            None => format!("from {label}"),
+        })
     }
 }
 
@@ -633,20 +648,28 @@ mod tests {
 
     fn described(record: &str, number: usize) -> String {
         let action: Action = read_record(record).expect("the record should parse");
-        action.describe(number, Contributor::Leaf)
+        action.describe(number, Contributor::Leaf, ManifestFormat::Toml)
     }
 
     /// The heading for a record contributed by the inclusion `inclusion`.
     fn described_under(record: &str, number: usize, inclusion: &str) -> String {
         let action: Action = read_record(record).expect("the record should parse");
         let inclusion = ItemId::try_from(inclusion.to_owned()).expect("valid ID");
-        action.describe(number, Contributor::Inclusion(&inclusion))
+        action.describe(
+            number,
+            Contributor::Inclusion(&inclusion),
+            ManifestFormat::Native,
+        )
     }
 
     /// The heading for a record contributed by an unnamed inclusion.
     fn described_from(record: &str, number: usize, label: &str) -> String {
         let action: Action = read_record(record).expect("the record should parse");
-        action.describe(number, Contributor::UnnamedInclusion(label))
+        action.describe(
+            number,
+            Contributor::UnnamedInclusion(label),
+            ManifestFormat::Native,
+        )
     }
 
     /// Check every action type against its expected manifest spelling.
@@ -810,7 +833,7 @@ mod tests {
         );
         assert_eq!(
             described_under("type = \"create-dir\"\ndest = \"~/b\"\n", 2, "corp"),
-            "create-dir action 2"
+            "create-dir action 2 (from batfiles.conf of include-remote `corp`)"
         );
     }
 
@@ -835,7 +858,7 @@ mod tests {
         );
         assert_eq!(
             described_from("type = \"create-dir\"\ndest = \"~/b\"\n", 3, label),
-            "create-dir action 3 (from include-remote action 2 of remote `corporate`)"
+            "create-dir action 3 (from batfiles.conf of include-remote action 2 of remote `corporate`)"
         );
     }
 

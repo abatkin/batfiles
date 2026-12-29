@@ -48,7 +48,11 @@ Updates happen only when requested. See [`update`](docs/commands/update.md#updat
 Start with `batfiles init` in an empty directory, or explore
 [the sample repository](https://github.com/batfiles-samples/simple-dotfiles).
 [Another](https://github.com/batfiles-samples/coding-agents) generates one file
-and manages a single setting in a second. A minimal repository needs a `batfiles.toml` and the files it references:
+and manages a single setting in a second.
+
+`batfiles init` creates `batfiles.conf`. A repository needs exactly one manifest
+and the files it references. This example uses the alternative `batfiles.toml`
+format:
 
 ```text
 dotfiles/

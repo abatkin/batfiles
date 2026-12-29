@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crate::manifest::condition::{Bindings, Condition, HostNamespaces};
+use crate::manifest::file::ManifestFormat;
 use crate::manifest::item::ItemId;
 use crate::manifest::template::{EnvAccess, TemplateString};
 use crate::vars::dynamic::{DynamicDeclaration, ResolvedDynamicVar};
@@ -37,6 +38,8 @@ pub(crate) enum Payload {
     Refused {
         declaration: DynamicDeclaration,
         remote: ItemId,
+        /// The format of the leaf's manifest, where the permission would be written.
+        leaf: ManifestFormat,
     },
 }
 
@@ -162,7 +165,9 @@ impl CaseDeclaration {
                     .ok_or_else(|| NoValue::dynamic(&resolved));
                 (value, Some(resolved), None)
             }
-            Payload::Refused { remote, .. } => (Err(NoValue::refused(remote)), None, None),
+            Payload::Refused { remote, leaf, .. } => {
+                (Err(NoValue::refused(remote, *leaf)), None, None)
+            }
         };
         let reason = resolved
             .as_ref()

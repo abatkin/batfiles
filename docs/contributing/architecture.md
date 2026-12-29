@@ -147,6 +147,12 @@ excerpt, and `Manifest::load_as` adds the file's path. `DataTable::parse` does
 the same for `data.toml`, and `MachineData::load` adds its path. The other TOML
 documents batfiles keeps on each machine stay with `filesystem/tomlfile.rs`.
 
+`manifest/file.rs` finds a directory's manifest and tells its format from its
+name, without reading it. A manifest keeps its format after it is read, because
+messages use it: errors display in TOML's terms, and `manifest/wording.rs` says
+them in the native format's where those differ. A hint names the file its reader
+should edit, which for an included record is often the leaf's.
+
 The TOML parsers' limits on brackets and on the parts of one key do not bound the
 two together, so dotted keys within nested inline tables can overflow the stack.
 `depth::guard` refuses such text before `toml_edit` parses it, in the document's

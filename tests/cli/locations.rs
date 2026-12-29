@@ -358,5 +358,5 @@ fn init_resolves_no_roots() {
             "`init` resolved the {label} root:\n{stderr}"
         );
     }
-    assert!(working.join("batfiles.toml").is_file());
+    assert!(working.join("batfiles.conf").is_file());
 }

@@ -2,8 +2,6 @@
 //! how a condition would take the result. See
 //! [`docs/commands/vars.md`](../../../docs/commands/vars.md#vars-eval).
 
-use std::collections::BTreeMap;
-
 use crate::commands::Session;
 use crate::error::Error;
 use crate::manifest::check::ValueRule;
@@ -46,7 +44,7 @@ pub(crate) fn run(request: &EvalRequest<'_>, session: &Session<'_>) -> Result<()
     if let Err(syntax) = template.syntax() {
         return Err(Error::Template {
             record: RECORD.to_owned(),
-            field: FIELD,
+            field: FIELD.into(),
             template: template.source().to_owned(),
             source: Box::new(TemplateError::Syntax(syntax.clone())),
         });
@@ -63,7 +61,7 @@ pub(crate) fn run(request: &EvalRequest<'_>, session: &Session<'_>) -> Result<()
         let data = MachineData::load(&roots.machine_data_path())?;
         let environment = env_overrides::overrides(env, reporter);
         VarScope::layered(
-            BTreeMap::new(),
+            None,
             machine.values,
             environment,
             request.vars,

@@ -11,7 +11,7 @@ use super::support::{Tree, batfiles, display, entries, stderr_of};
 /// What a fresh `init` leaves behind, sorted as [`entries`] returns it.
 const SKELETON: [&str; 6] = [
     ".gitignore",
-    "batfiles.toml",
+    "batfiles.conf",
     "bin",
     "files",
     "install.ps1",
@@ -78,7 +78,7 @@ fn an_empty_directory_gets_the_whole_skeleton() {
         "unexpected stderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("created batfiles.toml, .gitignore, bin/, files/, install.sh, install.ps1"),
+        stderr.contains("created batfiles.conf, .gitignore, bin/, files/, install.sh, install.ps1"),
         "the created line is not what was created:\n{stderr}"
     );
 }
@@ -160,17 +160,53 @@ fn a_directory_already_inside_a_work_tree_keeps_the_repository_it_is_in() {
 
 #[test]
 fn an_existing_manifest_refuses_the_command() {
-    let workspace = Workspace::new();
-    fs::write(workspace.path("batfiles.toml"), "").expect("a manifest");
+    for name in ["batfiles.conf", "batfiles.toml"] {
+        let workspace = Workspace::new();
+        fs::write(workspace.path(name), "").expect("a manifest");
 
-    let assertion = workspace.init().assert().failure().code(1);
+        let assertion = workspace.init().assert().failure().code(1);
 
-    assert_eq!(entries(&workspace.dir()), ["batfiles.toml"]);
-    let stderr = stderr_of(&assertion);
-    assert!(
-        stderr.contains("already a batfiles repository"),
-        "unexpected stderr:\n{stderr}"
-    );
+        assert_eq!(entries(&workspace.dir()), [name]);
+        let stderr = stderr_of(&assertion);
+        assert!(
+            stderr.contains(&format!(
+                "{} already exists; this is already a batfiles repository",
+                display(&workspace.path(name))
+            )),
+            "unexpected stderr:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn both_manifests_refuse_the_command_and_stubs_alike_and_change_nothing() {
+    for args in [&[][..], &["--stubs"]] {
+        let workspace = Workspace::new();
+        for name in ["batfiles.conf", "batfiles.toml"] {
+            fs::write(workspace.path(name), "# mine\n").expect("a manifest");
+        }
+
+        let assertion = workspace.init().args(args).assert().code(1);
+
+        let stderr = stderr_of(&assertion);
+        assert!(
+            stderr.contains(&format!(
+                "{} has both batfiles.conf and batfiles.toml",
+                display(&workspace.dir())
+            )),
+            "{stderr}"
+        );
+        assert_eq!(
+            entries(&workspace.dir()),
+            ["batfiles.conf", "batfiles.toml"]
+        );
+        for name in ["batfiles.conf", "batfiles.toml"] {
+            assert_eq!(
+                fs::read_to_string(workspace.path(name)).expect("the manifest"),
+                "# mine\n"
+            );
+        }
+    }
 }
 
 #[test]
@@ -220,7 +256,7 @@ fn an_existing_path_of_the_right_kind_is_left_alone() {
     assert_eq!(entries(&bin), ["batgrep"]);
     let stderr = stderr_of(&assertion);
     assert!(
-        stderr.contains("created batfiles.toml, .gitignore, files/, install.sh, install.ps1"),
+        stderr.contains("created batfiles.conf, .gitignore, files/, install.sh, install.ps1"),
         "`bin/` was reported as created:\n{stderr}"
     );
 }
@@ -342,7 +378,7 @@ fn an_install_script_of_the_repositorys_own_is_kept_with_a_warning() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("created batfiles.toml, .gitignore, bin/, files/, install.ps1\n"),
+        stderr.contains("created batfiles.conf, .gitignore, bin/, files/, install.ps1\n"),
         "{stderr}"
     );
 }
@@ -381,7 +417,7 @@ fn a_powershell_script_of_the_repositorys_own_is_kept_with_a_warning() {
 fn repository_without_the_powershell_stub(workspace: &Workspace) {
     workspace.init().arg("--no-git-init").assert().success();
     fs::remove_file(workspace.path("install.ps1")).expect("an older repository");
-    fs::write(workspace.path("batfiles.toml"), "# mine\n").expect("its own manifest");
+    fs::write(workspace.path("batfiles.conf"), "# mine\n").expect("its own manifest");
 }
 
 #[test]
@@ -412,7 +448,7 @@ fn stubs_adds_only_the_stubs_a_repository_lacks() {
         shell
     );
     assert_eq!(
-        fs::read_to_string(workspace.path("batfiles.toml")).expect("the manifest"),
+        fs::read_to_string(workspace.path("batfiles.conf")).expect("the manifest"),
         "# mine\n"
     );
     let stderr = stderr_of(&assertion);
@@ -426,6 +462,23 @@ fn stubs_adds_only_the_stubs_a_repository_lacks() {
 
     let assertion = workspace.init().arg("--stubs").assert().success();
     assert!(stderr_of(&assertion).contains("already has every stub; nothing was added"));
+}
+
+#[test]
+fn stubs_are_added_beside_a_toml_manifest() {
+    let workspace = Workspace::new();
+    fs::write(workspace.path("batfiles.toml"), "# mine\n").expect("a manifest");
+
+    workspace.init().arg("--stubs").assert().success();
+
+    assert_eq!(
+        entries(&workspace.dir()),
+        ["batfiles.toml", "install.ps1", "install.sh"]
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.path("batfiles.toml")).expect("the manifest"),
+        "# mine\n"
+    );
 }
 
 #[test]

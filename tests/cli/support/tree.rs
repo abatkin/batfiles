@@ -1,11 +1,11 @@
 //! Temporary repository, home, config, and cache roots.
 
-use super::{BareRepo, Server, batfiles, canonical, copy_tree, display, fixture_tree};
+use super::{
+    BareRepo, Server, batfiles, canonical, copy_native_fixture, copy_tree, display, fixture_tree,
+};
 use assert_cmd::Command;
 use std::fs;
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 /// Temporary repository, home, config, and cache roots for CLI tests.
@@ -29,6 +29,22 @@ impl Tree {
     pub(crate) fn fixture(name: &str) -> Self {
         let tree = Self::roots();
         copy_tree(&fixture_tree(name), &tree.path("repo"));
+        tree
+    }
+
+    /// [`Self::new`], with the empty manifest in the native format.
+    pub(crate) fn native() -> Self {
+        let tree = Self::roots();
+        let repo = tree.path("repo");
+        fs::create_dir(&repo).expect("a repository directory");
+        fs::write(repo.join("batfiles.conf"), "").expect("a manifest");
+        tree
+    }
+
+    /// [`Self::fixture`], with the repository's manifest in the native format.
+    pub(crate) fn native_fixture(name: &str) -> Self {
+        let tree = Self::roots();
+        copy_native_fixture(name, &tree.path("repo"));
         tree
     }
 
@@ -60,8 +76,15 @@ impl Tree {
         repo
     }
 
+    /// The leaf manifest: `batfiles.conf` if the repository has one, or else `batfiles.toml`,
+    /// which need not exist.
     pub(crate) fn manifest(&self) -> PathBuf {
-        self.path("repo").join("batfiles.toml")
+        let native = self.path("repo").join("batfiles.conf");
+        if native.exists() {
+            native
+        } else {
+            self.path("repo").join("batfiles.toml")
+        }
     }
 
     /// Replace the leaf manifest.
@@ -87,23 +110,27 @@ impl Tree {
 
     /// Replace a named placeholder in a repository file.
     pub(crate) fn point_file_at(&self, relative: &str, placeholder: &str, value: &str) {
-        self.fill_in_file(relative, placeholder, value);
+        Self::fill_in_file(
+            &self.path("repo").join(native(relative)),
+            placeholder,
+            value,
+        );
     }
 
     /// Replace every `{placeholder}` in the leaf manifest; panic if none exists.
     fn fill_in(&self, placeholder: &str, value: &str) {
-        self.fill_in_file("batfiles.toml", placeholder, value);
+        Self::fill_in_file(&self.manifest(), placeholder, value);
     }
 
-    fn fill_in_file(&self, relative: &str, placeholder: &str, value: &str) {
-        let path = self.path("repo").join(native(relative));
-        let text = fs::read_to_string(&path).expect("the fixture file");
+    fn fill_in_file(path: &Path, placeholder: &str, value: &str) {
+        let text = fs::read_to_string(path).expect("the fixture file");
         let written = format!("{{{placeholder}}}");
         assert!(
             text.contains(&written),
-            "{relative} has no `{written}` to point at anything"
+            "{} has no `{written}` to point at anything",
+            path.display()
         );
-        fs::write(&path, text.replace(&written, value)).expect("the fixture file");
+        fs::write(path, text.replace(&written, value)).expect("the fixture file");
     }
 
     /// Put a file in the leaf repository, and return where it landed.

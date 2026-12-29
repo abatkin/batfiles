@@ -15,7 +15,7 @@ fn vars(bindings: &[(&str, &str)]) -> Rc<VarScope> {
         })
         .collect();
     VarScope::layered(
-        manifest,
+        crate::vars::scope::ManifestVars::leaf(manifest),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
@@ -130,6 +130,7 @@ fn a_bare_identifier_nothing_declares_is_an_error() {
         failure("undeclared", &bindings),
         EvalError::Undeclared {
             name: "undeclared".to_owned(),
+            leaf: Some(ManifestFormat::Toml),
         }
     );
 }
@@ -193,7 +194,7 @@ fn the_vars_namespace_reads_the_layers_rather_than_a_copy_of_them() {
         "emacs".to_owned(),
     )];
     let vars = VarScope::layered(
-        manifest,
+        crate::vars::scope::ManifestVars::leaf(manifest),
         BTreeMap::new(),
         BTreeMap::new(),
         &command_line,

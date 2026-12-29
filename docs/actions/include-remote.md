@@ -27,10 +27,12 @@ exclude-actions = ["p10k"]
 archive remotes are load errors. Multiple inclusions of one remote share its
 materialization.
 
-The inclusion reads `remotes/<remote>/batfiles.toml` and splices its actions
-into this position, in their declaration order. Included repository paths, including clone-list
-sources, resolve from that materialization. A present materialization with no
-manifest fails. Expansion finishes before action execution; a malformed included
+The inclusion reads the [manifest](../repoformat.md#repository-layout) in
+`remotes/<remote>/` and splices its actions into this position, in their
+declaration order. Either repository can be in either format. Included
+repository paths, including clone-list sources, resolve from that
+materialization. A present materialization with no manifest fails, as does one
+with both. Expansion finishes before action execution; a malformed included
 manifest therefore prevents installation. An absent materialization follows
 [plan completeness](../cmdline.md#plan-completeness).
 
@@ -49,8 +51,16 @@ include-remote action 2 of remote `corporate`
 symlink zshrc (group shell, from include-remote action 2 of remote `corporate`)
 ```
 
-Named inclusions use ``include-remote `corp` `` in diagnostics. The same name
-identifies filter warnings and [variable blocks](../commands/vars.md#vars-list).
+Named inclusions use ``include-remote `corp` `` in diagnostics. A contributed
+action without an ID is identified by its position in the included manifest,
+which the report names with either kind of inclusion:
+
+```text
+create-dir action 1 (from batfiles.conf of include-remote `corp`)
+```
+
+The inclusion's name also identifies filter warnings and
+[variable blocks](../commands/vars.md#vars-list).
 
 ## Selecting part of a remote
 
@@ -262,6 +272,13 @@ The map is read for schema shape, then ignored. Unknown types and fields still
 fail. Value validation is skipped: invalid URLs, digests, templates,
 conditions, empty refs, and case-colliding remote keys do not fail a run that
 includes the manifest.
+
+The two formats differ in what counts as shape. The native format checks the
+syntax of every `${...}` as it reads the file, so an unclosed or malformed one in
+an ignored remote fails the load in `batfiles.conf`, at its place in the file,
+and is ignored in `batfiles.toml`. An interpolation that is well formed is not
+evaluated in either.
+
 Nothing materializes these remotes or allows an included action to source them.
 
 A nonempty map warns once per inclusion, naming all ignored records; an empty

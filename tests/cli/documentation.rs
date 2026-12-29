@@ -1,4 +1,4 @@
-//! The user guides' TOML examples exercised through the binary on isolated roots.
+//! The user guides' examples exercised through the binary on isolated roots.
 
 use std::fs;
 
@@ -9,18 +9,29 @@ use super::support::{Tree, backup_of, runs_toml, snapshot, stderr_of, stdout_of}
 /// The document's TOML examples, in order. Tests select them by position, so a guide gaining or
 /// losing an example fails here until its test is reviewed.
 fn toml_blocks(document: &str, expected: usize) -> Vec<&str> {
+    blocks(document, "toml", expected)
+}
+
+/// The document's examples in `language`, in order.
+fn blocks<'a>(document: &'a str, language: &str, expected: usize) -> Vec<&'a str> {
     let blocks: Vec<&str> = document
-        .split("```toml\n")
+        .split(&format!("```{language}\n"))
         .skip(1)
         .map(|rest| rest.split("```").next().expect("the block's contents"))
         .collect();
-    assert_eq!(blocks.len(), expected, "the guide's TOML examples changed");
+    assert_eq!(
+        blocks.len(),
+        expected,
+        "the guide's {language} examples changed"
+    );
     blocks
 }
 
 #[test]
 fn the_first_repository_tutorial_previews_installs_keeps_and_refreshes() {
-    let guide = toml_blocks(include_str!("../../docs/getting-started.md"), 3);
+    let guide = include_str!("../../docs/getting-started.md");
+    let initial = toml_blocks(guide, 1)[0];
+    let manifests = blocks(guide, "text", 2);
     let tree = Tree::roots();
     fs::create_dir(tree.path("repo")).expect("a new tutorial checkout");
     tree.batfiles()
@@ -34,9 +45,8 @@ fn the_first_repository_tutorial_previews_installs_keeps_and_refreshes() {
         .arg("init")
         .assert()
         .success();
-    let initial = guide[0];
     tree.repo_file("files/editor.toml", initial);
-    tree.write_manifest(guide[1]);
+    tree.write_manifest(manifests[0]);
     let dest = tree.home(".config/batfiles-demo/editor.toml");
 
     let preview = tree
@@ -70,6 +80,17 @@ fn the_first_repository_tutorial_previews_installs_keeps_and_refreshes() {
         fs::read_to_string(backup_of(&dest)).expect("backup"),
         initial
     );
+
+    tree.write_manifest(&manifests.concat());
+    tree.repo_file("files/zshrc", "# mine\n");
+    #[cfg(unix)]
+    {
+        tree.batfiles().arg("sync").assert().success();
+        assert_eq!(
+            fs::read_link(tree.home(".zshrc")).expect("the live link"),
+            tree.path("repo/files/zshrc")
+        );
+    }
 }
 
 #[test]

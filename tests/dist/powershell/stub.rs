@@ -119,11 +119,89 @@ fn a_stub_that_is_not_run_from_a_checkout_names_the_clone_one_liner() {
         "{stderr}"
     );
 
-    fs::remove_file(dir.join("batfiles.toml")).expect("no manifest");
+    fs::remove_file(dir.join("batfiles.conf")).expect("no manifest");
     machine
         .pwsh_file(&dir.join("install.ps1"), &[])
         .assert()
         .code(1);
+}
+
+#[test]
+fn either_manifest_makes_a_checkout_and_both_stop_the_stub() {
+    let (machine, dir) = checkout();
+    put_stand_in(&machine.on_path().join("batfiles.exe"), "1.0.0");
+    let (native, toml) = (dir.join("batfiles.conf"), dir.join("batfiles.toml"));
+    let runs = || {
+        let assertion = machine
+            .pwsh_file(&dir.join("install.ps1"), &[])
+            .assert()
+            .success();
+        assert_eq!(stdout_of(&assertion), synced("1.0.0", &dir, ""));
+    };
+    runs();
+    fs::rename(&native, &toml).expect("a manifest in TOML");
+    runs();
+
+    let requests = machine.tree.server.requests();
+    let refused = |both: &str| {
+        // Pinned to a release that has to be downloaded, so that nothing found would be enough.
+        let mut stub = machine.pwsh_file(&dir.join("install.ps1"), &[]);
+        stub.env("BATFILES_VERSION", "1.2.3");
+        let assertion = stub.assert().code(1);
+        let stderr = stderr_of(&assertion);
+        // Each on its own, since PowerShell wraps a long error between words.
+        for name in ["batfiles.conf", "batfiles.toml"] {
+            assert!(stderr.contains(name), "{both}: no `{name}` in:\n{stderr}");
+        }
+        assert!(!stderr.contains("clone"), "{both}: {stderr}");
+        assert_eq!(stdout_of(&assertion), "", "{both}");
+        assert_eq!(machine.tree.server.requests(), requests, "{both}");
+        assert!(machine.installed().is_empty(), "{both}");
+    };
+    fs::write(&native, "").expect("a second manifest");
+    refused("two files");
+    for manifest in [&native, &toml] {
+        fs::remove_file(manifest).expect("the manifest");
+        fs::create_dir(manifest).expect("a directory of its name");
+    }
+    refused("two directories");
+}
+
+#[test]
+fn a_new_repository_installs_what_is_added_to_its_starter_manifest() {
+    let (machine, dir) = checkout();
+    fs::copy(
+        assert_cmd::cargo::cargo_bin("batfiles"),
+        machine.on_path().join("batfiles.exe"),
+    )
+    .expect("this batfiles on PATH");
+    fs::write(dir.join("files/greeting"), "hello\n").expect("a file to install");
+    let manifest = dir.join("batfiles.conf");
+    let starter = fs::read_to_string(&manifest).expect("the starter manifest");
+    assert_eq!(starter.matches("\n[actions]\n").count(), 1, "{starter}");
+    fs::write(
+        &manifest,
+        starter.replace(
+            "\n[actions]\n",
+            "\n[actions]\ngreeting: copy files/greeting ~/greeting\n",
+        ),
+    )
+    .expect("an edited manifest");
+
+    let home = machine.path("home");
+    fs::create_dir_all(&home).expect("a home");
+    let mut stub = machine.pwsh_file(&dir.join("install.ps1"), &[]);
+    // Every root it would otherwise find under this user's own profile.
+    stub.env("BATFILES_HOME", &home);
+    for root in ["CONFIG", "CACHE", "STATE"] {
+        stub.env(format!("BATFILES_{root}_DIR"), machine.path(root));
+    }
+    stub.assert().success();
+
+    assert_eq!(
+        fs::read_to_string(home.join("greeting")).expect("the installed file"),
+        "hello\n"
+    );
 }
 
 #[test]

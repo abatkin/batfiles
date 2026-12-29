@@ -77,6 +77,17 @@ fetch() {
     fi
 }
 
+# Whether anything is at $1, a broken symlink included.
+present() {
+    [ -e "$1" ] || [ -L "$1" ]
+}
+
+# Stop, saying how to set up a machine from no checkout.
+no_checkout() {
+    say "this runs from a checkout of a batfiles repository; to set up a machine without one, run:"
+    fail "curl -fsSL $BATFILES_BASE/latest/download/install.sh | sh -s -- clone <repository-url>"
+}
+
 main() {
     # This file's directory, which must be a checkout: piped into sh, $0 is the
     # shell rather than this file.
@@ -84,11 +95,12 @@ main() {
     */*) dir=${0%/*} ;;
     *) dir=. ;;
     esac
-    if [ ! -f "$0" ] || [ ! -f "$dir/batfiles.toml" ]; then
-        say "this runs from a checkout of a batfiles repository; to set up a machine without one, run:"
-        fail "curl -fsSL $BATFILES_BASE/latest/download/install.sh | sh -s -- clone <repository-url>"
+    [ -f "$0" ] || no_checkout
+    dir=$(CDPATH='' cd "$dir" && pwd) || fail "cannot enter $dir"
+    if present "$dir/batfiles.conf" && present "$dir/batfiles.toml"; then
+        fail "$dir has both batfiles.conf and batfiles.toml; a repository has one manifest, so remove or rename one of them"
     fi
-    dir=$(cd "$dir" && pwd) || fail "cannot enter $dir"
+    [ -f "$dir/batfiles.conf" ] || [ -f "$dir/batfiles.toml" ] || no_checkout
 
     version=${BATFILES_VERSION#v}
     [ "$version" != latest ] || version=

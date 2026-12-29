@@ -1,11 +1,17 @@
 use super::*;
 use crate::manifest::assignment::Assignment;
+use crate::manifest::file::ManifestFormat;
 use ConfigFormat::{Json, Jsonc, Toml, Yaml};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
 struct Values {
     values: Vec<Assignment>,
+}
+
+/// A refusal as a TOML manifest's author sees it.
+fn shown(error: &EditError) -> String {
+    error.message(ManifestFormat::Toml)
 }
 
 /// Assignments written as inline tables, one to a line.
@@ -35,7 +41,7 @@ fn edited(format: ConfigFormat, text: &str, lines: &str) -> String {
     let changes = changes(&assignments);
     let edited = Document::parse(format, text.as_bytes())
         .and_then(|document| document.with(&changes))
-        .unwrap_or_else(|error| panic!("{format}: {error}\n{text}"));
+        .unwrap_or_else(|error| panic!("{format}: {}\n{text}", shown(&error)));
     let again = Document::parse(format, edited.as_bytes()).expect("the edited text");
     for change in &changes {
         assert!(again.holds(change.path, &change.value), "{edited}");
@@ -49,7 +55,7 @@ fn refused(format: ConfigFormat, text: &str, lines: &str) -> String {
     let changes = changes(&assignments);
     match Document::parse(format, text.as_bytes()).and_then(|document| document.with(&changes)) {
         Ok(edited) => panic!("{format}: edited\n{text}\nto\n{edited}"),
-        Err(error) => error.to_string(),
+        Err(error) => shown(&error),
     }
 }
 
@@ -650,7 +656,7 @@ fn text_that_is_not_strictly_its_format_is_refused_at_its_position() {
     let error = Document::parse(Toml, b"a = '\xff'")
         .err()
         .expect("an error");
-    assert!(error.to_string().contains("from byte offset 5"), "{error}");
+    assert!(shown(&error).contains("from byte offset 5"), "{error:?}");
 }
 
 #[test]

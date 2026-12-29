@@ -12,6 +12,7 @@ use super::DeclarationName;
 use super::ReadAs;
 use super::actions::{EditConfigAction, IncludeRemoteAction, RunAction};
 use super::diagnostic::ManifestError;
+use super::file::ManifestFormat;
 use super::remote::Remote;
 use super::trigger::{AfterTarget, RunCommand, Trigger};
 use crate::manifest::assignment::{AssignmentSource, ConfigFormat, ConfigPath};
@@ -26,7 +27,7 @@ use crate::source::fetch::{FileUrlError, file_url_path};
 use crate::vars::name::VarName;
 
 /// How a message names the tree a path is read from.
-fn tree_of(written: &RepoPath) -> String {
+pub(super) fn tree_of(written: &RepoPath) -> String {
     match written.remote() {
         None => "the repository".to_owned(),
         Some(id) => format!("remote `{id}`"),
@@ -51,7 +52,7 @@ fn whole_of(written: &RepoPath) -> String {
 
 /// The bare ID of the remote a path names, for the message that spells a
 /// declaration. Empty for a path naming no remote.
-fn named_remote_of(written: &RepoPath) -> String {
+pub(super) fn named_remote_of(written: &RepoPath) -> String {
     written.remote().map(ItemId::to_string).unwrap_or_default()
 }
 
@@ -66,7 +67,8 @@ fn fields_written(fields: &[&str]) -> String {
     }
 }
 
-/// Manifest validation failures, including value and cross-record constraints.
+/// Manifest validation failures, including value and cross-record constraints. Displays as the
+/// message for a TOML manifest; [`message`](Self::message) gives that for either format.
 #[derive(Debug, Error)]
 pub(crate) enum ManifestErrorKind {
     #[error("action {second} repeats the id `{id}`, which action {first} already uses")]
@@ -258,8 +260,9 @@ pub(crate) enum ManifestErrorKind {
 
     /// An assignment with several of its three forms, or none.
     #[error(
-        "{record}: the assignment to `{path}` must have exactly one of `value`, `expression`, and \
+        "{record}: the assignment to `{}` must have exactly one of `value`, `expression`, and \
          `template`; it has {}",
+        .path.written_in(ManifestFormat::Toml),
         fields_written(.written)
     )]
     AssignmentSource {
@@ -268,15 +271,28 @@ pub(crate) enum ManifestErrorKind {
         written: Vec<&'static str>,
     },
 
+    /// An assignment's expression or template does not parse. `field` holds it in TOML.
+    #[error("{record}: {field} {source}")]
+    AssignmentSyntax {
+        record: DeclarationName,
+        path: ConfigPath,
+        field: &'static str,
+        source: Box<SyntaxError>,
+    },
+
     /// Two assignments to one path.
-    #[error("{record}: assigns `{path}` more than once")]
+    #[error("{record}: assigns `{}` more than once", .path.written_in(ManifestFormat::Toml))]
     AssignmentRepeated {
         record: DeclarationName,
         path: ConfigPath,
     },
 
     /// An assignment to a value and another to something inside it.
-    #[error("{record}: assigns both `{outer}` and `{inner}`, which is inside it")]
+    #[error(
+        "{record}: assigns both `{}` and `{}`, which is inside it",
+        .outer.written_in(ManifestFormat::Toml),
+        .inner.written_in(ManifestFormat::Toml)
+    )]
     AssignmentsOverlap {
         record: DeclarationName,
         outer: ConfigPath,
@@ -715,6 +731,15 @@ pub(super) fn check_edit(
         .at(record.path().key("values")));
     }
     let assigned = |index: usize| record.path().key("values").index(index);
+    let malformed = |index: usize, field: &'static str, error: &SyntaxError| {
+        ManifestErrorKind::AssignmentSyntax {
+            record: record.clone(),
+            path: action.values[index].path.clone(),
+            field,
+            source: Box::new(error.clone()),
+        }
+        .at(assigned(index).key(field))
+    };
     for (index, assignment) in action.values.iter().enumerate() {
         let path = &assignment.path;
         if path.keys().is_empty() {
@@ -743,14 +768,14 @@ pub(super) fn check_edit(
             }
             Some(AssignmentSource::Value(_)) => {}
             Some(AssignmentSource::Expression(expression)) => {
-                expression.syntax().map_err(|error| {
-                    syntax_error(record, "expression", error).at(assigned(index).key("expression"))
-                })?;
+                expression
+                    .syntax()
+                    .map_err(|error| malformed(index, "expression", error))?;
             }
             Some(AssignmentSource::Template(template)) => {
-                check_template_at(template, "template", ValueRule::Text, record, || {
-                    assigned(index).key("template")
-                })?;
+                template
+                    .syntax()
+                    .map_err(|error| malformed(index, "template", error))?;
             }
         }
         for (first, earlier) in action.values[..index].iter().enumerate() {

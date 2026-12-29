@@ -15,6 +15,7 @@ mod template;
 use crate::error::Error;
 use crate::filesystem::install::SeedOutcome;
 use crate::manifest::actions::Action;
+use crate::manifest::file::ManifestFormat;
 use crate::manifest::item::ItemId;
 use crate::manifest::remote::Tree;
 use crate::manifest::template::Resolver;
@@ -64,11 +65,12 @@ impl From<SeedOutcome> for Applied {
 
 /// Execute a prepared action, whose trigger, if it has one, has fired.
 ///
-/// `tree` is the tree the record came from. Symlink, copy, and template actions resolve sources
+/// `declared_in` is the format of the manifest that declares it, and `tree` the tree it came from. Symlink, copy, and template actions resolve sources
 /// against it, and a `run` action's command runs in its root; clone lists are already prepared. Each
 /// action resolves its template fields with `fields` once, before it does anything else.
 pub(crate) fn dispatch(
     prepared: &PreparedAction<'_>,
+    declared_in: ManifestFormat,
     tree: Tree<&ItemId>,
     fields: &Resolver<'_, '_>,
     context: &RunContext,
@@ -93,7 +95,7 @@ pub(crate) fn dispatch(
             template::template(action, tree, fields, context).map(Applied::from)
         }
         Action::EditConfig(action) => {
-            edit_config::edit_config(action, fields, context).map(Applied::from)
+            edit_config::edit_config(action, declared_in, fields, context).map(Applied::from)
         }
         Action::FetchFile(action) => {
             fetch_file::fetch_file(action, fields, context).map(Applied::from)
@@ -157,6 +159,7 @@ mod tests {
 
         let _ = dispatch(
             &PreparedAction::Declared(&action),
+            ManifestFormat::Toml,
             Tree::Leaf,
             &fields,
             &context,

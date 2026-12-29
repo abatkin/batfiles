@@ -344,7 +344,7 @@ Choose the first available value in each row:
 | Root | Precedence, highest first |
 | --- | --- |
 | Destination home | `--home-dir` → `BATFILES_HOME` → OS home |
-| Leaf repository | `--batfiles-dir` → `BATFILES_DIR` → current directory containing `batfiles.toml` → `<selected-home>/dotfiles` |
+| Leaf repository | `--batfiles-dir` → `BATFILES_DIR` → current directory containing a [manifest](repoformat.md#repository-layout) → `<selected-home>/dotfiles` |
 | Config | `--config-dir` → `BATFILES_CONFIG_DIR` → `$XDG_CONFIG_HOME/batfiles` → `<os-home>/.config/batfiles` |
 | Cache | `--cache-dir` → `BATFILES_CACHE_DIR` → `$XDG_CACHE_HOME/batfiles` → `<os-home>/.cache/batfiles` |
 | State | `--state-dir` → `BATFILES_STATE_DIR` → `$XDG_STATE_HOME/batfiles` → `<os-home>/.local/state/batfiles` |
@@ -353,12 +353,12 @@ An absent or empty location variable is unset. Values are not trimmed.
 OS home uses nonempty `$HOME` on Unix, otherwise the passwd entry; Windows uses
 nonempty `%USERPROFILE%`, otherwise the OS profile directory.
 
-Repository discovery checks only `./batfiles.toml`, never parents. It does not
-validate the manifest before selecting the directory; an unreadable or invalid
-manifest then fails instead of falling through. Failure to determine the current
-directory or inspect that file is fatal when discovery is needed. Explicit
-repository selection avoids discovery. `clone` also skips discovery and uses
-the other three repository choices.
+Repository discovery checks only `./batfiles.conf` and `./batfiles.toml`, never
+parents. It does not validate the manifest before selecting the directory; an
+unreadable or invalid manifest, or having both, then fails instead of falling
+through. Failure to determine the current directory or inspect those files is
+fatal when discovery is needed. Explicit repository selection avoids discovery.
+`clone` also skips discovery and uses the other three repository choices.
 
 Config, cache, and state fallbacks always use **OS home**, independently of
 `--home-dir`/`BATFILES_HOME`. Only the repository fallback follows the selected

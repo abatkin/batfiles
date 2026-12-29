@@ -1,6 +1,6 @@
 # Remotes and forges
 
-Declare external content in [`batfiles.toml`](repoformat.md#top-level-schema).
+Declare external content in the [manifest](repoformat.md#top-level-schema).
 To install a tool from a GitHub release, start with the [release guide](guides/releases.md).
 
 [Git](#git) · [File](#file) · [Archive](#archive) · [Release sources](#release-sources) ·

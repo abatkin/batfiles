@@ -1,5 +1,7 @@
 use super::*;
+use crate::manifest::actions::Contributor;
 use crate::manifest::condition::HostNamespaces;
+use crate::manifest::file::ManifestFormat;
 use crate::output::Verbosity;
 use crate::run::inclusion::Inclusion;
 use crate::run::record::RunRecord;
@@ -17,9 +19,14 @@ fn address(address: &str) -> ItemAddress {
     ItemAddress::try_from(address.to_owned()).expect("valid address")
 }
 
+/// `action` as the first of a TOML leaf.
+fn leaf(action: Action) -> RunRecord {
+    RunRecord::new(action, 1, Contributor::Leaf, ManifestFormat::Toml)
+}
+
 /// A leaf `create-dir` with both an `id` and a `group`.
 fn action(id: &str, group: &str) -> RunRecord {
-    RunRecord::leaf(create_dir(id, group), 1)
+    leaf(create_dir(id, group))
 }
 
 /// Build an included `create-dir` record with an optional inclusion ID.
@@ -31,7 +38,12 @@ fn included(id: &str, group: &str, inclusion: Option<&str>) -> RunRecord {
     let declaration = toml::from_str(&format!("{named}remote = \"corporate\"\n"))
         .expect("the record should parse");
     let by = Inclusion::at(&declaration, 1);
-    RunRecord::contributed(create_dir(id, group), 1, by.contributor())
+    RunRecord::new(
+        create_dir(id, group),
+        1,
+        by.contributor(),
+        ManifestFormat::Toml,
+    )
 }
 
 fn create_dir(id: &str, group: &str) -> Action {
@@ -99,14 +111,16 @@ fn decided_with(
     let empty = Environment::from_pairs(std::iter::empty::<(&str, &str)>());
     let host = HostNamespaces::capture(&empty);
     let variables = VarScope::layered(
-        vars.iter()
-            .map(|(name, value)| {
-                (
-                    VarName::try_from((*name).to_owned()).expect("valid name"),
-                    crate::vars::scope::VarValue::Static((*value).to_owned()),
-                )
-            })
-            .collect(),
+        crate::vars::scope::ManifestVars::leaf(
+            vars.iter()
+                .map(|(name, value)| {
+                    (
+                        VarName::try_from((*name).to_owned()).expect("valid name"),
+                        crate::vars::scope::VarValue::Static((*value).to_owned()),
+                    )
+                })
+                .collect(),
+        ),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
@@ -134,13 +148,12 @@ fn expected_reason(
 
 /// A `create-dir` carrying one condition, in the spelling named.
 fn conditioned(spelling: &str, condition: &str) -> RunRecord {
-    RunRecord::leaf(
+    leaf(
         crate::manifest::read_record(&format!(
             "type = \"create-dir\"\nid = \"zshrc\"\ngroup = \"shell\"\n\
                  dest = \"~/x\"\n{spelling} = \"{condition}\"\n"
         ))
         .expect("the record should parse"),
-        1,
     )
 }
 
@@ -624,10 +637,10 @@ fn entry_disposition(
     let empty = Environment::from_pairs(std::iter::empty::<(&str, &str)>());
     let host = HostNamespaces::capture(&empty);
     let variables = VarScope::layered(
-        BTreeMap::from([(
+        crate::vars::scope::ManifestVars::leaf(BTreeMap::from([(
             VarName::try_from("work".to_owned()).expect("valid name"),
             crate::vars::scope::VarValue::Static("false".to_owned()),
-        )]),
+        )])),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],

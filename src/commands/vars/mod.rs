@@ -23,7 +23,7 @@ use crate::vars::data::ScopeData;
 use crate::vars::dynamic::{CachePolicy, DynamicVarResolver};
 use crate::vars::machine::MachineVars;
 use crate::vars::name::VarName;
-use crate::vars::scope::VarScope;
+use crate::vars::scope::{ManifestVars, VarScope};
 
 /// Store `value` verbatim under `key`, replacing any previous machine-local value, under the run
 /// lock. Empty values are allowed.
@@ -191,9 +191,12 @@ fn leaf_scope(
     host: &HostNamespaces,
     reporter: &Reporter,
 ) -> Result<Rc<VarScope>, Error> {
-    let manifest = Manifest::load(&roots.manifest_path())?;
-    let dynamic = DynamicVarResolver::new(&roots.machine, policy, &manifest.remotes, reporter);
-    let leaf = dynamic.layer(&manifest.vars, Tree::Leaf, roots.batfiles_repo.clone());
+    let manifest = Manifest::load(&roots.manifest_file()?)?;
+    let dynamic = DynamicVarResolver::new(&roots.machine, policy, &manifest, reporter);
+    let leaf = ManifestVars {
+        format: manifest.format,
+        values: dynamic.layer(&manifest.vars, Tree::Leaf, roots.batfiles_repo.clone()),
+    };
     let scope = VarScope::resolve(
         leaf,
         &manifest.data,
@@ -213,7 +216,7 @@ fn list_machine(state: &MachineRoots, env: &Environment, reporter: &Reporter) ->
     let machine = MachineVars::load(&state.machine_vars_path())?;
     let host = HostNamespaces::capture(env);
     VarScope::layered(
-        BTreeMap::new(),
+        None,
         machine.values,
         BTreeMap::new(),
         &[],

@@ -20,7 +20,7 @@ fn vars(bindings: &[(&str, &str)]) -> Rc<VarScope> {
         })
         .collect();
     VarScope::layered(
-        manifest,
+        crate::vars::scope::ManifestVars::leaf(manifest),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],

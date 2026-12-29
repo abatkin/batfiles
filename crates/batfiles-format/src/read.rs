@@ -5,8 +5,8 @@ use std::marker::PhantomData;
 
 use serde::de::value::BorrowedStrDeserializer;
 use serde::de::{
-    self, DeserializeSeed, Deserializer, EnumAccess, Error as _, MapAccess, SeqAccess, Unexpected,
-    VariantAccess, Visitor,
+    self, DeserializeSeed, Deserializer, EnumAccess, Error as _, Expected, MapAccess, SeqAccess,
+    Unexpected, VariantAccess, Visitor,
 };
 use serde::{Deserialize, forward_to_deserialize_any};
 use toml_datetime::de::DatetimeDeserializer;
@@ -17,15 +17,44 @@ use crate::path::{FieldPath, Part, Step};
 /// The field that says which variant of an enum a table is.
 const TAG: &str = "type";
 
-/// Why a document is not the type its caller asked for. Displays as its message alone.
+/// Why a document is not the type its caller asked for. Displays as its message alone, which
+/// speaks of tables and of fields as TOML has them; [`Problem`] is for a caller that says it
+/// otherwise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadError {
     message: String,
+    problem: Problem,
     path: FieldPath,
     part: Part,
 }
 
+/// What kind of refusal a [`ReadError`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// The record at the end of the path has no such field. The path goes on to the field.
+    UnknownField,
+    /// The record at the end of the path lacks this field.
+    MissingField(&'static str),
+    /// The value at the end of the path is not what the field holds, which is this.
+    WrongValue(String),
+    /// Anything else, which only the message says.
+    Other,
+}
+
 impl ReadError {
+    fn of(problem: Problem, message: String) -> Self {
+        Self {
+            message,
+            problem,
+            path: FieldPath::default(),
+            part: Part::Value,
+        }
+    }
+
+    pub fn problem(&self) -> &Problem {
+        &self.problem
+    }
+
     /// The field or list item refused, or the record that lacks a field.
     pub fn path(&self) -> &FieldPath {
         &self.path
@@ -57,10 +86,59 @@ impl std::error::Error for ReadError {}
 
 impl de::Error for ReadError {
     fn custom<T: fmt::Display>(message: T) -> Self {
-        Self {
-            message: message.to_string(),
-            path: FieldPath::default(),
-            part: Part::Value,
+        Self::of(Problem::Other, message.to_string())
+    }
+
+    fn invalid_type(found: Unexpected<'_>, expected: &dyn Expected) -> Self {
+        Self::of(
+            Problem::WrongValue(expected.to_string()),
+            format!("invalid type: {found}, expected {expected}"),
+        )
+    }
+
+    fn invalid_value(found: Unexpected<'_>, expected: &dyn Expected) -> Self {
+        Self::of(
+            Problem::WrongValue(expected.to_string()),
+            format!("invalid value: {found}, expected {expected}"),
+        )
+    }
+
+    fn unknown_variant(found: &str, expected: &'static [&'static str]) -> Self {
+        let variants = OneOf(expected).to_string();
+        let message = match expected {
+            [] => format!("unknown variant `{found}`, there are no variants"),
+            _ => format!("unknown variant `{found}`, expected {variants}"),
+        };
+        Self::of(Problem::WrongValue(variants), message)
+    }
+
+    fn unknown_field(field: &str, expected: &'static [&'static str]) -> Self {
+        let fields = OneOf(expected);
+        let message = match expected {
+            [] => format!("unknown field `{field}`, there are no fields"),
+            _ => format!("unknown field `{field}`, expected {fields}"),
+        };
+        Self::of(Problem::UnknownField, message)
+    }
+
+    fn missing_field(field: &'static str) -> Self {
+        Self::of(
+            Problem::MissingField(field),
+            format!("missing field `{field}`"),
+        )
+    }
+}
+
+/// Names as serde's own messages list them.
+struct OneOf(&'static [&'static str]);
+
+impl fmt::Display for OneOf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<String> = self.0.iter().map(|name| format!("`{name}`")).collect();
+        match names.as_slice() {
+            [one, other] => write!(f, "{one} or {other}"),
+            [only] => f.write_str(only),
+            names => write!(f, "one of {}", names.join(", ")),
         }
     }
 }
@@ -126,7 +204,10 @@ impl<'de> Deserializer<'de> for ValueReader<'de> {
         match &self.0.content {
             Content::String(text) => visitor.visit_enum(Named(text)),
             Content::Table(table) => visitor.visit_enum(Tagged { table, variants }),
-            _ => Err(de::Error::custom("wanted string or table")),
+            _ => Err(ReadError::of(
+                Problem::WrongValue("a string".to_owned()),
+                "wanted string or table".to_owned(),
+            )),
         }
     }
 

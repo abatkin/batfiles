@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::manifest::data::DataValue;
+use crate::manifest::file::ManifestFormat;
 use crate::manifest::template::TemplateString;
 use crate::manifest::template::typed::TypedExpression;
 use crate::output::quoted_value;
@@ -95,8 +96,7 @@ impl Assignment {
     }
 }
 
-/// Object keys leading to a value. Displays as an array, so that a key holding a `.` is not
-/// mistaken for two.
+/// Object keys leading to a value.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct ConfigPath(Vec<String>);
@@ -104,6 +104,18 @@ pub(crate) struct ConfigPath(Vec<String>);
 impl ConfigPath {
     pub fn keys(&self) -> &[String] {
         &self.0
+    }
+
+    /// The path as a manifest in `format` writes it: the dotted key of a native assignment, or the
+    /// array of a TOML one. Either way, a key holding a `.` is not mistaken for two.
+    pub fn written_in(&self, format: ManifestFormat) -> String {
+        match format {
+            ManifestFormat::Native => dotted_key(&self.0),
+            ManifestFormat::Toml => {
+                let keys: Vec<String> = self.0.iter().map(|key| quoted_value(key)).collect();
+                format!("[{}]", keys.join(", "))
+            }
+        }
     }
 
     /// Whether this path names `other`'s value or an object that holds it.
@@ -118,9 +130,22 @@ impl From<&[String]> for ConfigPath {
     }
 }
 
-impl fmt::Display for ConfigPath {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let keys: Vec<String> = self.0.iter().map(|key| quoted_value(key)).collect();
-        write!(f, "[{}]", keys.join(", "))
-    }
+/// `keys` as the native format writes them in one key, quoting each that needs it.
+pub(crate) fn dotted_key(keys: &[impl AsRef<str>]) -> String {
+    let keys: Vec<String> = keys
+        .iter()
+        .map(|key| match key.as_ref() {
+            key if is_bare(key) => key.to_owned(),
+            key => quoted_value(key),
+        })
+        .collect();
+    keys.join(".")
+}
+
+/// Whether a dotted key can hold `key` without quotes.
+fn is_bare(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }

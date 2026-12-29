@@ -101,7 +101,7 @@ pub(crate) enum ArchiveError {
 
     /// Automatic root detection failed because the archive has no single top-level directory.
     #[error(
-        "has no single top-level directory for `archive-root = \"{DETECT_ROOT}\"` to strip; \
+        "has no single top-level directory for an `archive-root` of `{DETECT_ROOT}` to strip; \
          it has {}. Name one of them instead",
         .found.join(", ")
     )]

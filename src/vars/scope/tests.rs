@@ -44,7 +44,7 @@ fn stacked<const A: usize, const B: usize, const C: usize, const D: usize>(
     cli: [(&str, &str); D],
 ) -> Rc<VarScope> {
     VarScope::layered(
-        statics(layer(manifest)),
+        ManifestVars::leaf(statics(layer(manifest))),
         layer(machine),
         layer(environment),
         &command_line(cli),
@@ -88,7 +88,10 @@ fn each_layer_overrides_the_one_below_it() {
     assert_eq!(winner(&scope, "b"), ("machine".to_owned(), Origin::Machine));
     assert_eq!(
         winner(&scope, "c"),
-        ("manifest".to_owned(), Origin::LeafManifest)
+        (
+            "manifest".to_owned(),
+            Origin::LeafManifest(ManifestFormat::Toml)
+        )
     );
 }
 
@@ -186,7 +189,7 @@ fn a_repeated_command_line_value_is_one_layer_and_not_two() {
     let scope = stacked([("p", "manifest")], [], [], [("p", "first"), ("p", "last")]);
     assert_eq!(
         shadowed(&scope, "p"),
-        [Origin::LeafManifest],
+        [Origin::LeafManifest(ManifestFormat::Toml)],
         "a repeated `--var` should not shadow itself"
     );
 }
@@ -201,7 +204,11 @@ fn a_variable_remembers_the_layers_it_overrode() {
     );
     assert_eq!(
         shadowed(&scope, "a"),
-        [Origin::Environment, Origin::Machine, Origin::LeafManifest],
+        [
+            Origin::Environment,
+            Origin::Machine,
+            Origin::LeafManifest(ManifestFormat::Toml)
+        ],
         "the layers should be listed highest first"
     );
 }
@@ -211,7 +218,10 @@ fn a_name_is_case_sensitive_across_layers() {
     let scope = stacked([("editor", "nvim")], [("EDITOR", "vi")], [], []);
     assert_eq!(
         winner(&scope, "editor"),
-        ("nvim".to_owned(), Origin::LeafManifest)
+        (
+            "nvim".to_owned(),
+            Origin::LeafManifest(ManifestFormat::Toml)
+        )
     );
     assert_eq!(winner(&scope, "EDITOR"), ("vi".to_owned(), Origin::Machine));
 }
@@ -248,13 +258,24 @@ fn deriving<const M: usize, const N: usize>(
         .map(|(key, value)| (name(key), TemplateString::from(value.to_owned())))
         .collect();
     base.with_inclusion(
-        &manifest(remote),
+        ManifestVars {
+            format: ManifestFormat::Toml,
+            values: manifest(remote),
+        },
         None,
         &overrides,
         ScopeData::default(),
         CORP,
         &host(),
     )
+}
+
+/// The origin of what the included manifest in [`deriving`] declares.
+fn corporate() -> Origin {
+    Origin::IncludedManifest {
+        format: ManifestFormat::Toml,
+        inclusion: CORP.to_owned(),
+    }
 }
 
 /// The lines [`VarScope::report_inclusion`] would print.
@@ -285,8 +306,8 @@ fn a_derived_scope_places_each_of_its_layers_by_origin() {
     assert_eq!(
         origins(&scope),
         [
-            Origin::IncludedManifest(CORP.to_owned()),
-            Origin::LeafManifest,
+            corporate(),
+            Origin::LeafManifest(ManifestFormat::Toml),
             Origin::InclusionOverrides(CORP.to_owned()),
             Origin::Machine,
             Origin::Environment,
@@ -407,7 +428,10 @@ fn an_included_remotes_vars_lose_to_every_other_layer() {
     );
     assert_eq!(
         winner(&scope, "b"),
-        ("leaf".to_owned(), Origin::LeafManifest)
+        (
+            "leaf".to_owned(),
+            Origin::LeafManifest(ManifestFormat::Toml)
+        )
     );
     assert_eq!(winner(&scope, "c"), ("machine".to_owned(), Origin::Machine));
     assert_eq!(
@@ -420,10 +444,7 @@ fn an_included_remotes_vars_lose_to_every_other_layer() {
 #[test]
 fn an_included_remotes_declaration_stands_where_nothing_overrides_it() {
     let scope = derived_from(&stacked([], [], [], []), [("profile", "work")], []);
-    assert_eq!(
-        winner(&scope, "profile"),
-        ("work".to_owned(), Origin::IncludedManifest(CORP.to_owned()))
-    );
+    assert_eq!(winner(&scope, "profile"), ("work".to_owned(), corporate()));
     assert!(shadowed(&scope, "profile").is_empty());
 }
 
@@ -526,7 +547,7 @@ fn priming<const A: usize, const B: usize>(
     cli: [(&str, &str); B],
 ) -> Result<Rc<VarScope>, Error> {
     VarScope::layered(
-        manifest(templates),
+        ManifestVars::leaf(manifest(templates)),
         BTreeMap::new(),
         BTreeMap::new(),
         &command_line(cli),
@@ -662,7 +683,7 @@ fn a_long_chain_resolves_without_nesting() {
         })
         .collect();
     let scope = VarScope::layered(
-        templates,
+        ManifestVars::leaf(templates),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
@@ -855,7 +876,7 @@ fn a_chain_of_values_with_none_shares_one_reason_and_writes_it_out_only_when_sho
         })
         .collect();
     let scope = VarScope::layered(
-        templates,
+        ManifestVars::leaf(templates),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],

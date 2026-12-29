@@ -38,6 +38,18 @@ pub(crate) fn fixture_tree(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// Copy the fixture repository `name` to `to`, with its manifest in the native format: the
+/// `batfiles.conf` that is its twin, and no `batfiles.toml`.
+pub(crate) fn copy_native_fixture(name: &str, to: &Path) {
+    copy_tree(&fixture_tree(name), to);
+    fs::remove_file(to.join("batfiles.toml")).expect("the fixture's manifest");
+    let twin = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures-native")
+        .join(name)
+        .join("batfiles.conf");
+    fs::copy(twin, to.join("batfiles.conf")).expect("the fixture's native twin");
+}
+
 /// Copy a directory tree, creating `to` and everything beneath it.
 pub(crate) fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).expect("a destination directory");

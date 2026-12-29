@@ -58,6 +58,8 @@ profile = "work" (vars.toml; over batfiles.toml)
 rank    = "9" (BATFILES_VAR_*; over batfiles.toml)
 ```
 
+A manifest is named by its own file, `batfiles.conf` or `batfiles.toml`.
+
 | Option | Effect |
 | --- | --- |
 | `--machine-only` | List only persisted `vars.toml` values; read no repository, variable environment layer, or dynamic cache |

@@ -73,7 +73,13 @@ function Install-Checkout {
     # This file's directory, which must be a checkout: run any other way than
     # from a file, there is no such directory.
     $dir = $PSScriptRoot
-    if (-not $dir -or -not (Test-Path -LiteralPath (Join-Path $dir 'batfiles.toml') -PathType Leaf)) {
+    $manifests = if ($dir) { @('batfiles.conf', 'batfiles.toml') | ForEach-Object { Join-Path $dir $_ } } else { @() }
+    # Get-Item finds a broken symlink, which Test-Path may not.
+    $present = @($manifests | Where-Object { Get-Item -LiteralPath $_ -Force -ErrorAction SilentlyContinue })
+    if ($present.Count -eq 2) {
+        Fail "$dir has both batfiles.conf and batfiles.toml; a repository has one manifest, so remove or rename one of them"
+    }
+    if (-not ($manifests | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })) {
         Say 'this runs from a checkout of a batfiles repository; to set up a machine without one, run:'
         Fail "& ([scriptblock]::Create((irm $BatfilesBase/latest/download/install.ps1))) clone <repository-url>"
     }
