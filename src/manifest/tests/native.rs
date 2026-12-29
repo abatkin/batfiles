@@ -155,7 +155,7 @@ settings: edit-config ~/.config/settings.json
   group=gui
   trigger=always {
   models = ${[
-    "a",
+    "a", // it's first
     "b"
   ]}
   patterns = [
@@ -174,33 +174,37 @@ corp: include-remote corporate when=work
     "curl"]
 "#;
 
-/// `expression` with any space between two of its words made one. A string's own is left alone.
-fn spaced_once(expression: &str) -> String {
-    let mut spaced = String::new();
+/// `expression` without the indentation of its lines, but for those that start within a string. The
+/// line breaks stay, since one ends a comment.
+fn unindented(expression: &str) -> String {
+    let mut kept = String::new();
     let mut quote = None;
     let mut is_escaped = false;
+    let mut is_comment = false;
     for character in expression.chars() {
-        if quote.is_none() && character.is_whitespace() {
-            if !spaced.ends_with(' ') {
-                spaced.push(' ');
-            }
+        let is_indentation = quote.is_none()
+            && [' ', '\t'].contains(&character)
+            && (kept.is_empty() || kept.ends_with('\n'));
+        if is_indentation {
             continue;
         }
-        spaced.push(character);
+        kept.push(character);
         match quote {
+            _ if is_comment => is_comment = character != '\n',
             _ if is_escaped => is_escaped = false,
             Some(_) if character == '\\' => is_escaped = true,
             Some(open) if character == open => quote = None,
             None if ['"', '\''].contains(&character) => quote = Some(character),
+            None => is_comment = kept.ends_with("//"),
             _ => {}
         }
     }
-    spaced
+    kept
 }
 
-/// `document` with the space between the words of each `edit-config` expression made one, since a
-/// manifest keeps an expression as it is written.
-fn with_expressions_spaced_once(mut document: Document) -> Document {
+/// `document` with each `edit-config` expression [`unindented`], since a manifest keeps one as it is
+/// written.
+fn with_expressions_unindented(mut document: Document) -> Document {
     let actions = match document.sections.get_mut("actions") {
         Some(Value {
             content: Content::List(actions),
@@ -221,7 +225,7 @@ fn with_expressions_spaced_once(mut document: Document) -> Document {
                 && let Some(expression) = value.get_mut("expression")
                 && let Content::String(expression) = &mut expression.content
             {
-                *expression = spaced_once(expression);
+                *expression = unindented(expression);
             }
         }
     }
@@ -229,12 +233,23 @@ fn with_expressions_spaced_once(mut document: Document) -> Document {
 }
 
 #[test]
-fn only_space_between_the_words_of_an_expression_is_ignored() {
+fn only_the_indentation_of_an_expression_is_ignored() {
     let shown = |argument: &str, expression: &str| {
-        built(&with_expressions_spaced_once(native(&format!(
+        built(&with_expressions_unindented(native(&format!(
             "[actions]\n- run [a, {argument}]\n- edit-config ~/a.json {{\n  b = ${{{expression}}}\n}}\n"
         ))))
     };
+    // Building a manifest refuses an expression that does not parse.
+    for (one, other) in [
+        ("[1, // first item\n  2]", "[1, // first item\n\t    2]"),
+        (
+            "[1, // it's\n  'a', // \"b\n  2]",
+            "[1, // it's\n'a', // \"b\n 2]",
+        ),
+        ("[ 'a//b',\n  2]", "[ 'a//b',\n 2]"),
+    ] {
+        assert_eq!(shown("a", one), shown("a", other), "{one}");
+    }
     let original = shown("'b c'", "[x,\n  'd e']");
     assert_eq!(shown("'b c'", "[x,\n\t'd e']"), original);
     for (argument, expression) in [
@@ -243,6 +258,8 @@ fn only_space_between_the_words_of_an_expression_is_ignored() {
         ("\"b\\tc\"", "[x,\n  'd e']"),
         ("'b c'", "[x,\n  'de']"),
         ("'b c'", "[x,\n  'd  e']"),
+        ("'b c'", "[x,\n  'd\n e']"),
+        ("'b c'", "[x, 'd e']"),
     ] {
         assert_ne!(
             shown(argument, expression),
@@ -260,7 +277,7 @@ fn a_line_with_the_wrong_indentation_is_refused_or_means_the_same() {
         .chain([INDENTED.to_owned()]);
     let mut refused = 0;
     for text in manifests {
-        let expected = built(&with_expressions_spaced_once(native(&text)));
+        let expected = built(&with_expressions_unindented(native(&text)));
         let lines: Vec<&str> = text.lines().collect();
         for (index, line) in lines.iter().enumerate() {
             for indent in ["", " ", "  ", "   ", "    ", "      ", "\t"] {
@@ -268,7 +285,7 @@ fn a_line_with_the_wrong_indentation_is_refused_or_means_the_same() {
                 let mut changed = lines.clone();
                 changed[index] = &line;
                 let changed = changed.join("\n");
-                let document = Document::from_native(&changed).map(with_expressions_spaced_once);
+                let document = Document::from_native(&changed).map(with_expressions_unindented);
                 match Manifest::of(&changed, document, ReadAs::Leaf) {
                     Ok(manifest) => {
                         assert!(
