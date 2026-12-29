@@ -890,13 +890,15 @@ fn a_toml_file_nested_too_deeply_is_refused_unchanged() {
         write(&tree, "f.toml", &text);
         let before = age(&tree.home("f.toml"));
         for args in [&["sync"][..], &["sync", "-vv", "--dry-run"]] {
-            let stderr = fails(&tree, args);
+            let assertion = tree.batfiles().args(args).assert().code(1);
+            let (stderr, stdout) = (stderr_of(&assertion), stdout_of(&assertion));
             assert!(
                 stderr.contains(&display(&tree.home("f.toml")))
                     && stderr.contains("has values nested too deeply at line 3"),
                 "{stderr}"
             );
             assert!(!stderr.contains(SECRET), "{stderr}");
+            assert!(!stdout.contains(SECRET), "{stdout}");
         }
         assert_eq!(read(&tree, "f.toml"), text);
         assert_eq!(modified(&tree.home("f.toml")), before);
