@@ -122,6 +122,8 @@ fn same_in_both(name: &str, mut behave: impl FnMut(Format) -> Vec<String>) {
     }
 }
 
+// Symlink actions, which are Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_leaf_behaves_the_same_in_either_format() {
     for name in ["alpha", "beta", "corporate", "leaf"] {
