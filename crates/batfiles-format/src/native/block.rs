@@ -210,7 +210,7 @@ impl<'t> Reader<'t> {
     /// The TOML value at `span`, assigned to a key whose last part is at `last`. The path is a list
     /// however long it is, so the parts before that are not read as tables.
     fn literal(&self, last: usize, span: std::ops::Range<usize>) -> Result<Value, SyntaxError> {
-        toml::read_value(self.text, last..span.end, 0).map_err(|error| {
+        toml::read_value(self.text, last..span.end).map_err(|error| {
             let is_word = self.text[span.start..].starts_with(|c: char| c.is_ascii_alphabetic());
             // To TOML the `$` is a value of its own, and the error is that `{` follows it.
             let dollar = error.span.start.saturating_sub(1);

@@ -6,6 +6,7 @@ use std::ops::Range;
 use serde::Deserialize;
 use toml_datetime::Datetime;
 
+use crate::depth;
 use crate::native;
 use crate::path::{FieldPath, Part, Step};
 use crate::read::{self, ReadError};
@@ -104,14 +105,18 @@ pub enum Line {
 impl Document {
     /// Read the text of a `batfiles.toml`.
     pub fn from_toml(text: &str) -> Result<Self, SyntaxError> {
-        toml::read(text)
+        let document = toml::read(text)?;
+        depth::check(&document)?;
+        Ok(document)
     }
 
     /// Read the text of a `batfiles.conf`. Values and records are the same as those of the
     /// `batfiles.toml` that says the same thing: a literal `${` in a
     /// [template](crate::records::Kind::Template) is escaped as it is there. Nothing is evaluated.
     pub fn from_native(text: &str) -> Result<Self, SyntaxError> {
-        native::read(text)
+        let document = native::read(text)?;
+        depth::check(&document)?;
+        Ok(document)
     }
 
     /// Build a `T` from the document. An enum is read from a string that names its variant, or

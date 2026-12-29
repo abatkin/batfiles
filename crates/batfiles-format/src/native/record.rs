@@ -557,7 +557,7 @@ impl Reader<'_> {
         if kind == Kind::Data && parts.len() > 1 {
             let end = self.toml_end(self.at, false)?;
             let last = parts.last().map_or(start, |part| part.span.start);
-            let value = toml::read_value(self.text, last..end, parts.len())?;
+            let value = toml::read_value(self.text, last..end)?;
             self.at = end;
             return Ok(value);
         }

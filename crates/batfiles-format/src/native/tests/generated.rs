@@ -6,6 +6,7 @@ use crate::document::{Comments, Content, Document, Entry, List, Table, Value};
 use crate::native::quoted::Quoted;
 use crate::native::{check_characters, read};
 use crate::records::{ACTIONS, CANDIDATES, CASE, FORGE, Field, Kind, REMOTES, RecordType};
+use crate::syntax::SyntaxError;
 
 /// SplitMix64, so that a seed always makes the same manifest.
 struct Random(u64);
@@ -715,40 +716,164 @@ fn deep_nesting_is_read_or_refused() {
     }
 }
 
+/// `1` within `tables` inline tables, each assigning to a key of `parts` parts.
+fn nested(parts: usize, tables: usize) -> String {
+    let key = vec!["x"; parts].join(".");
+    (0..tables).fold("1".to_owned(), |value, _| format!("{{{key}={value}}}"))
+}
+
+/// Every way to write data or an assignment that holds `value`, what each is, and what it gives.
+fn holding(value: &str) -> Vec<(&'static str, String, Result<Document, SyntaxError>)> {
+    let native = |name, text: String| (name, text.clone(), Document::from_native(&text));
+    let toml = |name, text: String| (name, text.clone(), Document::from_toml(&text));
+    let include = "type = \"include-remote\", remote = \"r\"";
+    let edit = "type = \"edit-config\", dest = \"~/x.json\"";
+    let assign = format!("{{ path = [\"a\"], value = {value} }}");
+    let lines = |fields: &str| format!("[[actions]]\n{}\n", fields.replace(", ", "\n"));
+    vec![
+        native("native data", format!("[data]\na = {value}\n")),
+        toml("data", format!("[data]\na = {value}\n")),
+        toml("data at the root", format!("data.a = {value}\n")),
+        toml("inline data", format!("data = {{ a = {value} }}\n")),
+        native(
+            "native inclusion",
+            format!("[actions]\ninclude-remote r data.a={value}\n"),
+        ),
+        toml("inclusion", format!("{}data.a = {value}\n", lines(include))),
+        toml(
+            "inclusion with a header",
+            format!("{}[actions.data]\na = {value}\n", lines(include)),
+        ),
+        toml(
+            "inline inclusion",
+            format!("actions = [{{ {include}, data = {{ a = {value} }} }}]\n"),
+        ),
+        native(
+            "native assignment",
+            format!("[actions]\nedit-config ~/x.json {{\n  a.b.c = {value}\n}}\n"),
+        ),
+        toml(
+            "assignment",
+            format!(
+                "{}[[actions.values]]\npath = [\"a\"]\nvalue = {value}\n",
+                lines(edit)
+            ),
+        ),
+        toml(
+            "assignment in a list",
+            format!("{}values = [{assign}]\n", lines(edit)),
+        ),
+        toml(
+            "inline assignment",
+            format!("actions = [{{ {edit}, values = [{assign}] }}]\n"),
+        ),
+    ]
+}
+
+fn assert_too_deep(name: &str, text: &str, read: Result<Document, SyntaxError>) {
+    let error = read.expect_err(name);
+    assert_eq!(
+        error.message, "a value cannot nest more than 128 arrays and tables",
+        "{name}"
+    );
+    assert!(!text[error.span].is_empty(), "{name}: no place");
+}
+
+#[test]
+fn a_value_nests_as_deep_however_it_is_written() {
+    let outer = vec!["x"; 64].join(".");
+    let inner = vec!["x"; 63].join(".");
+    let siblings = |value: &str| format!("{{ a = {value}, b = {value}, c = 1.5 }}");
+    for value in [
+        format!("{{{outer}={{{inner}=1}}}}"),
+        nested(64, 2),
+        format!("{{{outer}={{{inner}=[]}}}}"),
+        format!("{{{outer}={{{inner}={{}}}}}}"),
+        siblings(&format!("{{{outer}={{{inner}=1.5}}}}")),
+        format!("[1.5, {}, 2.5]", nested(1, 60)),
+    ] {
+        for (name, _, read) in holding(&value) {
+            let error = read.err().map(|error| error.message);
+            assert_eq!(error, None, "{name}: {value}");
+        }
+    }
+    for value in [
+        format!("[{}]", nested(64, 2)),
+        format!("{{{outer}={{{outer}=[]}}}}"),
+        siblings(&nested(64, 2)),
+        format!("[1.5, {}]", nested(64, 2)),
+    ] {
+        for (name, text, read) in holding(&value) {
+            assert_too_deep(name, &text, read);
+        }
+    }
+}
+
 /// The parser limits the brackets and the parts of one key, and here neither is near its limit.
 #[test]
-fn dotted_keys_within_nested_brackets_are_counted_together() {
-    let nested = |parts: usize, tables: usize| {
-        let key = vec!["x"; parts].join(".");
-        (0..tables).fold("1".to_owned(), |value, _| format!("{{{key}={value}}}"))
-    };
-    let documents = |value: &str| {
-        [
-            Document::from_native(&format!(
-                "[actions]\nedit-config ~/x.json {{\n  a = {value}\n}}"
-            )),
-            Document::from_native(&format!("[actions]\ninclude-remote a data.b={value}")),
-            Document::from_native(&format!("[data]\na = {value}\n")),
-            Document::from_toml(&format!("[data]\na = {value}\n")),
-            Document::from_toml(&format!("[data]\na = [1.5, {value}]\n")),
-        ]
-    };
-    for (parts, tables) in [(50, 40), (79, 78), (2, 70), (50, 3)] {
-        for document in documents(&nested(parts, tables)) {
-            let error = document.expect_err("nests too deep");
-            assert!(
-                error.message.contains("nests more than 128 deep"),
-                "{parts} {tables}: {}",
-                error.message
-            );
+fn dotted_keys_within_nested_brackets_are_refused_before_they_are_built() {
+    for (parts, tables) in [(50, 40), (79, 78), (3, 70)] {
+        let value = nested(parts, tables);
+        for (name, text, read) in holding(&value) {
+            assert_too_deep(name, &text, read);
+        }
+        for text in [
+            format!("unknown = {value}\n"),
+            format!("[vars]\na = {value}\n"),
+            format!("[data]\na = {value} oops\n"),
+            format!("[data]\na = {}", value.trim_end_matches('}')),
+        ] {
+            assert_too_deep(&text, &text, Document::from_toml(&text));
         }
     }
-    let siblings = vec![nested(50, 2); 5].join(", ");
-    for value in [nested(50, 2), nested(1, 70), format!("[{siblings}]")] {
-        for document in documents(&value) {
-            assert!(document.is_ok(), "{value}");
-        }
+}
+
+/// `count` headers of arrays of tables, each within the one before it.
+fn arrays_of_tables(count: usize) -> String {
+    (1..=count)
+        .map(|parts| format!("[[data.{}]]\n", vec!["x"; parts].join(".")))
+        .collect()
+}
+
+#[test]
+fn an_array_of_tables_counts_as_both() {
+    let both = |text: &str| [Document::from_toml(text), Document::from_native(text)];
+    for read in both(&arrays_of_tables(64)) {
+        assert!(read.is_ok());
     }
+    let text = arrays_of_tables(65);
+    let last = text.trim_end().rfind('\n').expect("a line before it");
+    for read in both(&text) {
+        assert!(read.as_ref().is_err_and(|error| error.span.start > last));
+        assert_too_deep("65 headers", &text, read);
+    }
+    // 126 more in one of the two tables there makes 128, and 127 makes one too many.
+    let siblings = "[[data.x]]\n".repeat(200);
+    let more = |inner: usize| {
+        let outer = vec!["x"; 64].join(".");
+        let inner = vec!["x"; inner].join(".");
+        format!("{siblings}a = {{{outer}={{{inner}=1}}}}\n")
+    };
+    for read in both(&more(62)) {
+        assert!(read.is_ok());
+    }
+    for read in both(&more(63)) {
+        assert_too_deep("a sibling", &more(63), read);
+    }
+}
+
+/// The most that is built: what the guard cannot count, and then all that it allows.
+#[test]
+fn the_deepest_document_that_is_built_fits_a_small_stack() {
+    let headers = arrays_of_tables(79);
+    let key = |parts: usize| vec!["x"; parts].join(".");
+    let text = format!("{headers}{} = {{{} = 1}}\n", key(30), key(23));
+    let small = std::thread::Builder::new().stack_size(1024 * 1024);
+    let read = small.spawn(move || {
+        assert_too_deep("TOML", &text, Document::from_toml(&text));
+        assert_too_deep("native", &text, Document::from_native(&text));
+    });
+    read.expect("a thread").join().expect("no overflow");
 }
 
 /// Only what holds a value counts toward how deep it is, and not what is written before it.
@@ -771,7 +896,4 @@ fn depth_is_that_of_each_value_alone() {
         assert!(toml.is_ok(), "{text}: {:?}", toml.map(|_| ()));
         assert!(Document::from_native(&text).is_ok(), "{text}");
     }
-    let past = format!("[data.{long}]\n{long} = 1\n");
-    assert!(Document::from_toml(&past).is_err());
-    assert!(Document::from_native(&past).is_err());
 }

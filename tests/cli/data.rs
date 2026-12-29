@@ -303,10 +303,26 @@ fn data_nested_too_deep_is_a_load_error() {
     let key = ["x"; 50].join(".");
     let value = (0..40).fold("1".to_owned(), |value, _| format!("{{{key}={value}}}"));
     let error = refused(&leaf(&format!("[data]\na = {value}\n")), "x");
-    assert!(error.contains("nests more than 128 deep"), "{error}");
-    let value = format!("{{{key}={{{key}=1}}}}");
-    let tree = leaf(&format!("[data]\na = {value}\n"));
-    assert_eq!(eval(&tree, "x"), "x");
+    let problem = "a value cannot nest more than 128 arrays and tables";
+    assert!(error.contains(problem), "{error}");
+
+    let key = ["x"; 64].join(".");
+    let deepest = format!("{{{key}={{{key}=1}}}}");
+    let assigned = |value: &str| {
+        format!(
+            "[[actions]]\ntype = \"edit-config\"\ndest = \"~/x.json\"\n\
+             values = [{{ path = [\"a\"], value = {value} }}]\n"
+        )
+    };
+    let data = |value: &str| format!("[data]\na = {value}\n");
+    for manifest in [data(&deepest), assigned(&deepest)] {
+        assert_eq!(eval(&leaf(&manifest), "x"), "x");
+    }
+    let past = format!("[{deepest}]");
+    for manifest in [data(&past), assigned(&past)] {
+        let error = refused(&leaf(&manifest), "x");
+        assert!(error.contains(problem), "{error}");
+    }
 }
 
 #[test]

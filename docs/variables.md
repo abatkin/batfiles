@@ -334,11 +334,24 @@ when = "data.models.contains('model-a')"
 ```
 
 A value is a string, a boolean, a signed 64-bit integer, a finite float, or an
-array or table of these. In a manifest they nest at most 128 deep, counting each
-bracket and each part of a dotted key or header. Empty arrays and tables are
-kept. A date, a time, `nan`, or `inf` anywhere in it is a load error naming its
-key. Data is literal: `"${env.TOKEN}"` in it is that text, not a
-[template](#templates), and it takes no commands or cases.
+array or table of these. Empty arrays and tables are kept. A date, a time,
+`nan`, or `inf` anywhere in it is a load error naming its key. Data is literal:
+`"${env.TOKEN}"` in it is that text, not a [template](#templates), and it takes
+no commands or cases.
+
+#### Nesting limit
+
+Each top-level entry in manifest data or [inclusion
+data](actions/include-remote.md#data-for-one-inclusion), and each literal
+assigned by [`edit-config`](actions/edit-config.md), may contain up to 128
+nested arrays and tables. A scalar has depth 0. An array or table adds 1 to the
+depth of its deepest child. An empty array or table has depth 1. Tables implied
+by dotted keys and headers count the same as inline tables. An array of tables
+counts both the array and each element's table along that path.
+
+For example, `a.b = 1` under `[data]` gives `a` depth 1, as `a = { b = 1 }`
+does. `[[data.a]]` with `b = 1` below it gives `a` depth 2, as
+`a = [{ b = 1 }]` does.
 
 This machine's `data.toml` and an inclusion can replace a top-level key; see
 [data precedence](environment.md#data-precedence).

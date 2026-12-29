@@ -14,6 +14,14 @@ for entry inventories held in memory as well as content written to disk; no
 fixed budget prevents every resource-exhaustion case. Current protections are
 specified in [archive safety](../safety.md#archive-extraction).
 
+## A nesting limit for machine data
+
+Apply the manifest's [nesting limit](../variables.md#nesting-limit) to the
+machine-local `data.toml`. The `toml` crate reads that file directly, and its
+limits on brackets and on the parts of one key do not bound the two together:
+dotted keys within deeply nested inline tables overflow the stack. Reading the
+file through `batfiles-format` would give it the same checks.
+
 ## Continue after independent failures
 
 Allow local actions to proceed after network failures or other independent

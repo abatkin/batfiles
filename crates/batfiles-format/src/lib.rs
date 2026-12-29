@@ -5,6 +5,7 @@
 //! which comments. This package touches no files and prints nothing; the `batfiles` package owns
 //! the manifest's types, their validation, and error reporting.
 
+mod depth;
 mod document;
 mod lines;
 mod native;

@@ -66,8 +66,8 @@ groups = []                # list<address | Candidate>
 ```
 
 Records are closed. Only documented fields and variants are accepted. `[data]`
-is the exception: its keys are any TOML keys, and its tables can
-[nest](variables.md#data).
+is the exception: its keys are any TOML keys, nested up to a
+[limit](variables.md#nesting-limit).
 Choose the keys in `[remotes]`, `[forges]` and `[vars]` according to the
 [name and ID rules](#names-and-ids).
 
