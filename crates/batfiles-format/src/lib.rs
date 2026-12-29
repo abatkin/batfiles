@@ -1,15 +1,21 @@
-//! Manifest text: what a manifest's syntax says, apart from what batfiles accepts.
+//! Manifest text, in TOML or in the native format: what a manifest's syntax says, apart from what
+//! batfiles accepts.
 //!
 //! Callers supply the text and get a [`Document`], which keeps what was written, where, and with
 //! which comments. This package touches no files and prints nothing; the `batfiles` package owns
 //! the manifest's types, their validation, and error reporting.
 
+mod depth;
 mod document;
+mod lines;
+mod native;
 mod path;
 mod read;
+pub mod records;
+mod syntax;
 mod toml;
 
 pub use document::{Comments, Content, Data, Document, Entry, Line, List, Table, Value};
 pub use path::{FieldPath, Part, Step};
 pub use read::ReadError;
-pub use toml::SyntaxError;
+pub use syntax::SyntaxError;

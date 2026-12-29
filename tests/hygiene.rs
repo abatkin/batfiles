@@ -20,6 +20,20 @@ const IMPLEMENTED: &str = "Supported actions:";
 /// Fixture repositories checked for complete action-type coverage.
 const FIXTURES: &str = "tests/fixtures";
 
+/// Where each fixture's manifest is written in the native format, under the same name.
+const NATIVE_FIXTURES: &str = "tests/fixtures-native";
+
+include!("common/fixture_names.rs");
+
+macro_rules! names {
+    ($($name:literal),+ $(,)?) => {
+        [$($name),+]
+    };
+}
+
+/// The fixtures whose two manifests `src/manifest/tests/native.rs` compares.
+const COMPARED: &[&str] = &every_fixture!(names);
+
 /// Declared filesystem role for review. The scanner does not verify the role.
 #[derive(Debug, Clone, Copy)]
 enum Kind {
@@ -679,6 +693,30 @@ fn the_fixture_repositories_declare_every_action_type_that_exists() {
         "the fixtures under {FIXTURES} do not declare every action type in {ACTIONS} between \
          them, so the CLI tests cover fewer of them than they appear to"
     );
+}
+
+#[test]
+fn every_fixture_manifest_is_compared_with_its_native_twin() {
+    let names_in = |directory: &str, file: &str| -> Vec<String> {
+        let entries = fs::read_dir(crate_dir().join(directory)).expect("a fixture directory");
+        let mut names: Vec<String> = entries
+            .map(|entry| entry.expect("a fixture entry").path())
+            .filter(|fixture| fixture.join(file).is_file())
+            .filter_map(|fixture| Some(fixture.file_name()?.to_str()?.to_owned()))
+            .collect();
+        names.sort();
+        names
+    };
+    for (directory, file) in [
+        (FIXTURES, "batfiles.toml"),
+        (NATIVE_FIXTURES, "batfiles.conf"),
+    ] {
+        assert_eq!(
+            names_in(directory, file),
+            COMPARED,
+            "tests/common/fixture_names.rs does not list the manifests of {directory}"
+        );
+    }
 }
 
 /// Every fixture repository's manifest, sorted.

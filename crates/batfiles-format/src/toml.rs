@@ -6,41 +6,68 @@ use std::ops::Range;
 
 use toml_edit::{InlineTable, Item, Key, TableLike};
 
-use crate::document::{Comments, Content, Data, Document, Entry, Line, List, Table, Value};
-
-/// The section kept as text.
-const DATA: &str = "data";
-
-/// Why text is not TOML.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SyntaxError {
-    /// What is wrong, without its place.
-    pub message: String,
-    /// The bytes of the text it is about.
-    pub span: Range<usize>,
-    /// For a key that cannot be written twice, the bytes of the one written first.
-    pub first: Option<Range<usize>>,
-}
+use crate::depth;
+use crate::document::{Comments, Content, Data, Document, Entry, List, Table, Value};
+use crate::lines::{comment, comments_between, line_around, whole_lines};
+use crate::records::DATA;
+use crate::syntax::{SyntaxError, moved};
 
 pub(crate) fn read(text: &str) -> Result<Document, SyntaxError> {
-    let parsed = toml_edit::Document::parse(text).map_err(|error| {
+    Ok(convert(text, &parse(text)?))
+}
+
+/// Read the part of `text` at `range` as a TOML document of its own, locating it in the whole.
+pub(crate) fn read_part(text: &str, range: Range<usize>) -> Result<Document, SyntaxError> {
+    let offset = range.start;
+    let mut document = read(&text[range]).map_err(|error| error.moved(offset))?;
+    move_spans(&mut document.sections, offset);
+    Ok(document)
+}
+
+/// Read the part of `text` at `range` as one TOML `key = value`, whose key has no dots, for its
+/// value, locating it in the whole.
+pub(crate) fn read_value(text: &str, range: Range<usize>) -> Result<Value, SyntaxError> {
+    let offset = range.start;
+    let part = &text[range.clone()];
+    let parsed = parse(part).map_err(|error| error.moved(offset))?;
+    let mut fields = table(part, parsed.as_table(), &Placed::Lines);
+    move_spans(&mut fields, offset);
+    match fields.entries.pop() {
+        Some(entry) => Ok(entry.value),
+        None => Err(SyntaxError::new(range, "expected a key and its value")),
+    }
+}
+
+fn parse(text: &str) -> Result<toml_edit::Document<&str>, SyntaxError> {
+    depth::guard(text)?;
+    toml_edit::Document::parse(text).map_err(|error| {
         let span = error.span().unwrap_or(0..0);
         SyntaxError {
             message: error.message().to_owned(),
             first: earlier_key(text, &span),
             span,
         }
-    })?;
-    Ok(convert(text, &parsed))
+    })
 }
 
-/// The bounds of the line that holds byte `at`, without its newline.
-fn line_around(text: &str, at: usize) -> (usize, usize) {
-    let start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
-    let end = text[at..]
-        .find('\n')
-        .map_or(text.len(), |length| at + length);
-    (start, end)
+/// Move the place of everything in `table` by `offset`.
+fn move_spans(table: &mut Table, offset: usize) {
+    fn move_value(value: &mut Value, offset: usize) {
+        value.span = value.span.take().map(|span| moved(span, offset));
+        match &mut value.content {
+            Content::List(list) => {
+                for item in &mut list.items {
+                    move_value(item, offset);
+                }
+            }
+            Content::Table(table) | Content::Data(Data { table, .. }) => move_spans(table, offset),
+            _ => {}
+        }
+    }
+    for entry in &mut table.entries {
+        entry.key_span = entry.key_span.take().map(|span| moved(span, offset));
+        move_value(&mut entry.value, offset);
+    }
 }
 
 /// If what is wrong at `span` is a key its table already has, where that table first has it. The
@@ -212,15 +239,15 @@ fn header_table(text: &str, source: &toml_edit::Table) -> Value {
 }
 
 fn value(text: &str, source: &toml_edit::Value, comments: Comments) -> Value {
-    use toml_edit::Value as Source;
+    use toml_edit::Value as Parsed;
     let span = source.span();
     let content = match source {
-        Source::String(text) => Content::String(text.value().clone()),
-        Source::Integer(integer) => Content::Integer(*integer.value()),
-        Source::Float(float) => Content::Float(*float.value()),
-        Source::Boolean(boolean) => Content::Boolean(*boolean.value()),
-        Source::Datetime(datetime) => Content::Datetime(*datetime.value()),
-        Source::Array(array) => {
+        Parsed::String(text) => Content::String(text.value().clone()),
+        Parsed::Integer(integer) => Content::Integer(*integer.value()),
+        Parsed::Float(float) => Content::Float(*float.value()),
+        Parsed::Boolean(boolean) => Content::Boolean(*boolean.value()),
+        Parsed::Datetime(datetime) => Content::Datetime(*datetime.value()),
+        Parsed::Array(array) => {
             let starts: Vec<Range<usize>> =
                 array.iter().filter_map(toml_edit::Value::span).collect();
             let (mut comments, closing) = comments_between(text, span.as_ref(), &starts);
@@ -233,7 +260,7 @@ fn value(text: &str, source: &toml_edit::Value, comments: Comments) -> Value {
                 .collect();
             Content::List(List { items, closing })
         }
-        Source::InlineTable(inline) => {
+        Parsed::InlineTable(inline) => {
             let mut fields = Vec::new();
             fields_between(inline, &mut fields);
             fields.sort_by_key(|field| field.start);
@@ -272,74 +299,6 @@ fn key_start(key: &Key) -> usize {
     before
         .or(key.span().map(|span| span.start..span.start))
         .map_or(0, |space| space.end)
-}
-
-/// The comments of the items at `spans`, by where each starts, and the lines after the last one,
-/// within the brackets or braces at `outer`. What separates two items is only space, comments,
-/// and a comma: a comment on the line where an item ends is beside it, and the lines after that
-/// are above the next.
-fn comments_between(
-    text: &str,
-    outer: Option<&Range<usize>>,
-    spans: &[Range<usize>],
-) -> (BTreeMap<usize, Comments>, Vec<Line>) {
-    let mut comments: BTreeMap<usize, Comments> = BTreeMap::new();
-    let Some(outer) = outer else {
-        return (comments, Vec::new());
-    };
-    let mut from = outer.start + 1;
-    let mut previous: Option<usize> = None;
-    for span in spans {
-        let (beside, above) = separated(&text[from..span.start]);
-        let above = give_beside(&mut comments, previous, beside, above);
-        comments.entry(span.start).or_default().above = above;
-        from = span.end;
-        previous = Some(span.start);
-    }
-    let (beside, closing) = separated(&text[from..outer.end - 1]);
-    let closing = give_beside(&mut comments, previous, beside, closing);
-    (comments, closing)
-}
-
-/// Put `beside` on the item that starts at `previous`, or first among `lines` if there is none.
-fn give_beside(
-    comments: &mut BTreeMap<usize, Comments>,
-    previous: Option<usize>,
-    beside: Option<String>,
-    mut lines: Vec<Line>,
-) -> Vec<Line> {
-    match previous {
-        Some(previous) => comments.entry(previous).or_default().beside = beside,
-        None => lines.splice(0..0, beside.map(Line::Comment)).for_each(drop),
-    }
-    lines
-}
-
-/// The comment on the first line of `gap`, and the whole lines after it.
-fn separated(gap: &str) -> (Option<String>, Vec<Line>) {
-    match gap.split_once('\n') {
-        Some((first, rest)) => (comment(first), whole_lines(rest)),
-        None => (comment(gap), Vec::new()),
-    }
-}
-
-/// The lines of `space` that end in a newline, and a comment on the last if there is one, which
-/// is otherwise only the indentation of what follows.
-fn whole_lines(space: &str) -> Vec<Line> {
-    let mut lines: Vec<Line> = space
-        .split('\n')
-        .map(|line| comment(line).map_or(Line::Blank, Line::Comment))
-        .collect();
-    if let Some(Line::Blank) = lines.last() {
-        lines.pop();
-    }
-    lines
-}
-
-/// The comment on a line that holds nothing else but space and a comma.
-fn comment(line: &str) -> Option<String> {
-    let start = line.find('#')?;
-    Some(line[start..].trim_end().to_owned())
 }
 
 fn written<'t>(text: &'t str, raw: Option<&toml_edit::RawString>) -> &'t str {

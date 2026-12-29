@@ -86,7 +86,7 @@ fn a_value_without_an_expression_is_literal_after_escapes() {
 #[test]
 fn a_malformed_expression_keeps_its_error_and_its_text() {
     for (source, position) in [
-        ("~/${profile", "at character 12"),
+        ("~/${profile", "at character 3"),
         ("~/${profile ==}", "at character"),
         ("~/a\n${'x' +}", "at line 2, character"),
     ] {

@@ -4,6 +4,8 @@ use batfiles_format::{Comments, Content, Line, List, Table, Value};
 
 use super::*;
 
+mod native;
+
 /// The path spelled `a.b.0.c`, where a number is an index.
 fn path(written: &str) -> FieldPath {
     written

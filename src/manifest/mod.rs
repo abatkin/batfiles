@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use batfiles_format::{Document, FieldPath, ReadError};
+use batfiles_format::{Document, FieldPath, ReadError, SyntaxError};
 use serde::Deserialize;
 
 use crate::error::Error as CrateError;
@@ -200,7 +200,16 @@ impl Manifest {
 
     /// Read and validate the text of a manifest, locating in it whatever is refused.
     pub fn parse(text: &str, read_as: ReadAs) -> Result<Self, LoadError> {
-        let document = Document::from_toml(text).map_err(|error| LoadError::syntax(text, error))?;
+        Self::of(text, Document::from_toml(text), read_as)
+    }
+
+    /// Build and validate what reading `text` gave, locating in it whatever is refused.
+    fn of(
+        text: &str,
+        document: Result<Document, SyntaxError>,
+        read_as: ReadAs,
+    ) -> Result<Self, LoadError> {
+        let document = document.map_err(|error| LoadError::syntax(text, error))?;
         Self::from_document(&document, read_as).map_err(|refusal| match refusal {
             Refusal::Schema(error) => LoadError::schema(text, &document, &error),
             Refusal::Invalid(error) => LoadError::invalid(text, &document, error),

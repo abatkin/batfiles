@@ -72,8 +72,9 @@ file has there and the table does not; to keep such keys, assign the inner ones
 by their own paths. Assigning a list replaces the list.
 
 **`value`** takes what [`[data]`](../variables.md#data) takes, nested tables and
-empty lists included. It is not a template: `"${env.TOKEN}"` is assigned as it
-is written.
+empty lists included, up to the same [nesting
+limit](../variables.md#nesting-limit). It is not a template: `"${env.TOKEN}"` is
+assigned as it is written.
 
 **`expression`** is the text inside a `${...}`, without the braces, and keeps the
 type of its result: a list stays a list, and `8080` a number. It may give a

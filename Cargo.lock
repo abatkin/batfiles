@@ -212,8 +212,10 @@ name = "batfiles-format"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "simple-expressions",
  "toml_datetime",
  "toml_edit",
+ "toml_parser",
 ]
 
 [[package]]
@@ -1309,9 +1311,9 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simple-expressions"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e542c904b72fa1db8f60f6c2fa5fbddc5d94cf237e95cc8306df053532786235"
+checksum = "bde5c52f9d7d207028d05824f5f871d363d24f8020c3db90ce0098e66648b49b"
 dependencies = [
  "thiserror",
  "unicode-width",

@@ -21,6 +21,7 @@ rust-version = "1.94"
 # Dependencies more than one package declares.
 [workspace.dependencies]
 serde = "1"
+simple-expressions = "0.8.1"
 toml_datetime = "1"
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 
@@ -40,7 +41,7 @@ toml_datetime.workspace = true
 thiserror = "2"
 
 # Conditions and templates, with custom truthiness and checked integer arithmetic.
-simple-expressions = "0.8.0"
+simple-expressions.workspace = true
 
 # `facts.hostname`, which has no equivalent in std: `uname`'s nodename on Unix,
 # `GetComputerNameExW` on Windows. Infallible by signature.

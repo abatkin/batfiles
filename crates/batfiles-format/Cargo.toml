@@ -16,5 +16,11 @@ serde.workspace = true
 toml_edit.workspace = true
 toml_datetime = { workspace = true, features = ["serde"] }
 
+# Where a value or section of TOML written inside a native manifest ends.
+toml_parser = "1"
+
+# Where a native manifest's `${...}` ends, and whether it is an expression.
+simple-expressions.workspace = true
+
 [dev-dependencies]
 serde = { workspace = true, features = ["derive"] }
