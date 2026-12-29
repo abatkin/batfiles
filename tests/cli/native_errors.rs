@@ -136,6 +136,36 @@ fn a_swapped_source_and_dest_are_asked_about() {
 }
 
 #[test]
+fn a_literal_that_cannot_be_assigned_is_named_by_its_setting() {
+    // The value is plain TOML, whose terms the reason may use.
+    let refused = |assignment: &str| {
+        let tree = leaf(&format!(
+            "[actions]\nsettings: edit-config ~/settings.json {{\n  {assignment}\n}}\n"
+        ));
+        let assertion = tree.batfiles().args(["sync", "--dry-run"]).assert().code(1);
+        stderr_of(&assertion).replace(&display(&tree.manifest()), "MANIFEST")
+    };
+    assert_eq!(
+        refused("editor.start = [\n    1,\n    inf\n  ]"),
+        "error: invalid native manifest in MANIFEST: `editor.start[1]` holds NaN or an infinity; \
+         data holds strings, booleans, integers, finite floats, arrays, and tables\n\
+         at line 5, column 5\n  |\n\
+         5 |     inf\n  \
+           |     ^^^\n"
+    );
+    for (assignment, expected) in [
+        ("editor.start = nan", "`editor.start` holds NaN"),
+        (
+            "editor.\"tab.size\" = { \"a.b\" = [1979-05-27] }",
+            "`editor.\"tab.size\".\"a.b\"[0]` holds a date or time",
+        ),
+    ] {
+        let error = refused(assignment);
+        assert!(error.contains(expected), "no `{expected}` in:\n{error}");
+    }
+}
+
+#[test]
 fn an_error_in_data_may_speak_of_the_toml_it_holds() {
     let tree = leaf("[data]\nports = { web = }\n");
     let stderr = stderr_of(&tree.batfiles().arg("sync").assert().code(1));

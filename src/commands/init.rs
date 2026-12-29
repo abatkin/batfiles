@@ -427,21 +427,22 @@ pub(crate) enum InitError {
 /// sections are there, so that uncommenting an example is enough.
 const STARTER_MANIFEST: &str = r#"# Batfiles configuration.
 #
-# Uncomment and adjust the examples as you add files to this repository.
+# Uncomment and adjust the examples as you add files to this repository. Remove
+# the `#` and the following space so each record starts at the left margin.
 
 [vars]
 # profile: personal
 
 [actions]
-# zshrc: symlink files/zshrc ~/.zshrc
-
-# Every direct child of `bin/`, linked into a directory on PATH.
-# bin: symlink-dir bin ~/.local/bin
-
 # A starting point batfiles writes once and then leaves alone.
 # gitconfig: copy files/gitconfig ~/.gitconfig
 
 # config: create-dir ~/.config
+
+# zshrc: symlink files/zshrc ~/.zshrc
+
+# Every direct child of `bin/`, linked into a directory on PATH.
+# bin: symlink-dir bin ~/.local/bin
 
 # A condition decides whether an action applies to this machine.
 # gitconfig-work: symlink files/gitconfig.work ~/.gitconfig-work when="profile == 'work'"

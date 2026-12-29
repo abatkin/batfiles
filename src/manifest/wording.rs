@@ -2,10 +2,11 @@
 //! or fields that the author did not write.
 
 use batfiles_format::records::{self, Field, Kind, RecordType};
-use batfiles_format::{Content, Document, Problem, ReadError, Step};
+use batfiles_format::{Content, Document, FieldPath, Problem, ReadError, Step};
 
 use super::assignment::{ConfigPath, dotted_key};
 use super::check::{ManifestErrorKind, named_remote_of, tree_of};
+use super::data::{DATE_OR_TIME, NOT_FINITE, not_data};
 use super::file::ManifestFormat;
 
 impl ManifestErrorKind {
@@ -130,8 +131,49 @@ pub(super) fn schema_message(document: &Document, error: &ReadError) -> String {
         Problem::Other if inside == ["trigger"] => {
             wrong_value(shape, &inside, false, found, "a trigger")
         }
-        Problem::Other => error.to_string(),
+        Problem::Other => {
+            literal_message(document, steps, found).unwrap_or_else(|| error.to_string())
+        }
     }
+}
+
+/// Why `found`, at `steps`, cannot be in the value that an `edit-config` action assigns, naming
+/// it from the key the author wrote. None if it is elsewhere or is not what data refuses.
+fn literal_message(document: &Document, steps: &[Step], found: Option<&Content>) -> Option<String> {
+    let what = match found? {
+        Content::Float(_) => NOT_FINITE,
+        Content::Datetime(_) => DATE_OR_TIME,
+        _ => return None,
+    };
+    let [_, _, Step::Key(values), _, Step::Key(value), inside @ ..] = steps else {
+        return None;
+    };
+    if (values.as_str(), value.as_str()) != ("values", "value") {
+        return None;
+    }
+    let path = FieldPath::from(steps[..4].to_vec()).key("path");
+    let keys: Vec<&str> = document
+        .get(&path)?
+        .content
+        .as_list()?
+        .items
+        .iter()
+        .filter_map(|key| match &key.content {
+            Content::String(key) => Some(key.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut written = dotted_key(&keys);
+    for step in inside {
+        match step {
+            Step::Key(key) => {
+                written.push('.');
+                written.push_str(&dotted_key(&[key]));
+            }
+            Step::Index(index) => written.push_str(&format!("[{index}]")),
+        }
+    }
+    Some(not_data(&written, what))
 }
 
 /// Why `found` cannot be the attribute `keys` of a `shape` record, or an item `in_list` there,

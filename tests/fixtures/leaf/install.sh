@@ -96,7 +96,7 @@ main() {
     *) dir=. ;;
     esac
     [ -f "$0" ] || no_checkout
-    dir=$(cd "$dir" && pwd) || fail "cannot enter $dir"
+    dir=$(CDPATH='' cd "$dir" && pwd) || fail "cannot enter $dir"
     if present "$dir/batfiles.conf" && present "$dir/batfiles.toml"; then
         fail "$dir has both batfiles.conf and batfiles.toml; a repository has one manifest, so remove or rename one of them"
     fi

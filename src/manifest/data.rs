@@ -63,6 +63,18 @@ impl<'de> Deserialize<'de> for DataValue {
     }
 }
 
+/// What TOML holds and data does not.
+pub(super) const NOT_FINITE: &str = "NaN or an infinity";
+pub(super) const DATE_OR_TIME: &str = "a date or time";
+
+/// Why the value at `path` is refused: it holds `what`, which data does not.
+pub(super) fn not_data(path: &str, what: &str) -> String {
+    format!(
+        "`{path}` holds {what}; data holds strings, booleans, integers, finite floats, arrays, \
+         and tables"
+    )
+}
+
 /// Reads the value at `path`, refusing one that data does not hold where it is written.
 struct ValueAt {
     /// What a message calls the path, with a space after it, or nothing.
@@ -73,11 +85,7 @@ struct ValueAt {
 impl ValueAt {
     /// This value holds `what`, which data does not.
     fn refused<E: de::Error>(&self, what: &str) -> E {
-        E::custom(format!(
-            "{}`{}` holds {what}; data holds strings, booleans, integers, finite floats, arrays, \
-             and tables",
-            self.holder, self.path
-        ))
+        E::custom(format!("{}{}", self.holder, not_data(&self.path, what)))
     }
 
     /// The value inside this one that `step`, such as `[0]` or `.key`, leads to.
@@ -119,7 +127,7 @@ impl<'de> Visitor<'de> for ValueAt {
     fn visit_f64<E: de::Error>(self, float: f64) -> Result<DataValue, E> {
         match float.is_finite() {
             true => Ok(DataValue::Float(float)),
-            false => Err(self.refused("NaN or an infinity")),
+            false => Err(self.refused(NOT_FINITE)),
         }
     }
 
@@ -137,7 +145,7 @@ impl<'de> Visitor<'de> for ValueAt {
         let entries = entries(map, |key| self.within(format_args!(".{}", shown(key))))?;
         entries
             .map(DataValue::Dictionary)
-            .ok_or_else(|| self.refused("a date or time"))
+            .ok_or_else(|| self.refused(DATE_OR_TIME))
     }
 }
 

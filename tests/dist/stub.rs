@@ -89,6 +89,36 @@ fn run_by_a_relative_name_it_still_finds_its_checkout() {
 }
 
 #[test]
+fn a_search_path_for_cd_does_not_mislead_it() {
+    let (machine, dir) = checkout();
+    stand_in(&machine.on_path().join("batfiles"), "on-path", "1.0.0");
+    let stub = || {
+        let mut command = machine.shell(Path::new("/bin/sh"));
+        command
+            .current_dir(dir.parent().expect("the checkout's parent"))
+            .env("CDPATH", ".")
+            .arg("dotfiles/install.sh");
+        command
+    };
+
+    stub()
+        .assert()
+        .success()
+        .stdout(synced("on-path", "1.0.0", &dir, ""));
+
+    fs::write(dir.join("batfiles.toml"), "").expect("a second manifest");
+    let assertion = stub().assert().code(1).stdout("");
+    assert!(
+        stderr_of(&assertion).contains(&format!(
+            "{} has both batfiles.conf and batfiles.toml",
+            dir.display()
+        )),
+        "{}",
+        stderr_of(&assertion)
+    );
+}
+
+#[test]
 fn piped_into_sh_it_points_at_the_clone_one_liner() {
     let (machine, dir) = checkout();
     let script = fs::read(dir.join("install.sh")).expect("the stub");
