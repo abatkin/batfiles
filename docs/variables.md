@@ -341,10 +341,11 @@ no commands or cases.
 
 #### Nesting limit
 
-Each top-level entry in manifest data or [inclusion
-data](actions/include-remote.md#data-for-one-inclusion), and each literal
-assigned by [`edit-config`](actions/edit-config.md), may contain up to 128
-nested arrays and tables. A scalar has depth 0. An array or table adds 1 to the
+Each top-level entry in manifest data, [inclusion
+data](actions/include-remote.md#data-for-one-inclusion), or this machine's
+[`data.toml`](state.md#datatoml-machine-local-data), and each literal assigned
+by [`edit-config`](actions/edit-config.md), may contain up to 128 nested arrays
+and tables. A scalar has depth 0. An array or table adds 1 to the
 depth of its deepest child. An empty array or table has depth 1. Tables implied
 by dotted keys and headers count the same as inline tables. An array of tables
 counts both the array and each element's table along that path.

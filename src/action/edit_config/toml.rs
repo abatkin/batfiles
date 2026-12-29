@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use batfiles_format::depth;
 use toml_edit::{Item, Table, TableLike, Value};
 
 use super::EditError;
@@ -460,11 +461,19 @@ fn insert_in_section(outline: &Outline<'_>, insertion: &Insertion<'_>, edits: &m
 }
 
 fn read(text: &str) -> Result<Table, EditError> {
+    depth::guard(text).map_err(|error| too_deep(text, error.span.start))?;
     let parsed = toml_edit::Document::parse(text).map_err(|error| {
         let offset = error.span().map_or(0, |span| span.start);
         malformed(ConfigFormat::Toml, text, offset)
     })?;
     Ok(parsed.as_table().clone())
+}
+
+fn too_deep(text: &str, at: usize) -> EditError {
+    EditError::Unsupported {
+        what: "values nested too deeply",
+        line: line_number(text, at),
+    }
 }
 
 /// Read a whole file.
@@ -483,10 +492,7 @@ fn map(text: &str, table: &dyn TableLike, depth: usize) -> Result<Kind, EditErro
     for (key, item) in table.iter() {
         let key_span = table.key(key).and_then(|key| key.span()).unwrap_or(0..0);
         if depth > MAX_DEPTH {
-            return Err(EditError::Unsupported {
-                what: "values nested too deeply",
-                line: line_number(text, key_span.start),
-            });
+            return Err(too_deep(text, key_span.start));
         }
         let value = match item {
             Item::None => continue,

@@ -5,7 +5,7 @@ use std::ops::Range;
 use toml_parser::Source;
 use toml_parser::lexer::TokenKind;
 
-use crate::document::{Content, Document, Value};
+use crate::document::{Content, Document, Table, Value};
 use crate::records::DATA;
 use crate::syntax::SyntaxError;
 
@@ -19,12 +19,12 @@ const MAX_AROUND: usize = 4;
 /// Refuse `document` if an entry of its data or of an inclusion's, or a literal that `edit-config`
 /// assigns, nests more than [`MAX_DEPTH`] arrays and tables, however they are written.
 pub(crate) fn check(document: &Document) -> Result<(), SyntaxError> {
-    check_entries(document.sections.get(DATA))?;
+    check_data(document.sections.get(DATA))?;
     for action in items(document.sections.get("actions")) {
         let Some(action) = action.content.as_table() else {
             continue;
         };
-        check_entries(action.get(DATA))?;
+        check_data(action.get(DATA))?;
         for assignment in items(action.get("values")) {
             if let Some(assignment) = assignment.content.as_table()
                 && let Some(literal) = assignment.entry("value")
@@ -42,10 +42,16 @@ fn items(value: Option<&Value>) -> &[Value] {
         .map_or(&[], |list| &list.items)
 }
 
-/// Refuse `data`, whose entries are values each on its own.
-fn check_entries(data: Option<&Value>) -> Result<(), SyntaxError> {
-    let table = data.and_then(|data| data.content.as_table());
-    for entry in table.into_iter().flat_map(|table| &table.entries) {
+fn check_data(data: Option<&Value>) -> Result<(), SyntaxError> {
+    match data.and_then(|data| data.content.as_table()) {
+        Some(table) => check_entries(table),
+        None => Ok(()),
+    }
+}
+
+/// Refuse `table` if one of its entries, which are values each on its own, nests too deep.
+pub(crate) fn check_entries(table: &Table) -> Result<(), SyntaxError> {
+    for entry in &table.entries {
         check_value(&entry.value, entry.key_span.as_ref())?;
     }
     Ok(())
@@ -87,12 +93,16 @@ fn too_deep(span: Range<usize>) -> SyntaxError {
     )
 }
 
-/// Refuse TOML that nests so deep that building its document could overflow the stack, whatever
-/// is in it and whether or not it is valid. This counts the brackets and dotted keys around each
-/// place in the text. That is never more than [`MAX_AROUND`] past the depth that [`check`] finds,
-/// so it refuses nothing that would pass there. It can be less, by one for each array of tables
-/// that a header leads through, and a header has no more of those than a key has parts.
-pub(crate) fn guard(text: &str) -> Result<(), SyntaxError> {
+/// Refuse TOML that nests so deep that parsing it could overflow the stack, whatever is in it and
+/// whether or not it is valid. Call this before giving `toml_edit` text from a file: its own
+/// limits on brackets and on the parts of one key do not bound the two together. Text that passes
+/// can still nest somewhat deeper than a value may.
+pub fn guard(text: &str) -> Result<(), SyntaxError> {
+    // This counts the brackets and dotted keys around each place in the text. That is never more
+    // than `MAX_AROUND` past the depth that `check` finds, so it refuses nothing that would pass
+    // there. It can be less, by one for each array of tables that a header leads through, and a
+    // header has no more of those than a key has parts.
+
     /// The line or the brackets that a key is in.
     struct Level {
         /// The dots of the key being read or assigned to, each a table of its own.

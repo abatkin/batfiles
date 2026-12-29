@@ -21,6 +21,13 @@ pub(crate) fn rejected(manifest: &str) -> String {
     stderr
 }
 
+/// The TOML value `1` within `tables` inline tables, each assigning to a key of `parts` parts, which
+/// nests `tables * parts` tables.
+pub(crate) fn nested_tables(tables: usize, parts: usize) -> String {
+    let key = vec!["x"; parts].join(".");
+    (0..tables).fold("1".to_owned(), |value, _| format!("{{{key}={value}}}"))
+}
+
 /// A manifest declaring one symlink and nothing else.
 pub(crate) fn one_symlink(source: &str, dest: &str) -> String {
     format!(

@@ -880,6 +880,36 @@ fn a_failed_edit_changes_nothing_and_shows_nothing_the_file_holds() {
     }
 }
 
+/// Parsing the first of these overflows the stack, and the second does where the stack is small.
+#[test]
+fn a_toml_file_nested_too_deeply_is_refused_unchanged() {
+    let tree = leaf(&edit("f.toml", "", &[r#"{ path = ["first"], value = 1 }"#]));
+    for (tables, parts) in [(78, 79), (40, 50)] {
+        let value = nested_tables(tables, parts);
+        let text = format!("token = \"{SECRET}\"\n\na = {value} # {SECRET}\n");
+        write(&tree, "f.toml", &text);
+        let before = age(&tree.home("f.toml"));
+        for args in [&["sync"][..], &["sync", "-vv", "--dry-run"]] {
+            let stderr = fails(&tree, args);
+            assert!(
+                stderr.contains(&display(&tree.home("f.toml")))
+                    && stderr.contains("has values nested too deeply at line 3"),
+                "{stderr}"
+            );
+            assert!(!stderr.contains(SECRET), "{stderr}");
+        }
+        assert_eq!(read(&tree, "f.toml"), text);
+        assert_eq!(modified(&tree.home("f.toml")), before);
+        assert_eq!(entries(&tree.path("home")), ["f.toml"]);
+    }
+
+    // What the limit allows is still edited.
+    let text = format!("a = {}\n", nested_tables(2, 64));
+    write(&tree, "f.toml", &text);
+    ok(&tree, &["sync"]);
+    assert_eq!(read(&tree, "f.toml"), format!("{text}first = 1\n"));
+}
+
 #[test]
 fn no_output_shows_a_value() {
     let tree = leaf(&edit(

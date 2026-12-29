@@ -4,11 +4,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use batfiles_format::Document;
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
 use simple_expressions::types::value::Value;
 use simple_expressions::types::{dict, list};
 use toml_datetime::de::VisitMap;
+
+use super::diagnostic::LoadError;
 
 /// One value: a scalar, a list, or a dictionary, nested to any depth a document can write.
 /// Floats are finite.
@@ -162,6 +165,15 @@ fn entries<'de, A: MapAccess<'de>>(
 pub(crate) struct DataTable(BTreeMap<String, DataValue>);
 
 impl DataTable {
+    /// Read the text of a machine-local `data.toml`, locating in it whatever is refused.
+    pub fn parse(text: &str) -> Result<Self, LoadError> {
+        let document =
+            Document::from_data_toml(text).map_err(|error| LoadError::syntax(text, error))?;
+        document
+            .read()
+            .map_err(|error| LoadError::schema(text, &document, &error))
+    }
+
     /// Whether the top-level key `key` is written.
     pub fn contains(&self, key: &str) -> bool {
         self.0.contains_key(key)

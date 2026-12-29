@@ -1,4 +1,4 @@
-//! Say where in a manifest's text an error is. See [reading the
+//! Say where in the text of a manifest, or of a `data.toml`, an error is. See [reading the
 //! manifest](../../docs/repoformat.md#reading-the-manifest).
 
 use std::fmt;
@@ -48,10 +48,10 @@ impl ManifestErrorKind {
     }
 }
 
-/// Why a manifest's text was refused, and where.
+/// Why the text of a manifest or of a `data.toml` was refused, and where.
 #[derive(Debug, Error)]
 pub(crate) enum LoadError {
-    /// The text is not TOML, or its values are not a manifest's.
+    /// The text is not TOML, or its values are not a manifest's or data.
     #[error("{message}")]
     Malformed {
         message: String,
@@ -67,7 +67,7 @@ pub(crate) enum LoadError {
 }
 
 impl LoadError {
-    /// The whole message, for the manifest at `path`. What it quotes from the manifest cannot act
+    /// The whole message, for the file at `path`. What it quotes from the file cannot act
     /// on a terminal.
     pub fn in_file(&self, path: &Path) -> String {
         let path = path.display();

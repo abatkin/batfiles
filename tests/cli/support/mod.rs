@@ -32,7 +32,7 @@ pub(crate) use http::{Reply, Server, server_that_hangs_up};
 pub(crate) use manifests::LEAF_ORDERED_PAIR;
 pub(crate) use manifests::{
     CORPORATE_ACTIONS, CorporateAction, assert_leaf_portable_actions, installed_corporate,
-    one_copy, one_copy_dir, one_create_dir, one_symlink, one_symlink_dir, rejected,
+    nested_tables, one_copy, one_copy_dir, one_create_dir, one_symlink, one_symlink_dir, rejected,
     seeded_repository_in_the_home,
 };
 pub(crate) use runs::{fails, ok, runs_document, runs_toml, succeeded, write_runs};

@@ -114,7 +114,8 @@ pub(crate) enum Error {
         failure: crate::subprocess::LaunchFailure,
     },
 
-    /// A manifest that is not TOML, does not follow the schema, or breaks a rule.
+    /// A manifest that is not TOML, does not follow the schema, or breaks a rule, or a `data.toml`
+    /// that is not TOML or holds what data cannot.
     #[error("{}", .source.in_file(.path))]
     Manifest {
         path: PathBuf,

@@ -16,6 +16,11 @@ pub(crate) fn read(text: &str) -> Result<Document, SyntaxError> {
     Ok(convert(text, &parse(text)?))
 }
 
+/// Read a document of nothing but data, in which `data` is a key like any other.
+pub(crate) fn read_data(text: &str) -> Result<Document, SyntaxError> {
+    Ok(convert_plain(text, &parse(text)?))
+}
+
 /// Read the part of `text` at `range` as a TOML document of its own, locating it in the whole.
 pub(crate) fn read_part(text: &str, range: Range<usize>) -> Result<Document, SyntaxError> {
     let offset = range.start;
@@ -130,13 +135,16 @@ fn table_with<'t>(table: &'t Table, key: &str) -> Option<&'t Table> {
     }
 }
 
+/// A manifest, whose `[data]` keeps its own text.
 fn convert(text: &str, parsed: &toml_edit::Document<&str>) -> Document {
-    let trailing = parsed.trailing().span();
-    let mut sections = table(text, parsed.as_table(), &Placed::Lines);
-    if let Some(section) = sections.get_mut(DATA)
+    let mut document = convert_plain(text, parsed);
+    if let Some(section) = document.sections.get_mut(DATA)
         && let Content::Table(table) = &mut section.content
     {
-        let end = trailing.as_ref().map_or(text.len(), |span| span.start);
+        let end = parsed
+            .trailing()
+            .span()
+            .map_or(text.len(), |span| span.start);
         let table = without_comments(std::mem::take(table));
         section.comments = Comments::default();
         section.content = Content::Data(Data {
@@ -144,7 +152,13 @@ fn convert(text: &str, parsed: &toml_edit::Document<&str>) -> Document {
             text: data_text(text, parsed.as_table(), end),
         });
     }
-    sections.closing = whole_lines(trailing.map_or("", |span| &text[span]));
+    document
+}
+
+/// Every top-level key alike.
+fn convert_plain(text: &str, parsed: &toml_edit::Document<&str>) -> Document {
+    let mut sections = table(text, parsed.as_table(), &Placed::Lines);
+    sections.closing = whole_lines(written(text, Some(parsed.trailing())));
     Document { sections }
 }
 
