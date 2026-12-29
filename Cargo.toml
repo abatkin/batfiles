@@ -72,7 +72,7 @@ serde_json = "1"
 # anchors, tags, and styles, and follows YAML 1.2 strictly.
 jsonc-parser = { version = "0.34.2", default-features = false }
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
-saphyr-parser = "0.4.1"
+saphyr-parser = "0.5.0"
 
 # Whether two paths reach one file, which std cannot say on Windows.
 [target.'cfg(windows)'.dependencies]
