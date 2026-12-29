@@ -26,7 +26,14 @@ impl MachineData {
 
     /// Load the document, treating a missing file as no values.
     pub fn load(path: &Path) -> Result<DataTable, Error> {
-        tomlfile::read_or_default(path)
+        let text = match tomlfile::read_text(path) {
+            Err(error) if error.is_not_found() => return Ok(DataTable::default()),
+            read => read?,
+        };
+        DataTable::parse(&text).map_err(|source| Error::Manifest {
+            path: path.to_path_buf(),
+            source: Box::new(source),
+        })
     }
 }
 

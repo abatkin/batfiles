@@ -1,11 +1,11 @@
 //! Manifest text, in TOML or in the native format: what a manifest's syntax says, apart from what
-//! batfiles accepts.
+//! batfiles accepts. Machine-local `data.toml` is read here too, as a manifest's `[data]` is.
 //!
 //! Callers supply the text and get a [`Document`], which keeps what was written, where, and with
 //! which comments. This package touches no files and prints nothing; the `batfiles` package owns
 //! the manifest's types, their validation, and error reporting.
 
-mod depth;
+pub mod depth;
 mod document;
 mod lines;
 mod native;

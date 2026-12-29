@@ -298,16 +298,16 @@ type = "include-remote"
 remote = "corporate"
 "#;
 
+/// What refuses a value that nests too deep.
+const TOO_DEEP: &str = "a value cannot nest more than 128 arrays and tables";
+
 #[test]
 fn data_nested_too_deep_is_a_load_error() {
-    let key = ["x"; 50].join(".");
-    let value = (0..40).fold("1".to_owned(), |value, _| format!("{{{key}={value}}}"));
+    let value = nested_tables(40, 50);
     let error = refused(&leaf(&format!("[data]\na = {value}\n")), "x");
-    let problem = "a value cannot nest more than 128 arrays and tables";
-    assert!(error.contains(problem), "{error}");
+    assert!(error.contains(TOO_DEEP), "{error}");
 
-    let key = ["x"; 64].join(".");
-    let deepest = format!("{{{key}={{{key}=1}}}}");
+    let deepest = nested_tables(2, 64);
     let assigned = |value: &str| {
         format!(
             "[[actions]]\ntype = \"edit-config\"\ndest = \"~/x.json\"\n\
@@ -321,8 +321,42 @@ fn data_nested_too_deep_is_a_load_error() {
     let past = format!("[{deepest}]");
     for manifest in [data(&past), assigned(&past)] {
         let error = refused(&leaf(&manifest), "x");
-        assert!(error.contains(problem), "{error}");
+        assert!(error.contains(TOO_DEEP), "{error}");
     }
+}
+
+#[test]
+fn machine_data_nested_too_deep_is_a_load_error() {
+    let deepest = nested_tables(2, 64);
+    let past = format!("[{deepest}]");
+    let tree = leaf("");
+    // A manifest's sections are keys like any other here.
+    for key in ["a", "data", "actions"] {
+        tree.write_machine_data(&format!("b = 1\n{key} = {deepest}\n"));
+        assert_eq!(eval(&tree, "x"), "x");
+        // Past the limit by one, and far enough to overflow the stack if it were parsed.
+        for value in [&past, &nested_tables(40, 50)] {
+            tree.write_machine_data(&format!("b = 1\n{key} = {value}\n"));
+            let error = refused(&tree, "x");
+            assert!(
+                error.contains("data.toml")
+                    && error.contains("at line 2, column ")
+                    && error.contains(TOO_DEEP),
+                "{key}: {error}"
+            );
+        }
+    }
+
+    // The same depths, half of each written with a header.
+    let header = |parts: usize| {
+        let name = vec!["data"; parts].join(".");
+        format!("[{name}]\nx = {}\n", nested_tables(1, 64))
+    };
+    tree.write_machine_data(&header(64));
+    assert_eq!(eval(&tree, "x"), "x");
+    tree.write_machine_data(&header(65));
+    let error = refused(&tree, "x");
+    assert!(error.contains(TOO_DEEP), "{error}");
 }
 
 #[test]

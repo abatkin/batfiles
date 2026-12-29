@@ -13,10 +13,12 @@ use crate::read::{self, ReadError};
 use crate::syntax::SyntaxError;
 use crate::toml;
 
-/// A manifest as written, valid or not. Every field may be edited but those of `[data]`.
+/// A manifest or a `data.toml` as written, valid or not. Every field may be edited but those of a
+/// manifest's `[data]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
-    /// An entry for each section, whose key is the section's name.
+    /// An entry for each section, whose key is the section's name, or for each top-level key of a
+    /// `data.toml`.
     pub sections: Table,
 }
 
@@ -110,6 +112,14 @@ impl Document {
         Ok(document)
     }
 
+    /// Read the text of a machine-local `data.toml`, whose every top-level key is data, one named
+    /// `data` or `actions` included.
+    pub fn from_data_toml(text: &str) -> Result<Self, SyntaxError> {
+        let document = toml::read_data(text)?;
+        depth::check_entries(&document.sections)?;
+        Ok(document)
+    }
+
     /// Read the text of a `batfiles.conf`. Values and records are the same as those of the
     /// `batfiles.toml` that says the same thing: a literal `${` in a
     /// [template](crate::records::Kind::Template) is escaped as it is there. Nothing is evaluated.
@@ -125,7 +135,8 @@ impl Document {
         read::from_table(&self.sections)
     }
 
-    /// The value at `path`, to edit. None if nothing is there, or if it is in `[data]`.
+    /// The value at `path`, to edit. None if nothing is there, or if it is in a
+    /// manifest's `[data]`.
     pub fn get_mut(&mut self, path: &FieldPath) -> Option<&mut Value> {
         let (first, rest) = path.steps().split_first()?;
         let Step::Key(section) = first else {

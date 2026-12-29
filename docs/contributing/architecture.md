@@ -119,7 +119,7 @@ policy differs from seeds.
 | Package | Owns |
 | --- | --- |
 | `batfiles`, at the root | The binary, and everything the other package does not: file access, output, the manifest types under `src/manifest/`, and their validation. Its `Cargo.toml` holds the version the release scripts read. |
-| `crates/batfiles-format` | Manifest text in TOML or the native format, the document either is read into, and how the native format writes each record type. It takes text from its caller, touches no files, and prints nothing. |
+| `crates/batfiles-format` | Manifest text in TOML or the native format, the document either is read into, and how the native format writes each record type. Also the text of `data.toml`, and the nesting guard for TOML that `toml_edit` parses. It takes text from its caller, touches no files, and prints nothing. |
 
 `batfiles-format` reads the text of a leaf or included manifest into a
 `Document`: its sections, records, and fields in the order they were written,
@@ -128,6 +128,7 @@ text. Both formats read into the same document: where they say the same thing,
 only the comments and places differ. A document knows nothing of what batfiles
 accepts, so it holds any manifest that parses, including one that validation
 refuses. `[data]` also keeps its original text, and cannot be edited.
+`data.toml` is read into a document too, in which every top-level key is data.
 
 A native record gives its required fields without their names, and what quotes
 mean in a value depends on its field, so the native reader has to know each
@@ -142,8 +143,14 @@ interpolation in the text for its end and its errors, but evaluates nothing.
 validates them. A refused value or a broken rule is reported by the
 `FieldPath` of the fields it is about, which the document turns into places in
 the text. `manifest/diagnostic.rs` turns those into a line, a column, and an
-excerpt, and `Manifest::load_as` adds the file's path. The TOML documents
-batfiles keeps on each machine stay with `filesystem/tomlfile.rs`.
+excerpt, and `Manifest::load_as` adds the file's path. `DataTable::parse` does
+the same for `data.toml`, and `MachineData::load` adds its path. The other TOML
+documents batfiles keeps on each machine stay with `filesystem/tomlfile.rs`.
+
+The TOML parsers' limits on brackets and on the parts of one key do not bound the
+two together, so dotted keys within nested inline tables can overflow the stack.
+`depth::guard` refuses such text before `toml_edit` parses it, in the document's
+reader and in `edit-config`'s.
 
 An enum that a table's `type` field selects derives `Deserialize` without
 `#[serde(tag)]`, which would lose the paths of the fields inside it: the
