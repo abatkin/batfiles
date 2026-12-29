@@ -8,12 +8,11 @@ use crate::filesystem::paths;
 use crate::manifest::item::ItemId;
 
 /// The format of a manifest, which its file's name decides.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ManifestFormat {
     /// `batfiles.conf`.
     Native,
     /// `batfiles.toml`. Also the default for a record read apart from any manifest.
-    #[default]
     Toml,
 }
 

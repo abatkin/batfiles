@@ -51,8 +51,16 @@ include-remote action 2 of remote `corporate`
 symlink zshrc (group shell, from include-remote action 2 of remote `corporate`)
 ```
 
-Named inclusions use ``include-remote `corp` `` in diagnostics. The same name
-identifies filter warnings and [variable blocks](../commands/vars.md#vars-list).
+Named inclusions use ``include-remote `corp` `` in diagnostics. A contributed
+action without an ID is identified by its position in the included manifest,
+which the report names with either kind of inclusion:
+
+```text
+create-dir action 1 (from batfiles.conf of include-remote `corp`)
+```
+
+The inclusion's name also identifies filter warnings and
+[variable blocks](../commands/vars.md#vars-list).
 
 ## Selecting part of a remote
 

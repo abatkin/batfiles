@@ -38,6 +38,12 @@ impl RecordType {
     pub fn attributes(&self) -> impl Iterator<Item = &'static Field> {
         self.attributes.iter().copied().flatten()
     }
+
+    /// The field `name`, whether it has a position or is an attribute.
+    pub fn field(&self, name: &str) -> Option<&'static Field> {
+        let mut fields = self.positional.iter().chain(self.attributes());
+        fields.find(|field| field.name == name)
+    }
 }
 
 /// The record of `document` that `path` is in or leads to, as the number of its steps that lead

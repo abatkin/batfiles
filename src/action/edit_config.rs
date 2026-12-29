@@ -24,6 +24,7 @@ use crate::run::context::RunContext;
 /// and read back, before anything is written.
 pub(super) fn edit_config(
     action: &EditConfigAction,
+    declared_in: ManifestFormat,
     fields: &Resolver<'_, '_>,
     context: &RunContext,
 ) -> Result<SeedOutcome, Error> {
@@ -31,7 +32,7 @@ pub(super) fn edit_config(
     let refused = |refusal| Error::Edit {
         path: dest.clone(),
         refusal: Box::new(refusal),
-        manifest: action.written_in,
+        manifest: declared_in,
     };
     let format = action
         .format
@@ -55,7 +56,7 @@ pub(super) fn edit_config(
                 .source()
                 .expect("a validated assignment has one source");
             // A native assignment has no field names: its author knows it by its key.
-            let named = |field: &'static str| match action.written_in {
+            let named = |field: &'static str| match declared_in {
                 ManifestFormat::Native => {
                     Cow::Owned(format!("`{}`", path.written_in(ManifestFormat::Native)))
                 }
@@ -90,7 +91,7 @@ pub(super) fn edit_config(
             false => "would assign",
         };
         for path in assigned {
-            let path = path.written_in(action.written_in);
+            let path = path.written_in(declared_in);
             context.reporter().detail(1, &format!("{verb} {path}"));
         }
     }

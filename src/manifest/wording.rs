@@ -1,10 +1,10 @@
 //! What messages about a native manifest say where a TOML one's wording would name tables, keys,
 //! or fields that the author did not write.
 
-use batfiles_format::records::{self, Field, RecordType};
+use batfiles_format::records::{self, Field, Kind, RecordType};
 use batfiles_format::{Content, Document, Problem, ReadError, Step};
 
-use super::assignment::ConfigPath;
+use super::assignment::{ConfigPath, dotted_key};
 use super::check::{ManifestErrorKind, named_remote_of, tree_of};
 use super::file::ManifestFormat;
 
@@ -121,7 +121,7 @@ pub(super) fn schema_message(document: &Document, error: &ReadError) -> String {
         Problem::UnknownField => unknown_attribute(shape, &inside),
         Problem::MissingField(field) => {
             let key = inside.iter().chain([field]).copied().collect::<Vec<_>>();
-            format!("`{}` is missing", key.join("."))
+            format!("`{}` is missing", dotted_key(&key))
         }
         Problem::WrongValue(expected) => {
             let in_list = steps.len() > depth && matches!(steps.last(), Some(Step::Index(_)));
@@ -150,10 +150,10 @@ fn wrong_value(
             false => format!("`{}` takes one address", shape.name),
         };
     }
-    let key = keys.join(".");
+    let key = dotted_key(keys);
     let must = match in_list {
         true => format!("an item of `{key}` must be {expected}"),
-        false => format!("`{key}` must be {}", expected_in(keys, expected)),
+        false => format!("`{key}` must be {}", expected_in(shape, keys, expected)),
     };
     match found {
         Some(Content::Table(_) | Content::Data(_)) => {
@@ -169,20 +169,29 @@ const TRIGGERS: &str = "`trigger=always`, `trigger=bootstrap`, `trigger=once`, \
      `trigger.every=<duration>`, `trigger.after=<id>`, or on a copy, template, edit-config, or \
      fetch action `trigger=missing`";
 
-/// What the attribute `keys` of a record holds. `described` is how the schema says it,
-/// which serves unless it speaks of TOML.
-fn expected_in(keys: &[&str], described: &str) -> String {
+/// What the field `keys` of a `shape` record holds. `described` is how the schema says it,
+/// which serves unless it speaks of TOML or says only that the value is text.
+fn expected_in(shape: &RecordType, keys: &[&str], described: &str) -> String {
+    let kind = match keys {
+        [name] => shape.field(name).map(|field| field.kind),
+        _ => None,
+    };
     match keys {
         ["trigger"] => format!("one of {TRIGGERS}"),
         ["mode"] => "four octal digits, from `0000` through `0777`".to_owned(),
         ["release"] => "a repository as `OWNER/REPO`, or be written as attributes such as \
              `release.repo=OWNER/REPO`"
             .to_owned(),
+        // One that batfiles evaluates is not in the repository.
+        ["source"] if kind == Some(Kind::Template) => match shape.name {
+            "git-clone" => "the URL or path of one Git repository".to_owned(),
+            _ => "one URL".to_owned(),
+        },
         ["source" | "source-dir"] => "a repository path or `@remote/path`".to_owned(),
-        [name @ ("vars" | "env" | "data")] => {
+        [name] if matches!(kind, Some(Kind::Templates | Kind::Data)) => {
             format!("written an entry at a time, as `{name}.<name>=<value>`")
         }
-        _ if described == "a boolean" => "`true` or `false`".to_owned(),
+        _ if kind == Some(Kind::Boolean) => "`true` or `false`".to_owned(),
         _ if described == "a sequence" => "a list".to_owned(),
         _ => described.to_owned(),
     }
@@ -203,14 +212,8 @@ fn described(content: &Content) -> String {
 
 /// What is wrong with the attribute `keys`, which a `shape` record does not take.
 fn unknown_attribute(shape: &RecordType, keys: &[&str]) -> String {
-    let written = keys.join(".");
+    let written = dotted_key(keys);
     let (outer, inner): (_, Vec<&Field>) = match keys {
-        ["value"] => {
-            return format!(
-                "{} has a value, `command=`, or a block of cases, and only one of them",
-                shape.name
-            );
-        }
         [_] | [] => (shape.name, shape.attributes().collect()),
         [first, ..] => (
             *first,

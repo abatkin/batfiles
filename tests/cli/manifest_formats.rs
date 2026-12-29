@@ -310,6 +310,48 @@ fn a_contributed_action_is_applied_alone_across_formats() {
 }
 
 #[test]
+fn a_contributed_action_without_an_id_is_placed_in_the_manifest_that_declares_it() {
+    for (leaf, included) in pairings() {
+        let origin = BareRepo::new();
+        let manifest = match included {
+            Format::Native => {
+                "[actions]\ncreate-dir ~/${nope}\ncache: create-dir ~/.cache/x group=dirs\n"
+            }
+            Format::Toml => {
+                "[[actions]]\ntype = \"create-dir\"\ndest = \"~/${nope}\"\n\n\
+                 [[actions]]\ntype = \"create-dir\"\nid = \"cache\"\ngroup = \"dirs\"\n\
+                 dest = \"~/.cache/x\"\n"
+            }
+        };
+        origin.publish(included.file(), manifest, "the corporate repository");
+        let (tree, _) = overriding(leaf, &origin);
+
+        let stderr = stderr_of(&tree.batfiles().arg("sync").assert().code(1));
+
+        let (leaf, included) = (leaf.file(), included.file());
+        let place = format!("create-dir action 1 (from {included} of include-remote `corp`): dest");
+        assert!(stderr.contains(&place), "no `{place}` in:\n{stderr}");
+        // What to change is still the leaf's.
+        assert!(
+            stderr.contains(&format!("to [vars] in {leaf}, run")),
+            "{stderr}"
+        );
+
+        // An ID says where the action is without help.
+        let assertion = tree
+            .batfiles()
+            .args(["apply-action", "--id", "corp.cache", "-v"])
+            .assert()
+            .success();
+        let stderr = stderr_of(&assertion);
+        assert!(
+            stderr.contains("create-dir corp.cache (group corp.dirs)\n"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
 fn a_leaf_is_cloned_and_opens_its_inclusion_across_formats() {
     for (leaf, included) in pairings() {
         let corporate = declaring(included);

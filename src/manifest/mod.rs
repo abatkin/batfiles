@@ -228,12 +228,7 @@ impl Manifest {
         format: ManifestFormat,
         read_as: ReadAs,
     ) -> Result<Self, Refusal> {
-        let mut fields: ManifestFields = document.read()?;
-        for action in &mut fields.actions {
-            if let Action::EditConfig(edit) = action {
-                edit.written_in = format;
-            }
-        }
+        let fields: ManifestFields = document.read()?;
         let manifest = Self {
             format,
             remotes: fields.remotes,

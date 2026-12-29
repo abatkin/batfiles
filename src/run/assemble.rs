@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::compose::{IncludedRecord, InclusionContents, compose, not_selected};
 use super::record::{OpenedInclusion, RunList, RunRecord, TopLevelRecord};
 use crate::error::Error;
-use crate::manifest::actions::Action;
+use crate::manifest::actions::{Action, Contributor};
 use crate::manifest::condition::{Bindings, Exclusion, HostNamespaces};
 use crate::manifest::file::ManifestFormat;
 use crate::manifest::item::ItemId;
@@ -44,7 +44,7 @@ pub(super) fn assemble(
     };
 
     for (index, action) in actions.into_iter().enumerate() {
-        let mut record = RunRecord::leaf(action, index + 1);
+        let mut record = RunRecord::new(action, index + 1, Contributor::Leaf, leaf.format);
 
         let target_names_record = match_and_record_target(&mut run_list, &record, selection);
         if target_names_record && let Some(error) = selection.refusal(&record.action) {
@@ -144,7 +144,7 @@ pub(super) fn assemble(
             included_by_filter,
         } in included_records
         {
-            let mut contributed = RunRecord::contributed(action, number, inclusion.contributor());
+            let mut contributed = RunRecord::new(action, number, inclusion.contributor(), format);
             let target_names_contributed =
                 match_and_record_target(&mut run_list, &contributed, selection);
             let keeps_state = contributed

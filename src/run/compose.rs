@@ -60,7 +60,7 @@ pub(super) fn compose(
             reporter.warn(&format!(
                 "not included: {}; an included repository does not reach \
                  further repositories",
-                record.describe(number, by)
+                record.describe(number, by, included.format)
             ));
             continue;
         }

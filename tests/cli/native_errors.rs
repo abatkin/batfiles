@@ -80,6 +80,53 @@ fn a_validation_error_shows_the_file_place_and_line() {
 }
 
 #[test]
+fn a_wrong_source_is_answered_for_its_own_action_type() {
+    let repository = "a repository path or `@remote/path`";
+    for (action, expected) in [
+        ("fetch-file [https://example.org/a] ~/a", "one URL"),
+        ("fetch-archive [a] ~/a", "one URL"),
+        (
+            "git-clone [repo] ~/dir",
+            "the URL or path of one Git repository",
+        ),
+        ("symlink [files/a] ~/a", repository),
+        ("git-clone-list [list.txt] ~/dir", repository),
+    ] {
+        let error = refused(&leaf(&format!("[actions]\n{action}\n")));
+        assert!(
+            error.contains(&format!("`source` must be {expected}, not a list\n")),
+            "{action}: {error}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_value_attribute_is_answered_with_what_the_record_takes() {
+    let error = refused(&leaf("[actions]\ncopy a ~/b value=foo\n"));
+    assert!(
+        error.contains(
+            "unknown attribute `value`: `copy` takes `group`, `when`, `unless`, `include`, \
+             `exclude`, `trigger`\nat line 2, column 12\n"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_part_of_a_key_that_holds_a_dot_keeps_its_quotes() {
+    for (action, expected) in [
+        ("run foo env.\"A.B\"=[a,b]", "`env.\"A.B\"` must be"),
+        (
+            "copy a ~/b trigger.\"a.b\"=c",
+            "unknown attribute `trigger.\"a.b\"`",
+        ),
+    ] {
+        let error = refused(&leaf(&format!("[actions]\n{action}\n")));
+        assert!(error.contains(expected), "{action}: {error}");
+    }
+}
+
+#[test]
 fn a_swapped_source_and_dest_are_asked_about() {
     let error = refused(&leaf("[actions]\nzshrc: symlink ~/.zshrc files/zshrc\n"));
     assert!(

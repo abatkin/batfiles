@@ -390,7 +390,7 @@ fn execute(
                 }
             }
             let fields = Resolver::new(&record.heading, bindings, env);
-            let applied = action::dispatch(prepared, tree, &fields, context)?;
+            let applied = action::dispatch(prepared, record.declared_in, tree, &fields, context)?;
             if let Some(trigger) = trigger.filter(|_| applied.succeeded) {
                 triggers.succeeded(record, trigger);
             }

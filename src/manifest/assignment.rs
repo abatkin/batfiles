@@ -110,17 +110,7 @@ impl ConfigPath {
     /// array of a TOML one. Either way, a key holding a `.` is not mistaken for two.
     pub fn written_in(&self, format: ManifestFormat) -> String {
         match format {
-            ManifestFormat::Native => {
-                let keys: Vec<String> = self
-                    .0
-                    .iter()
-                    .map(|key| match is_bare(key) {
-                        true => key.clone(),
-                        false => quoted_value(key),
-                    })
-                    .collect();
-                keys.join(".")
-            }
+            ManifestFormat::Native => dotted_key(&self.0),
             ManifestFormat::Toml => {
                 let keys: Vec<String> = self.0.iter().map(|key| quoted_value(key)).collect();
                 format!("[{}]", keys.join(", "))
@@ -138,6 +128,18 @@ impl From<&[String]> for ConfigPath {
     fn from(keys: &[String]) -> Self {
         Self(keys.to_vec())
     }
+}
+
+/// `keys` as the native format writes them in one key, quoting each that needs it.
+pub(crate) fn dotted_key(keys: &[impl AsRef<str>]) -> String {
+    let keys: Vec<String> = keys
+        .iter()
+        .map(|key| match key.as_ref() {
+            key if is_bare(key) => key.to_owned(),
+            key => quoted_value(key),
+        })
+        .collect();
+    keys.join(".")
 }
 
 /// Whether a dotted key can hold `key` without quotes.

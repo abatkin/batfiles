@@ -213,9 +213,13 @@ fn either_manifest_makes_a_checkout_and_both_stop_the_stub() {
     std::os::unix::fs::symlink("nowhere", &native).expect("a broken link");
     refused("a file and a broken link");
 
-    for manifest in [native, toml] {
+    for manifest in [&native, &toml] {
         fs::remove_file(manifest).expect("the manifest");
+        fs::create_dir(manifest).expect("a directory of its name");
     }
+    refused("two directories");
+
+    fs::remove_dir(&toml).expect("the second directory");
     let assertion = stub(&machine, &dir).assert().code(1);
     assert!(
         stderr_of(&assertion).contains("this runs from a checkout of a batfiles repository"),
