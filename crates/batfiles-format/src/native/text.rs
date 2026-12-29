@@ -77,6 +77,11 @@ impl<'t> Reader<'t> {
         }
     }
 
+    /// A reader of the same text at `at`.
+    pub fn from(&self, at: usize) -> Self {
+        Self { at, ..self.clone() }
+    }
+
     pub fn rest(&self) -> &'t str {
         &self.text[self.at..]
     }
@@ -85,7 +90,8 @@ impl<'t> Reader<'t> {
         self.rest().chars().next()
     }
 
-    /// The rest of the line, without its newline.
+    /// The rest of the line, without its newline. Finding its end takes as long as it is, so
+    /// what reads one word of many looks no further than the word.
     pub fn line(&self) -> &'t str {
         self.rest().split('\n').next().unwrap_or_default()
     }
@@ -107,14 +113,15 @@ impl<'t> Reader<'t> {
 
     /// The bytes up to the next space or the end of the line, which an error marks as a word.
     pub fn word(&self) -> Range<usize> {
-        let word = self.line().split(SPACE).next().unwrap_or_default();
-        self.at..self.at + word.len()
+        let rest = self.rest();
+        let length = rest.find(|c| c == '\n' || SPACE.contains(&c));
+        self.at..self.at + length.unwrap_or(rest.len())
     }
 
     /// Pass any space, and return it.
     pub fn space(&mut self) -> &'t str {
-        let line = self.line();
-        let space = &line[..line.len() - line.trim_start_matches(SPACE).len()];
+        let rest = self.rest();
+        let space = &rest[..rest.len() - rest.trim_start_matches(SPACE).len()];
         self.at += space.len();
         space
     }

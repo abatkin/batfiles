@@ -446,6 +446,10 @@ fn data_can_start_with_any_of_its_headers() {
             r#"{"data" = {"a" = [{"b" = Integer(1)}, {"b" = Integer(2), "c" = {}}]}}"#,
         ),
         (
+            "[data.\"b c\"]\n\"d.e\" = 1\n[[data.'actions']]\n",
+            r#"{"data" = {"b c" = {"d.e" = Integer(1)}, "actions" = [{}]}}"#,
+        ),
+        (
             "[data]\na = \"\"\"\n[actions]\n\"\"\" # x\nb = [\n['actions']\n]\n[vars]\nc: d\n",
             r#"{"data" = {"a" = "[actions]\n", "b" = [["actions"]]}, "vars" = {"c" = "d"}}"#,
         ),
@@ -857,6 +861,25 @@ fn errors_say_what_to_write_instead_and_point_to_it() {
         ("[data]\n«a» = 1\n«a» = 2\n", "duplicate key"),
         // Sections.
         ("«[data] x»\n", "on a line of its own"),
+        ("[data]\na = 1\n«[actions] x»\n", "on a line of its own"),
+        // The name of a section has no quotes, wherever the section is.
+        (
+            "«[\"actions\"]»\n- create-dir a\n[data]\na = 1\n",
+            "as in `[actions]`",
+        ),
+        (
+            "[data]\na = 1\n«[\"actions\"] # b»\n- create-dir a\n",
+            "as in `[actions]`",
+        ),
+        (
+            "[data]\na = [\n['actions']\n]\n«['actions']»\n",
+            "as in `[actions]`",
+        ),
+        ("[data]\na = 1\n  «[ 'vars' ]»\n", "indented by mistake?"),
+        ("«['data']»\na = 1\n", "as in `[data]`"),
+        ("[data]\na = 1\n«[\"data\".b]»\n", "write `data`"),
+        ("[data]\na = 1\n«[[actions]]»\n", "write `[actions]` once"),
+        ("[data]\na = 1\n«[vars.name]»\n", "write `[vars]` once"),
         ("«[nope]»\n", "there is no `nope` section"),
         ("[data]\n[«nope»]\n", "written `[data.nope]`"),
         ("«-» copy a b\n", "a record goes in a section"),

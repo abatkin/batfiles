@@ -51,8 +51,7 @@ fn check_characters(text: &str) -> Result<(), SyntaxError> {
     ))
 }
 
-/// The name in `line` if it is the header of a section other than `[data]`, whose tables may hold
-/// arrays that look like one but for the quotes.
+/// The name in `line` if it is, as written, the header of a section other than `[data]`.
 fn other_section(line: &str) -> Option<&str> {
     let (name, rest) = line.strip_prefix('[')?.split_once(']')?;
     let name = name.trim();
@@ -113,6 +112,11 @@ impl Reader<'_> {
     fn header(&self) -> Result<Entry, SyntaxError> {
         let span = self.at..self.at + self.line().trim_end().len();
         let refused = |message: String| Err(SyntaxError::new(span.clone(), message));
+        if let Some((name, true)) = self.names_section() {
+            return refused(format!(
+                "a section's name takes no quotes: write `{name}`, as in `[{name}]`"
+            ));
+        }
         let Some(mut section) = toml::read_part(self.text, span.clone())
             .ok()
             .and_then(|document| document.sections.entries.into_iter().next())
@@ -150,22 +154,55 @@ impl Reader<'_> {
         Ok(section)
     }
 
+    /// The section that the header here names first, as `[[actions]]` and `[vars.x]` do too, and
+    /// whether the name is in quotes.
+    fn names_section(&self) -> Option<(String, bool)> {
+        let mut reader = self.clone();
+        for _ in 0..2 {
+            if reader.next() == Some('[') {
+                reader.at += 1;
+                reader.space();
+            }
+        }
+        let (parts, _) = reader.key()?;
+        let first = parts.into_iter().next()?;
+        let is_quoted = self.text[first.span].starts_with(['"', '\'']);
+        SECTIONS
+            .contains(&first.name.as_str())
+            .then_some((first.name, is_quoted))
+    }
+
+    /// The section that the header at `at`, the start of a line within `[data]`, starts or was
+    /// meant to. Inside brackets, only a name without quotes is one: what has quotes is an array.
+    fn leaves_data(&self, at: usize, depth: usize) -> Option<String> {
+        let line = self.text[at..].split('\n').next().unwrap_or_default();
+        if depth > 0 {
+            return other_section(line).map(str::to_owned);
+        }
+        if !line.starts_with('[') {
+            return None;
+        }
+        let header = self.from(at);
+        let (name, is_quoted) = header.names_section()?;
+        (name != DATA || is_quoted).then_some(name)
+    }
+
     /// Pass the data whose first header is here, and return it with the lines from `above_at`.
     fn data(&mut self, above_at: usize) -> Result<Entry, SyntaxError> {
         let mut end = self.at;
         let mut starts_line = true;
+        let mut depth = 0_usize;
         for token in Source::new(self.rest()).lex() {
             let at = self.at + token.span().start();
             if starts_line {
-                let line = self.text[at..].split('\n').next().unwrap_or_default();
-                let unindented = line.trim_start_matches([' ', '\t']);
-                if let Some(name) = other_section(unindented) {
-                    let indent = line.len() - unindented.len();
-                    if indent == 0 {
+                let mut header = self.from(at);
+                let is_indented = !header.space().is_empty();
+                if let Some(name) = self.leaves_data(header.at, depth) {
+                    if !is_indented {
                         break;
                     }
                     return Err(SyntaxError::new(
-                        at + indent..at + line.trim_end().len(),
+                        header.at..header.at + header.line().trim_end().len(),
                         format!(
                             "is this line indented by mistake? `[{name}]` starts a section only \
                              at the left margin"
@@ -174,6 +211,13 @@ impl Reader<'_> {
                 }
             }
             starts_line = token.kind() == TokenKind::Newline;
+            match token.kind() {
+                TokenKind::LeftSquareBracket | TokenKind::LeftCurlyBracket => depth += 1,
+                TokenKind::RightSquareBracket | TokenKind::RightCurlyBracket => {
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
             if !matches!(
                 token.kind(),
                 TokenKind::Newline | TokenKind::Whitespace | TokenKind::Comment | TokenKind::Eof

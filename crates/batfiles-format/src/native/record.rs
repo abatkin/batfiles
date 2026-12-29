@@ -600,7 +600,10 @@ impl Reader<'_> {
     fn value_end(&self) -> usize {
         let mut words = self.clone();
         let mut end = self.at;
-        while !words.line().is_empty() && !words.line().starts_with(['#', '\r']) {
+        while words
+            .next()
+            .is_some_and(|next| !['\n', '#'].contains(&next))
+        {
             let is_attribute = words
                 .assigned_key()
                 .is_some_and(|(_, _, is_spaced)| !is_spaced);

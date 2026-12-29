@@ -166,7 +166,7 @@ settings: edit-config ~/.config/settings.json
 }
 tools: run [
   make,
-  install
+  'install all'
 ]
   cwd=~/src
 corp: include-remote corporate when=work
@@ -174,17 +174,93 @@ corp: include-remote corporate when=work
     "curl"]
 "#;
 
+/// `expression` with any space between two of its words made one. A string's own is left alone.
+fn spaced_once(expression: &str) -> String {
+    let mut spaced = String::new();
+    let mut quote = None;
+    let mut is_escaped = false;
+    for character in expression.chars() {
+        if quote.is_none() && character.is_whitespace() {
+            if !spaced.ends_with(' ') {
+                spaced.push(' ');
+            }
+            continue;
+        }
+        spaced.push(character);
+        match quote {
+            _ if is_escaped => is_escaped = false,
+            Some(_) if character == '\\' => is_escaped = true,
+            Some(open) if character == open => quote = None,
+            None if ['"', '\''].contains(&character) => quote = Some(character),
+            _ => {}
+        }
+    }
+    spaced
+}
+
+/// `document` with the space between the words of each `edit-config` expression made one, since a
+/// manifest keeps an expression as it is written.
+fn with_expressions_spaced_once(mut document: Document) -> Document {
+    let actions = match document.sections.get_mut("actions") {
+        Some(Value {
+            content: Content::List(actions),
+            ..
+        }) => &mut actions.items,
+        _ => return document,
+    };
+    for action in actions {
+        let Content::Table(action) = &mut action.content else {
+            continue;
+        };
+        let Some(Content::List(values)) = action.get_mut("values").map(|value| &mut value.content)
+        else {
+            continue;
+        };
+        for value in &mut values.items {
+            if let Content::Table(value) = &mut value.content
+                && let Some(expression) = value.get_mut("expression")
+                && let Content::String(expression) = &mut expression.content
+            {
+                *expression = spaced_once(expression);
+            }
+        }
+    }
+    document
+}
+
+#[test]
+fn only_space_between_the_words_of_an_expression_is_ignored() {
+    let shown = |argument: &str, expression: &str| {
+        built(&with_expressions_spaced_once(native(&format!(
+            "[actions]\n- run [a, {argument}]\n- edit-config ~/a.json {{\n  b = ${{{expression}}}\n}}\n"
+        ))))
+    };
+    let original = shown("'b c'", "[x,\n  'd e']");
+    assert_eq!(shown("'b c'", "[x,\n\t'd e']"), original);
+    for (argument, expression) in [
+        ("'bc'", "[x,\n  'd e']"),
+        ("'b  c'", "[x,\n  'd e']"),
+        ("\"b\\tc\"", "[x,\n  'd e']"),
+        ("'b c'", "[x,\n  'de']"),
+        ("'b c'", "[x,\n  'd  e']"),
+    ] {
+        assert_ne!(
+            shown(argument, expression),
+            original,
+            "{argument} {expression}"
+        );
+    }
+}
+
 #[test]
 fn a_line_with_the_wrong_indentation_is_refused_or_means_the_same() {
     let manifests = TWINS
         .iter()
         .map(|(_, _, conf)| addressed(conf))
         .chain([INDENTED.to_owned()]);
-    // An expression keeps the space between its words, which means nothing.
-    let unspaced = |shown: String| shown.replace("\\n", "").replace("\\t", "").replace(' ', "");
     let mut refused = 0;
     for text in manifests {
-        let expected = unspaced(built(&native(&text)));
+        let expected = built(&with_expressions_spaced_once(native(&text)));
         let lines: Vec<&str> = text.lines().collect();
         for (index, line) in lines.iter().enumerate() {
             for indent in ["", " ", "  ", "   ", "    ", "      ", "\t"] {
@@ -192,11 +268,11 @@ fn a_line_with_the_wrong_indentation_is_refused_or_means_the_same() {
                 let mut changed = lines.clone();
                 changed[index] = &line;
                 let changed = changed.join("\n");
-                match load(&changed) {
+                let document = Document::from_native(&changed).map(with_expressions_spaced_once);
+                match Manifest::of(&changed, document, ReadAs::Leaf) {
                     Ok(manifest) => {
-                        let manifest = unspaced(format!("{manifest:#?}"));
                         assert!(
-                            manifest == expected,
+                            format!("{manifest:#?}") == expected,
                             "line {}, `{line}`, reads as something else",
                             index + 1
                         );
