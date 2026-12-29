@@ -12,7 +12,7 @@ use crate::cli::InitArgs;
 use crate::commands::Session;
 use crate::error::Error;
 use crate::filesystem::paths;
-use crate::manifest::Manifest;
+use crate::manifest::file::{ManifestFile, ManifestFormat};
 use crate::output::Reporter;
 use crate::release::ReleaseBase;
 use crate::source::git;
@@ -92,15 +92,26 @@ pub(crate) fn run(args: &InitArgs, session: &Session<'_>) -> Result<(), Error> {
         });
     }
 
-    reporter.info("add files under files/ or bin/, then edit batfiles.toml");
+    reporter.info(&format!(
+        "add files under files/ or bin/, then edit {}",
+        STARTER_FORMAT.file_name()
+    ));
     Ok(())
 }
 
 /// Write the stubs a repository in `dir` lacks, leaving everything else as it is.
 fn add_stubs(dir: &Path, base: &ReleaseBase, reporter: &Reporter) -> Result<(), Error> {
-    let manifest = dir.join(Manifest::FILE_NAME);
-    if occupant(&manifest, SkeletonKind::File)? != Occupant::Matching {
-        return Err(InitError::NotARepository { path: manifest }.into());
+    let Some(manifest) = ManifestFile::find(dir)? else {
+        return Err(InitError::NotARepository {
+            directory: dir.to_path_buf(),
+        }
+        .into());
+    };
+    if occupant(&manifest.path, SkeletonKind::File)? != Occupant::Matching {
+        return Err(InitError::ManifestNotAFile {
+            path: manifest.path,
+        }
+        .into());
     }
     let stubs = Stub::ALL.map(SkeletonEntry::Stub);
     let missing = missing_from(dir, &stubs)?;
@@ -132,12 +143,15 @@ enum SkeletonEntry {
     Stub(Stub),
 }
 
+/// The format a new repository's manifest is in.
+const STARTER_FORMAT: ManifestFormat = ManifestFormat::Native;
+
 /// Initial repository entries in creation order. `remotes/` is created on materialization and
 /// excluded by `.gitignore`.
 const SKELETON: [SkeletonEntry; 6] = [
     SkeletonEntry::File {
-        name: Manifest::FILE_NAME,
-        content: BATFILES_TOML,
+        name: STARTER_FORMAT.file_name(),
+        content: STARTER_MANIFEST,
     },
     SkeletonEntry::File {
         name: GITIGNORE,
@@ -202,10 +216,12 @@ fn validate(
     dir: &Path,
     os_home: impl FnOnce() -> Result<PathBuf, Error>,
 ) -> Result<Vec<SkeletonEntry>, Error> {
-    // Refuse any existing manifest node, including a directory or broken symlink.
-    let manifest = dir.join(Manifest::FILE_NAME);
-    if paths::occupied(&manifest)? {
-        return Err(InitError::AlreadyInitialized { path: manifest }.into());
+    // Refuse any existing manifest node of either name, including a directory or broken symlink.
+    if let Some(manifest) = ManifestFile::find(dir)? {
+        return Err(InitError::AlreadyInitialized {
+            path: manifest.path,
+        }
+        .into());
     }
 
     if is_os_home(dir, os_home) {
@@ -360,17 +376,25 @@ fn ignores_remotes(document: &str) -> bool {
 /// write errors.
 #[derive(Debug, ThisError)]
 pub(crate) enum InitError {
-    /// Something named `batfiles.toml` is already here.
+    /// Something with a manifest's name is already here.
     #[error("{} already exists; this is already a batfiles repository", .path.display())]
     AlreadyInitialized { path: PathBuf },
 
     /// `--stubs` was given somewhere with no repository to add them to.
     #[error(
-        "{} is not a file; `init --stubs` adds the stubs to an existing batfiles repository, \
+        "{} has no {}; `init --stubs` adds the stubs to an existing batfiles repository, \
          and plain `init` creates one",
+        .directory.display(),
+        ManifestFormat::either_file()
+    )]
+    NotARepository { directory: PathBuf },
+
+    /// `--stubs` was given where something other than a file has the manifest's name.
+    #[error(
+        "{} is not a file; `init --stubs` adds the stubs to an existing batfiles repository",
         .path.display()
     )]
-    NotARepository { path: PathBuf },
+    ManifestNotAFile { path: PathBuf },
 
     /// The current directory is the invoking user's OS home.
     #[error(
@@ -399,41 +423,28 @@ pub(crate) enum InitError {
     },
 }
 
-/// An empty starter manifest with commented action and condition examples.
-const BATFILES_TOML: &str = r#"# Batfiles configuration.
+/// A starter manifest that declares nothing, with commented action and condition examples. Its
+/// sections are there, so that uncommenting an example is enough.
+const STARTER_MANIFEST: &str = r#"# Batfiles configuration.
 #
 # Uncomment and adjust the examples as you add files to this repository.
 
-# [vars]
-# profile = "personal"
+[vars]
+# profile: personal
 
-# [[actions]]
-# type = "symlink"
-# source = "files/zshrc"
-# dest = "~/.zshrc"
+[actions]
+# zshrc: symlink files/zshrc ~/.zshrc
 
 # Every direct child of `bin/`, linked into a directory on PATH.
-# [[actions]]
-# type = "symlink-dir"
-# source-dir = "bin"
-# dest-dir = "~/.local/bin"
+# bin: symlink-dir bin ~/.local/bin
 
 # A starting point batfiles writes once and then leaves alone.
-# [[actions]]
-# type = "copy"
-# source = "files/gitconfig"
-# dest = "~/.gitconfig"
+# gitconfig: copy files/gitconfig ~/.gitconfig
 
-# [[actions]]
-# type = "create-dir"
-# dest = "~/.config"
+# config: create-dir ~/.config
 
 # A condition decides whether an action applies to this machine.
-# [[actions]]
-# type = "symlink"
-# source = "files/gitconfig.work"
-# dest = "~/.gitconfig-work"
-# when = "profile == 'work'"
+# gitconfig-work: symlink files/gitconfig.work ~/.gitconfig-work when="profile == 'work'"
 "#;
 
 /// Initial `.gitignore` contents excluding generated remote materializations.
@@ -442,7 +453,7 @@ const GITIGNORE_CONTENT: &str = "/remotes/\n";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::ReadAs;
+    use crate::manifest::{Manifest, ReadAs};
 
     /// A stand-in OS home no temporary directory can equal.
     fn os_home() -> Result<PathBuf, Error> {
@@ -480,7 +491,7 @@ mod tests {
         let missing = validate(dir.path(), os_home).expect("valid");
         assert_eq!(
             names(&missing),
-            [Manifest::FILE_NAME, "bin", "install.sh", "install.ps1"]
+            ["batfiles.conf", "bin", "install.sh", "install.ps1"]
         );
     }
 
@@ -514,9 +525,12 @@ mod tests {
 
     #[test]
     fn a_manifest_of_any_kind_refuses_the_command() {
-        for directory in [false, true] {
+        for (format, directory) in ManifestFormat::ALL
+            .into_iter()
+            .flat_map(|format| [(format, false), (format, true)])
+        {
             let dir = temp();
-            let manifest = dir.path().join(Manifest::FILE_NAME);
+            let manifest = dir.path().join(format.file_name());
             if directory {
                 fs::create_dir(&manifest).expect("fixture");
             } else {
@@ -528,7 +542,7 @@ mod tests {
                 matches!(error, Error::Init(InitError::AlreadyInitialized { .. })),
                 "unexpected error: {error}"
             );
-            assert!(error.to_string().contains(Manifest::FILE_NAME), "{error}");
+            assert!(error.to_string().contains(format.file_name()), "{error}");
         }
     }
 
@@ -603,12 +617,12 @@ mod tests {
     fn the_report_marks_directories_and_lists_only_new_paths() {
         let created = [
             SkeletonEntry::File {
-                name: Manifest::FILE_NAME,
+                name: STARTER_FORMAT.file_name(),
                 content: "",
             },
             SkeletonEntry::Directory { name: "bin" },
         ];
-        assert_eq!(created_line(&created), "created batfiles.toml, bin/");
+        assert_eq!(created_line(&created), "created batfiles.conf, bin/");
     }
 
     #[test]
@@ -632,11 +646,35 @@ mod tests {
 
     #[test]
     fn the_starter_manifest_declares_nothing_at_all() {
-        let manifest: Manifest = Manifest::parse(BATFILES_TOML, ReadAs::Leaf)
+        let manifest = Manifest::parse(STARTER_MANIFEST, STARTER_FORMAT, ReadAs::Leaf)
             .expect("the starter manifest should parse");
         assert!(manifest.actions.is_empty());
         assert!(manifest.remotes.is_empty());
         assert!(manifest.vars.is_empty());
+    }
+
+    #[test]
+    fn every_example_in_the_starter_manifest_works_once_uncommented() {
+        let is_example = |line: &str| {
+            line.split_once(": ")
+                .is_some_and(|(id, _)| !id.contains(' '))
+        };
+        let mut examples = 0;
+        let uncommented: Vec<&str> = STARTER_MANIFEST
+            .lines()
+            .map(|line| match line.strip_prefix("# ") {
+                Some(example) if is_example(example) => {
+                    examples += 1;
+                    example
+                }
+                _ => line,
+            })
+            .collect();
+        let manifest = Manifest::parse(&uncommented.join("\n"), STARTER_FORMAT, ReadAs::Leaf)
+            .expect("the examples should parse");
+        assert_eq!(manifest.actions.len(), 5);
+        assert_eq!(manifest.vars.len(), 1);
+        assert_eq!(examples, 6);
     }
 
     #[test]

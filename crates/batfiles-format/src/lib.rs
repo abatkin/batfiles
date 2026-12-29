@@ -17,5 +17,5 @@ mod toml;
 
 pub use document::{Comments, Content, Data, Document, Entry, Line, List, Table, Value};
 pub use path::{FieldPath, Part, Step};
-pub use read::ReadError;
+pub use read::{Problem, ReadError};
 pub use syntax::SyntaxError;

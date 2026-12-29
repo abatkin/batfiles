@@ -53,8 +53,9 @@ warn and are dropped. Once cloned, the repository is kept on any later failure:
 
 - An unresolved `--ref` fails before manifest loading and leaves the default
   branch checked out. Correct it with Git, then run `sync --bootstrap`.
-- A missing `batfiles.toml` fails before bootstrap, identifying the clone as a
-  Git repository that is not a batfiles repository.
+- A missing [manifest](../repoformat.md#repository-layout) fails before bootstrap,
+  identifying the clone as a Git repository that is not a batfiles repository. A
+  clone with both manifest files fails too, naming them.
 - A synchronization failure leaves both the clone and written bootstrap state
   in place. Fix the cause and retry with `sync`.
 

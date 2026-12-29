@@ -711,7 +711,10 @@ mod tests {
         let host =
             HostNamespaces::capture(&Environment::from_pairs(std::iter::empty::<(&str, &str)>()));
         let scope = VarScope::layered(
-            BTreeMap::from([(arch, VarValue::Static("aarch64".to_owned()))]),
+            crate::vars::scope::ManifestVars::leaf(BTreeMap::from([(
+                arch,
+                VarValue::Static("aarch64".to_owned()),
+            )])),
             BTreeMap::new(),
             BTreeMap::new(),
             &[],

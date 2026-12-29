@@ -277,6 +277,7 @@ pub(crate) enum CommandSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::file::ManifestFormat;
     use crate::manifest::{Manifest, ReadAs};
     use std::collections::BTreeMap;
 
@@ -286,7 +287,7 @@ mod tests {
     fn parse(document: &str) -> Result<Vars, String> {
         let document: toml::Table = toml::from_str(document).expect("valid TOML");
         let manifest = toml::Table::from_iter([("vars".to_owned(), document.into())]);
-        Manifest::parse(&manifest.to_string(), ReadAs::Leaf)
+        Manifest::parse(&manifest.to_string(), ManifestFormat::Toml, ReadAs::Leaf)
             .map(|manifest| manifest.vars)
             .map_err(|error| error.to_string())
     }

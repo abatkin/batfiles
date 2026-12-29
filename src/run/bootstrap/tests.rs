@@ -54,9 +54,13 @@ fn decisions(bootstrap: &BootstrapDecisions) -> Vec<String> {
 
 /// Parse the `[default-disabled]` section from a complete manifest.
 fn candidates(manifest: &str) -> DefaultDisabled {
-    crate::manifest::Manifest::parse(manifest, crate::manifest::ReadAs::Leaf)
-        .expect("valid candidates")
-        .default_disabled
+    crate::manifest::Manifest::parse(
+        manifest,
+        crate::manifest::file::ManifestFormat::Toml,
+        crate::manifest::ReadAs::Leaf,
+    )
+    .expect("valid candidates")
+    .default_disabled
 }
 
 /// A machine whose machine roots are a fresh temporary directory.
@@ -98,7 +102,7 @@ fn adopt_in(
         .collect();
     let host = HostNamespaces::capture(&env([]));
     let variables = VarScope::layered(
-        values,
+        crate::vars::scope::ManifestVars::leaf(values),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],

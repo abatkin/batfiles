@@ -42,7 +42,7 @@ command that warns about `allow-commands` needs that permission on its remote.
 
 ## Batfiles selected the wrong repository
 
-Run from the directory containing `batfiles.toml`, or provide
+Run from the directory containing the manifest, or provide
 `--batfiles-dir /path/to/dotfiles`. Discovery does not walk up from subdirectories.
 `BATFILES_DIR`, if set, takes priority over discovery. `-v` shows the roots used.
 See [locations](../environment.md#location-selection).

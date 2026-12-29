@@ -4,6 +4,9 @@
 //! The manifest types of the `batfiles` package decide which records are valid. A test there
 //! holds these descriptions to those types.
 
+use crate::document::{Content, Document};
+use crate::path::{FieldPath, Step};
+
 /// The section that holds plain TOML, which a document keeps as text.
 pub(crate) const DATA: &str = "data";
 
@@ -34,6 +37,39 @@ impl RecordType {
     /// The fields written as `key=value`, in any order.
     pub fn attributes(&self) -> impl Iterator<Item = &'static Field> {
         self.attributes.iter().copied().flatten()
+    }
+}
+
+/// The record of `document` that `path` is in or leads to, as the number of its steps that lead
+/// there, and what the record is written with. None outside any record, in `[data]`, and in a
+/// record whose type is missing or unknown.
+pub fn record_at(document: &Document, path: &FieldPath) -> Option<(usize, &'static RecordType)> {
+    let steps = path.steps();
+    let typed = |types: &'static [RecordType]| {
+        let record = FieldPath::from(steps.get(..2)?.to_vec());
+        let Content::String(name) = &document.get(&record.key("type"))?.content else {
+            return None;
+        };
+        types.iter().find(|shape| shape.name == name)
+    };
+    let (Step::Key(section), Some(second)) = (steps.first()?, steps.get(1)) else {
+        return None;
+    };
+    match (section.as_str(), second) {
+        ("actions", _) => Some((2, typed(ACTIONS)?)),
+        ("remotes", _) => Some((2, typed(REMOTES)?)),
+        ("forges", _) => Some((2, &FORGE)),
+        ("vars", _) => match steps.get(2..4) {
+            Some([Step::Key(cases), Step::Index(_)]) if VARIABLE.block == Some(cases) => {
+                Some((4, &CASE))
+            }
+            _ => Some((2, &VARIABLE)),
+        },
+        ("default-disabled", Step::Key(list)) if steps.len() > 2 => {
+            let (_, shape) = CANDIDATES.iter().find(|(name, _)| name == list)?;
+            Some((3, shape))
+        }
+        _ => None,
     }
 }
 

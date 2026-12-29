@@ -35,7 +35,7 @@ fn native(text: &str) -> Document {
 }
 
 fn load(text: &str) -> Result<Manifest, LoadError> {
-    Manifest::of(text, Document::from_native(text), ReadAs::Leaf)
+    Manifest::parse(text, ManifestFormat::Native, ReadAs::Leaf)
 }
 
 #[test]
@@ -278,7 +278,7 @@ fn a_line_with_the_wrong_indentation_is_refused_or_means_the_same() {
                 changed[index] = &line;
                 let changed = changed.join("\n");
                 let document = Document::from_native(&changed).map(with_expressions_unindented);
-                match Manifest::of(&changed, document, ReadAs::Leaf) {
+                match Manifest::of(&changed, document, ManifestFormat::Toml, ReadAs::Leaf) {
                     Ok(manifest) => {
                         assert!(
                             format!("{manifest:#?}") == expected,
@@ -312,7 +312,7 @@ fn a_bad_value_or_repeated_key_is_located_where_it_is_written() {
     for (text, message, location) in [
         (
             "[actions]\n- fetch-file https://e.example/é ~/a executable=yes\n",
-            "invalid type: string \"yes\", expected a boolean",
+            "`executable` must be `true` or `false`, not `yes`",
             "at line 2, column 49\n",
         ),
         (
@@ -337,7 +337,7 @@ fn a_bad_value_or_repeated_key_is_located_where_it_is_written() {
         ),
         (
             "[actions]\n- symlink a ~/a colour=red\n",
-            "unknown field `colour`",
+            "unknown attribute `colour`: `symlink` takes `group`",
             "at line 2, column 17\n",
         ),
         (
@@ -357,7 +357,7 @@ fn a_bad_value_or_repeated_key_is_located_where_it_is_written() {
         ),
         (
             "[remotes]\na: file release.tag=v1\n",
-            "missing field `repo`",
+            "`release.repo` is missing",
             "at line 2, column 9\n",
         ),
     ] {
@@ -581,6 +581,100 @@ fn records_are_described_as_the_manifest_types_read_them() {
             }
         }
     }
+}
+
+/// A native record of each type the format package describes, as the text that comes before its
+/// values and the text that comes after its attributes.
+fn native_records() -> Vec<(&'static RecordType, String, &'static str)> {
+    let block = |shape: &RecordType| match shape.block {
+        Some("values") => " {\n  a = 1\n}",
+        _ => "",
+    };
+    let actions = records::ACTIONS.iter().map(|shape| {
+        let start = format!("[remotes]\na: git a\n\n[actions]\na: {}", shape.name);
+        (shape, start, block(shape))
+    });
+    let remotes = records::REMOTES
+        .iter()
+        .map(|shape| (shape, format!("[remotes]\na: {}", shape.name), ""));
+    let candidates = CANDIDATES
+        .iter()
+        .map(|(_, shape)| (shape, format!("[default-disabled]\n{}", shape.name), ""));
+    actions
+        .chain(remotes)
+        .chain(candidates)
+        .chain([
+            (&FORGE, "[forges]\na:".to_owned(), ""),
+            (&VARIABLE, "[vars]\na:".to_owned(), ""),
+            (&CASE, "[vars]\na: {\n ".to_owned(), "\n}"),
+        ])
+        .collect()
+}
+
+#[test]
+fn a_bad_value_is_refused_in_the_native_formats_own_terms() {
+    /// What only a TOML manifest's author writes, or only the implementation knows.
+    const FOREIGN: [&str; 9] = [
+        "TOML",
+        " table",
+        "`type`",
+        " map",
+        "sequence",
+        "integer",
+        "string \"",
+        "variant",
+        "= {",
+    ];
+    let wrong = [
+        "3", "1.5", "true", "nope", "''", "'a b'", "[]", "[a, 3]", "[[a]]",
+    ];
+    let mut refusals = 0;
+    for (shape, start, end) in native_records() {
+        let mut check = |values: &[&str]| {
+            let text = format!("{start} {}{end}\n", values.join(" "));
+            let Err(error) = load(&text) else {
+                return;
+            };
+            refusals += 1;
+            let shown = error.in_file(Path::new("m"));
+            let (message, _) = shown.split_once("\nat line ").expect("a location");
+            for foreign in FOREIGN {
+                assert!(!message.contains(foreign), "{text}\n{message}");
+            }
+        };
+        let positional: Vec<&str> = shape.positional.iter().map(|_| "a").collect();
+        for position in 0..positional.len() {
+            for value in wrong {
+                let mut values = positional.clone();
+                values[position] = value;
+                check(&values);
+            }
+            check(&positional[..position]);
+        }
+        let is_alternative = [VARIABLE.name, CASE.name].contains(&shape.name);
+        for field in shape.attributes() {
+            let keys = [field.name.to_owned(), format!("{}.nope", field.name)];
+            let inner = field.fields.iter();
+            let inner = inner.map(|inner| format!("{}.{}", field.name, inner.name));
+            for key in keys.into_iter().chain(inner) {
+                for value in wrong {
+                    let attribute = format!("{key}={value}");
+                    let command = match is_alternative && field.name != "command" {
+                        true => "command=a",
+                        false => "",
+                    };
+                    let mut values = match is_alternative {
+                        true => vec![command],
+                        false => positional.clone(),
+                    };
+                    values.push(&attribute);
+                    check(&values);
+                }
+            }
+        }
+        check(&[positional.as_slice(), &["nope=1"]].concat());
+    }
+    assert!(refusals > 500, "{refusals}");
 }
 
 #[test]

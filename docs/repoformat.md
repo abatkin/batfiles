@@ -9,7 +9,20 @@ Manifest syntax and action fields. Start with the [README example](https://githu
 
 ## Repository layout
 
-A repository is an ordinary file tree with `batfiles.toml` at its root.
+A repository is an ordinary file tree with a manifest at its root, in either of
+two formats:
+
+| File | Format |
+| --- | --- |
+| `batfiles.conf` | Native: one line per record, as [`init`](commands/init.md#init) writes it |
+| `batfiles.toml` | TOML, as the references show it |
+
+Both hold the same data and work the same way, here and in an included
+repository. A repository has exactly one of them. One with both is refused,
+naming both files, before either is read; anything with the name counts, a
+directory or a broken symlink included. Which file is there decides the format,
+so neither is a fallback for the other.
+
 Other files matter only when an action references them. Batfiles owns generated
 `remotes/`; add it to `.gitignore`.
 
@@ -25,17 +38,18 @@ when its inclusion opens, after the leaf's variables have resolved.
 
 - Missing or unreadable manifests fail the command. Missing [state files](state.md)
   are instead empty documents.
-- Malformed TOML, unknown record fields, invalid value shapes, and cross-record
+- Malformed syntax, unknown record fields, invalid value shapes, and cross-record
   violations such as duplicate IDs are load errors, and the file is left
   untouched. Action diagnostics use one-based positions in the manifest;
   default-disabled candidates are named by kind and address, such as
   ``default-disabled group `gui` ``.
-- A load error names the file, line, and column: those of the field or list item
-  that is wrong, or of the record that lacks a required field. For fields that
-  conflict, or an ID or key used twice, they are those of the later one in the
-  file, and the error adds the line and column of the first. For a repeated key,
-  the first is left out if another syntax error makes it uncertain. Lines and
-  columns count from 1, and columns count characters.
+- A load error is worded for the manifest's own format, and names the file,
+  line, and column: those of the field or list item that is wrong, or of the
+  record that lacks a required field. For fields that conflict, or an ID or key
+  used twice, they are those of the later one in the file, and the error adds
+  the line and column of the first. For a repeated key, the first is left out if
+  another syntax error makes it uncertain. Lines and columns count from 1, and
+  columns count characters.
 - A load error also quotes the line it points to, values included.
 - Diagnostics may quote any part of a manifest, including URLs, commands, literal
   environment values, and comments. Keep secrets out of the manifest. For private

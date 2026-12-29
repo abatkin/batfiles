@@ -99,14 +99,16 @@ fn decided_with(
     let empty = Environment::from_pairs(std::iter::empty::<(&str, &str)>());
     let host = HostNamespaces::capture(&empty);
     let variables = VarScope::layered(
-        vars.iter()
-            .map(|(name, value)| {
-                (
-                    VarName::try_from((*name).to_owned()).expect("valid name"),
-                    crate::vars::scope::VarValue::Static((*value).to_owned()),
-                )
-            })
-            .collect(),
+        crate::vars::scope::ManifestVars::leaf(
+            vars.iter()
+                .map(|(name, value)| {
+                    (
+                        VarName::try_from((*name).to_owned()).expect("valid name"),
+                        crate::vars::scope::VarValue::Static((*value).to_owned()),
+                    )
+                })
+                .collect(),
+        ),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
@@ -624,10 +626,10 @@ fn entry_disposition(
     let empty = Environment::from_pairs(std::iter::empty::<(&str, &str)>());
     let host = HostNamespaces::capture(&empty);
     let variables = VarScope::layered(
-        BTreeMap::from([(
+        crate::vars::scope::ManifestVars::leaf(BTreeMap::from([(
             VarName::try_from("work".to_owned()).expect("valid name"),
             crate::vars::scope::VarValue::Static("false".to_owned()),
-        )]),
+        )])),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],

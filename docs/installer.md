@@ -175,9 +175,10 @@ does for the installer.
 Run, the stub:
 
 1. Finds its own directory from `$0`, and refuses — printing the `clone`
-   one-liner — when `$0` is not a file or there is no `batfiles.toml` beside
-   it. That is what happens when the stub is piped into `sh` instead of run
-   from a checkout.
+   one-liner — when `$0` is not a file or there is no `batfiles.conf` or
+   `batfiles.toml` beside it. That is what happens when the stub is piped into
+   `sh` instead of run from a checkout. With both beside it, it names both and
+   stops, since a repository [has one manifest](repoformat.md#repository-layout).
 2. Looks for a binary among the installer's
    [candidates](#resolving-a-binary), taking the first that reports
    `batfiles <version>` in the [version grammar](https://github.com/abatkin/batfiles/blob/main/docs/contributing/distribution.md#versions).
@@ -222,11 +223,11 @@ $BatfilesVersion = if ($env:BATFILES_VERSION) { $env:BATFILES_VERSION } else { '
 A pin is written in the second line's `''`. Run, it follows the steps above with
 the [Windows installer](#on-windows)'s candidates: it finds its directory from
 `$PSScriptRoot`, refusing with the `clone` one-liner when it is not run from a
-file beside a `batfiles.toml`; fetches `install.ps1` and runs it as a
-scriptblock with the `sync` command as its arguments; and exits with batfiles'
-status. The text it shares with the Windows installer is checked the same way.
-A machine whose execution policy refuses local scripts runs it as `pwsh
--ExecutionPolicy Bypass -File .\install.ps1`.
+file beside a manifest, and stopping when it is beside both; fetches
+`install.ps1` and runs it as a scriptblock with the `sync` command as its
+arguments; and exits with batfiles' status. The text it shares with the Windows
+installer is checked the same way. A machine whose execution policy refuses
+local scripts runs it as `pwsh -ExecutionPolicy Bypass -File .\install.ps1`.
 
 ### Stability
 

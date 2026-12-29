@@ -12,7 +12,7 @@ such as `--batfiles-dir` have no effect.
 | `--no-git-init` | Skip `git init`; it is also skipped automatically inside a Git repository |
 | `--stubs` | Add only missing installer stubs to an existing repository |
 
-The layout is created in this order: `batfiles.toml`, `.gitignore`, `bin/`,
+The layout is created in this order: `batfiles.conf`, `.gitignore`, `bin/`,
 `files/`, executable [`install.sh`](../installer.md#leaf-stub), and
 [`install.ps1`](../installer.md#the-windows-stub), on every platform. The
 starter manifest has only commented samples and installs nothing. The
@@ -22,7 +22,7 @@ before anything is created.
 
 Before writing, `init` refuses:
 
-- Anything already named `batfiles.toml`.
+- Anything already named `batfiles.conf` or `batfiles.toml`.
 - The invoking user's OS home directory, regardless of `--home-dir`. An
   undeterminable home does not fail this check.
 - A layout path of the wrong filesystem kind. Symlinks are classified by their
@@ -36,11 +36,12 @@ any layout already created remains.
 
 ## Adding the stubs to a repository
 
-`init --stubs` requires a `batfiles.toml` file in the current directory. It
-writes only missing stubs, creates no other layout, and runs no Git. It cannot
-be combined with `--no-git-init`. Existing stubs follow the rules above; a wrong
-node kind refuses the command before writing. Output names the stubs created,
-or reports that all were already present.
+`init --stubs` requires a [manifest](../repoformat.md#repository-layout) of
+either format in the current directory, as a file, and refuses a directory with
+both. It writes only missing stubs, creates no other layout, and runs no Git. It
+cannot be combined with `--no-git-init`. Existing stubs follow the rules above;
+a wrong node kind refuses the command before writing. Output names the stubs
+created, or reports that all were already present.
 
 See [global options](../cmdline.md#global-options) and
 [output conventions](../cmdline.md#output-streams).

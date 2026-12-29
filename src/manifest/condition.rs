@@ -24,6 +24,7 @@ use simple_expressions::types::reference::{Accessor, Reference};
 use simple_expressions::types::value::Value;
 
 use crate::env::Environment;
+use crate::manifest::file::ManifestFormat;
 use crate::output::{Reporter, quoted_value};
 use crate::vars::scope::{NoValue, VarScope};
 
@@ -476,6 +477,11 @@ impl<'a> Bindings<'a> {
         self.reads.borrow().clone()
     }
 
+    /// The format of the leaf's manifest, or `None` if this evaluation leaves it out.
+    pub(super) fn leaf_manifest(&self) -> Option<ManifestFormat> {
+        self.scope.leaf_manifest()
+    }
+
     /// Classify an evaluator error raised against these bindings: a bare name that is declared
     /// but has no value is [`EvalError::NoValue`], not [`EvalError::Undeclared`].
     pub(super) fn eval_error(&self, error: &ExpressionError) -> EvalError {
@@ -485,7 +491,10 @@ impl<'a> Bindings<'a> {
                     name: name.clone(),
                     reason,
                 },
-                None => EvalError::Undeclared { name: name.clone() },
+                None => EvalError::Undeclared {
+                    name: name.clone(),
+                    leaf: self.leaf_manifest(),
+                },
             },
             _ => EvalError::from_expression(error),
         }
@@ -629,8 +638,12 @@ fn eval(condition: &Condition, bindings: &Bindings<'_>) -> Result<bool, EvalErro
 /// [`Gate::evaluation_failure_reason`] adds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EvalError {
-    /// A bare identifier that no layer declares.
-    Undeclared { name: String },
+    /// A bare identifier that no layer declares. The leaf's manifest, in the format `leaf`, could
+    /// declare it, unless this evaluation leaves that manifest out.
+    Undeclared {
+        name: String,
+        leaf: Option<ManifestFormat>,
+    },
     /// A bare identifier whose winning declaration has no value, and why: a reason that names
     /// variables, never values.
     NoValue { name: String, reason: NoValue },
@@ -643,12 +656,12 @@ pub(crate) enum EvalError {
 }
 
 impl EvalError {
-    /// Classify an evaluator error. A key, index, or operand computed at run time may come
-    /// from a variable or the host environment, so the message never carries one.
+    /// Describe an evaluator error other than an unresolved name, which only
+    /// [`Bindings::eval_error`] can classify. A key, index, or operand computed at run time may
+    /// come from a variable or the host environment, so the message never carries one.
     fn from_expression(error: &ExpressionError) -> Self {
         let kind = error.kind();
         let message = match kind {
-            ErrorKind::ResolveFailed(name) => return Self::Undeclared { name: name.clone() },
             // Batfiles and the evaluator build these from fixed text.
             ErrorKind::Custom(message) => message.clone(),
             // An entry of a dictionary, unlike one of a namespace, is not a member.
@@ -689,12 +702,25 @@ impl fmt::Display for EvalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             // Identifier syntax excludes characters that would need diagnostic escaping.
-            Self::Undeclared { name } => write!(
-                f,
-                "`{name}` is not declared. Add `{name} = \"false\"` to [vars] in batfiles.toml, \
-                 run `batfiles vars set {name} <value>`, or write `vars.{name}` if the variable \
-                 is meant to be optional"
-            ),
+            Self::Undeclared { name, leaf } => {
+                write!(f, "`{name}` is not declared. ")?;
+                match leaf {
+                    Some(format) => {
+                        let declaration = match format {
+                            ManifestFormat::Native => format!("{name}: false"),
+                            ManifestFormat::Toml => format!("{name} = \"false\""),
+                        };
+                        let file = format.file_name();
+                        write!(f, "Add `{declaration}` to [vars] in {file}, run")?;
+                    }
+                    None => f.write_str("Run")?,
+                }
+                write!(
+                    f,
+                    " `batfiles vars set {name} <value>`, or write `vars.{name}` if the variable is \
+                     meant to be optional"
+                )
+            }
             Self::NoValue { name, reason } => write!(
                 f,
                 "`{name}` has no value ({reason}); write `vars.{name}` to read it as empty"

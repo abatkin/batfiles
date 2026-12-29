@@ -39,8 +39,15 @@ fn scope(vars: &[(&str, &str)], host: &HostNamespaces) -> Rc<VarScope> {
         .collect();
     let data = toml::from_str(DATA).expect("valid data");
     let data = ScopeData::leaf(&data, &toml::from_str("").expect("no data"));
-    VarScope::layered(manifest, BTreeMap::new(), BTreeMap::new(), &[], data, host)
-        .expect("no cycle")
+    VarScope::layered(
+        crate::vars::scope::ManifestVars::leaf(manifest),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        &[],
+        data,
+        host,
+    )
+    .expect("no cycle")
 }
 
 fn host() -> HostNamespaces {

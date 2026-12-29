@@ -3,6 +3,7 @@ use crate::env::Environment;
 use crate::manifest::actions::Action;
 use crate::manifest::condition::Bindings;
 use crate::manifest::condition::HostNamespaces;
+use crate::manifest::file::ManifestFormat;
 use crate::manifest::item::ItemId;
 use crate::manifest::template::EnvAccess;
 use crate::manifest::template::file::FileTemplate;
@@ -10,7 +11,6 @@ use crate::manifest::{Manifest, ReadAs};
 use crate::vars::data::ScopeData;
 use crate::vars::name::VarName;
 use crate::vars::scope::{VarScope, VarValue};
-use batfiles_format::Document;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
@@ -41,8 +41,15 @@ fn scope(profile: &str, host: &HostNamespaces) -> Rc<VarScope> {
     ]);
     let data = toml::from_str(DATA).expect("valid data");
     let data = ScopeData::leaf(&data, &toml::from_str("").expect("no data"));
-    VarScope::layered(manifest, BTreeMap::new(), BTreeMap::new(), &[], data, host)
-        .expect("no cycle")
+    VarScope::layered(
+        crate::vars::scope::ManifestVars::leaf(manifest),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        &[],
+        data,
+        host,
+    )
+    .expect("no cycle")
 }
 
 fn evaluate_as(source: &str, profile: &str, env: EnvAccess<'_>) -> Result<DataValue, String> {
@@ -206,7 +213,7 @@ fn a_denied_environment_is_refused_only_when_it_is_read() {
 /// The value of the expression that a native manifest assigns as `${source}`.
 fn evaluated_from_native(source: &str) -> DataValue {
     let text = format!("[actions]\nedit-config ~/x.json {{\n  items = ${{{source}}}\n}}\n");
-    let manifest = Manifest::of(&text, Document::from_native(&text), ReadAs::Leaf)
+    let manifest = Manifest::parse(&text, ManifestFormat::Native, ReadAs::Leaf)
         .unwrap_or_else(|error| panic!("{source}: {error}"));
     let [Action::EditConfig(action)] = &manifest.actions[..] else {
         panic!("{source}: not one edit-config");

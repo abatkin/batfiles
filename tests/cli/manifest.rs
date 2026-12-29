@@ -6,15 +6,18 @@ use std::fs;
 use crate::support::*;
 
 #[test]
-fn a_repository_without_a_manifest_fails_and_names_the_file() {
+fn a_repository_without_a_manifest_fails_and_names_both_files() {
     let tree = Tree::new();
     fs::remove_file(tree.manifest()).expect("the fixture manifest");
 
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
     let stderr = stderr_of(&assertion);
     assert!(
-        stderr.contains(&display(&tree.manifest())),
-        "the missing file was not named:\n{stderr}"
+        stderr.contains(&format!(
+            "{} has no batfiles.conf or batfiles.toml",
+            display(&tree.path("repo"))
+        )),
+        "the missing files were not named:\n{stderr}"
     );
 }
 

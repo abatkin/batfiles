@@ -153,6 +153,19 @@ impl Document {
         (!matches!(value.content, Content::Data(_))).then_some(value)
     }
 
+    /// The value at `path`, or None if nothing is there.
+    pub fn get(&self, path: &FieldPath) -> Option<&Value> {
+        let (first, rest) = path.steps().split_first()?;
+        let Step::Key(section) = first else {
+            return None;
+        };
+        rest.iter()
+            .try_fold(self.sections.get(section)?, |value, step| match step {
+                Step::Key(key) => value.content.as_table()?.get(key),
+                Step::Index(index) => value.content.as_list()?.items.get(*index),
+            })
+    }
+
     /// Where `part` of the field at `path` was read from, as a byte range of the text. A field
     /// that is not there is located at the nearest record that would hold it, and one with no
     /// place of its own at the start.

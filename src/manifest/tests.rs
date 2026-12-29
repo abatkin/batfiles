@@ -1,4 +1,5 @@
 use std::fmt::Write as _;
+use std::path::Path;
 
 use batfiles_format::{Comments, Content, Line, List, Table, Value};
 
@@ -20,9 +21,10 @@ fn document(text: &str) -> Document {
     Document::from_toml(text).unwrap_or_else(|error| panic!("{}\n{text}", error.message))
 }
 
-/// What `document` declares, for comparison.
+/// What `document` declares, for comparison. It is taken as TOML whatever it was read from, since
+/// the format changes only messages.
 fn built(document: &Document) -> String {
-    match Manifest::from_document(document, ReadAs::Leaf) {
+    match Manifest::from_document(document, ManifestFormat::Toml, ReadAs::Leaf) {
         Ok(manifest) => format!("{manifest:#?}"),
         Err(Refusal::Schema(error)) => panic!("{error}"),
         Err(Refusal::Invalid(error)) => panic!("{error}"),
@@ -232,14 +234,15 @@ fn an_assignment_with_two_sources_is_kept_by_the_document_and_refused_by_the_man
         "action 1: the assignment to `[\"a\"]` must have exactly one of `value`, `expression`, and \
          `template`; it has `value` and `template` at 4:38 first 4:27"
     );
-    let error = Manifest::parse(&written, ReadAs::Leaf).expect_err("two sources");
+    let error =
+        Manifest::parse(&written, ManifestFormat::Toml, ReadAs::Leaf).expect_err("two sources");
     assert!(error.to_string().contains("it has `value` and `template`"));
 }
 
 /// Why `text` is refused as a leaf manifest, and where: `<message> at L:C`, then
 /// ` first L:C` for a conflict.
 fn located(text: &str) -> String {
-    let error = Manifest::parse(text, ReadAs::Leaf).expect_err(text);
+    let error = Manifest::parse(text, ManifestFormat::Toml, ReadAs::Leaf).expect_err(text);
     let shown = error.in_file(Path::new("m"));
     let (_, rest) = shown.split_once("at line ").expect("a place");
     let place = rest.split('\n').next().expect("a line");

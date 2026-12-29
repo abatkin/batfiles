@@ -20,6 +20,7 @@ use crate::manifest::assignment::{Assignment, ConfigFormat};
 use crate::manifest::condition::{Condition, Gate};
 use crate::manifest::data::DataTable;
 use crate::manifest::entry_filter::GlobFilter;
+use crate::manifest::file::ManifestFormat;
 use crate::manifest::item::{ItemAddress, ItemId, ItemIdList};
 use crate::manifest::repo_path::RepoPath;
 use crate::manifest::template::TemplateString;
@@ -453,6 +454,10 @@ pub(crate) struct EditConfigAction {
     pub format: Option<ConfigFormat>,
     /// The values to assign. Never empty once validated, and no two paths overlap.
     pub values: Vec<Assignment>,
+    /// The format of the manifest that declares the action, so that messages name an assignment
+    /// as it is written there. Set once the manifest is read.
+    #[serde(skip)]
+    pub written_in: ManifestFormat,
     /// When to compare the destination with the values. `missing` assigns only the paths that
     /// have no value yet.
     #[serde(default = "Trigger::always")]

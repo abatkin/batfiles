@@ -24,10 +24,11 @@ pub(crate) use self::resolve::{
 use self::resolve::{Capture, Limits, PendingDeclaration, resolve};
 use crate::error::Error;
 use crate::location::MachineRoots;
+use crate::manifest::Manifest;
 use crate::manifest::check::ValueRule;
 use crate::manifest::condition::{Bindings, HostNamespaces};
+use crate::manifest::file::ManifestFormat;
 use crate::manifest::item::ItemId;
-use crate::manifest::remote::Remote;
 use crate::manifest::remote::Tree;
 use crate::manifest::template::{EnvAccess, TemplateString};
 use crate::manifest::trigger::RunCommand;
@@ -52,6 +53,8 @@ pub(crate) struct DynamicVarResolver {
 struct Settings {
     path: PathBuf,
     policy: CachePolicy,
+    /// The format of the leaf's manifest, which says what a remote may do.
+    leaf: ManifestFormat,
     /// The remotes whose command declarations may run.
     allowed: BTreeSet<ItemId>,
     reporter: Reporter,
@@ -213,19 +216,21 @@ impl PartialEq for DynamicDeclaration {
 impl Eq for DynamicDeclaration {}
 
 impl DynamicVarResolver {
-    /// Create a resolver that treats cache entries by `policy`. The leaf's `remotes` decide which
-    /// remotes may run dynamic commands.
+    /// Create a resolver that treats cache entries by `policy`. The remotes the leaf's manifest
+    /// `leaf` declares decide which may run dynamic commands.
     pub fn new(
         state: &MachineRoots,
         policy: CachePolicy,
-        remotes: &BTreeMap<ItemId, Remote>,
+        leaf: &Manifest,
         reporter: &Reporter,
     ) -> Rc<Self> {
         Rc::new(Self {
             settings: Settings {
                 path: state.dynamic_vars_cache_path(),
                 policy,
-                allowed: remotes
+                leaf: leaf.format,
+                allowed: leaf
+                    .remotes
                     .iter()
                     .filter(|(_, remote)| remote.allows_dynamic_vars())
                     .map(|(id, _)| id.clone())
@@ -284,6 +289,7 @@ impl DynamicVarResolver {
                                         Some(remote) => Payload::Refused {
                                             declaration: declaration(spec),
                                             remote: remote.clone(),
+                                            leaf: self.settings.leaf,
                                         },
                                         None => Payload::Dynamic(declaration(spec)),
                                     },
@@ -315,8 +321,9 @@ impl DynamicVarResolver {
             1,
             &format!(
                 "remote `{remote}` is not allowed to run dynamic-variable commands, so it \
-                 does not declare {}; set `allow-dynamic-vars = true` on it to run them",
-                unrun.join(", ")
+                 does not declare {}; set `{}` on it to run them",
+                unrun.join(", "),
+                self.settings.leaf.enabled("allow-dynamic-vars")
             ),
         );
     }

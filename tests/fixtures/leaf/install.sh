@@ -77,6 +77,11 @@ fetch() {
     fi
 }
 
+# Whether anything is at $1, a broken symlink included.
+present() {
+    [ -e "$1" ] || [ -L "$1" ]
+}
+
 main() {
     # This file's directory, which must be a checkout: piped into sh, $0 is the
     # shell rather than this file.
@@ -84,11 +89,14 @@ main() {
     */*) dir=${0%/*} ;;
     *) dir=. ;;
     esac
-    if [ ! -f "$0" ] || [ ! -f "$dir/batfiles.toml" ]; then
+    if [ ! -f "$0" ] || { [ ! -f "$dir/batfiles.conf" ] && [ ! -f "$dir/batfiles.toml" ]; }; then
         say "this runs from a checkout of a batfiles repository; to set up a machine without one, run:"
         fail "curl -fsSL $BATFILES_BASE/latest/download/install.sh | sh -s -- clone <repository-url>"
     fi
     dir=$(cd "$dir" && pwd) || fail "cannot enter $dir"
+    if present "$dir/batfiles.conf" && present "$dir/batfiles.toml"; then
+        fail "$dir has both batfiles.conf and batfiles.toml; a repository has one manifest, so remove or rename one of them"
+    fi
 
     version=${BATFILES_VERSION#v}
     [ "$version" != latest ] || version=

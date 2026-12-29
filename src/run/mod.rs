@@ -29,6 +29,7 @@ use crate::manifest::Manifest;
 use crate::manifest::actions::Action;
 use crate::manifest::condition::{Bindings, Exclusion, HostNamespaces};
 use crate::manifest::disabled::DisabledItems;
+use crate::manifest::file::ManifestFile;
 use crate::manifest::item::{ItemAddress, ItemId};
 use crate::manifest::release::Forge;
 use crate::manifest::remote::{Remote, Tree};
@@ -37,13 +38,14 @@ use crate::output::Reporter;
 use crate::run::bootstrap::BootstrapDecisions;
 use crate::run::clone_list::PreparedList;
 use crate::run::context::{DestinationOptions, RunContext};
+use crate::run::inclusion::LeafRemotes;
 use crate::run::selection::{Disposition, Selection, Target};
 use crate::run::triggers::{Triggers, Verdict};
 use crate::source::release::cache::ReleaseCache;
 use crate::source::remotes::{self, Releases};
 use crate::vars::dynamic::{CachePolicy, DynamicVarResolver};
 use crate::vars::name::VarName;
-use crate::vars::scope::VarScope;
+use crate::vars::scope::{ManifestVars, VarScope};
 
 /// What a command hands the pipeline: resolved roots and the state root, mode, `--var` values, and destination
 /// options, with the session's environment and reporter. Nothing in it depends on the manifest;
@@ -418,24 +420,23 @@ fn run_pipeline(
     invocation: &Invocation<'_>,
 ) -> Result<usize, Error> {
     let reporter = invocation.reporter;
-    let manifest = Manifest::load(&invocation.roots.manifest_path())?;
+    let file = invocation.roots.manifest_file()?;
+    let manifest = Manifest::load(&file)?;
     let policy = if invocation.refresh_vars {
         CachePolicy::Force
     } else {
         CachePolicy::Auto
     };
     let host = HostNamespaces::capture(invocation.env);
-    let dynamic = DynamicVarResolver::new(
-        &invocation.roots.machine,
-        policy,
-        &manifest.remotes,
-        reporter,
-    );
-    let leaf = dynamic.layer(
-        &manifest.vars,
-        Tree::Leaf,
-        invocation.roots.batfiles_repo.clone(),
-    );
+    let dynamic = DynamicVarResolver::new(&invocation.roots.machine, policy, &manifest, reporter);
+    let leaf = ManifestVars {
+        format: manifest.format,
+        values: dynamic.layer(
+            &manifest.vars,
+            Tree::Leaf,
+            invocation.roots.batfiles_repo.clone(),
+        ),
+    };
     let scope = VarScope::resolve(
         leaf,
         &manifest.data,
@@ -490,6 +491,7 @@ fn run_pipeline(
     let loaded = Loaded {
         kind: &kind,
         invocation,
+        file: &file,
         remotes: &manifest.remotes,
         forges: &manifest.forges,
         selection: &selection,
@@ -506,6 +508,8 @@ fn run_pipeline(
 struct Loaded<'a> {
     kind: &'a RunKind<'a>,
     invocation: &'a Invocation<'a>,
+    /// The leaf's manifest.
+    file: &'a ManifestFile,
     /// The leaf's remote declarations.
     remotes: &'a BTreeMap<ItemId, Remote>,
     /// The leaf's `[forges]`, which its release remotes may name.
@@ -530,6 +534,7 @@ impl Loaded<'_> {
         let Self {
             kind,
             invocation,
+            file,
             remotes,
             forges,
             selection,
@@ -560,7 +565,18 @@ impl Loaded<'_> {
             )?;
         }
 
-        let run_list = assemble(actions, remotes, selection, context, scope, host, dynamic);
+        let run_list = assemble(
+            actions,
+            LeafRemotes {
+                declared: remotes,
+                format: file.format,
+            },
+            selection,
+            context,
+            scope,
+            host,
+            dynamic,
+        );
         // Save earlier inclusions' captures even if a later inclusion failed.
         dynamic.save();
         let run_list = run_list?;
@@ -570,11 +586,9 @@ impl Loaded<'_> {
         let list_entries = entry_addresses(&plan);
         run_list.warn_unmatched(selection, &list_entries, reporter);
         let entry_found = list_entries.iter().any(|address| selection.names(address));
-        if let Some(error) = run_list.unmatched_target_error(
-            selection,
-            invocation.roots.manifest_path(),
-            entry_found,
-        ) {
+        if let Some(error) =
+            run_list.unmatched_target_error(selection, file.path.clone(), entry_found)
+        {
             return Err(error);
         }
 

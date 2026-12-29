@@ -1,4 +1,4 @@
-//! Parse and validate `batfiles.toml` manifests, and the declarations they are
+//! Find, parse, and validate manifests, in either format, and the declarations they are
 //! made of: item names, conditions, templates, literal data, repository paths, entry filters, clone
 //! lists, and the `disabled.toml` that switches items off on this machine.
 
@@ -13,6 +13,7 @@ pub(crate) mod diagnostic;
 pub(crate) mod disabled;
 pub(crate) mod duration;
 pub(crate) mod entry_filter;
+pub(crate) mod file;
 pub(crate) mod file_mode;
 pub(crate) mod item;
 pub(crate) mod release;
@@ -21,10 +22,10 @@ pub(crate) mod repo_path;
 pub(crate) mod template;
 pub(crate) mod trigger;
 pub(crate) mod vars;
+mod wording;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
 
 use batfiles_format::{Document, FieldPath, ReadError, SyntaxError};
 use serde::Deserialize;
@@ -36,6 +37,7 @@ use crate::manifest::check::{check_conditions, check_included_source, check_var}
 use crate::manifest::data::DataTable;
 use crate::manifest::default_disabled::DefaultDisabled;
 use crate::manifest::diagnostic::{LoadError, ManifestError};
+use crate::manifest::file::{ManifestFile, ManifestFormat};
 use crate::manifest::item::{ItemAddress, ItemId, ItemKind};
 use crate::manifest::release::Forge;
 use crate::manifest::remote::Remote;
@@ -117,9 +119,12 @@ pub(crate) enum ReadAs {
     Included,
 }
 
-/// A validated `batfiles.toml`.
+/// A validated manifest.
 #[derive(Debug)]
 pub(crate) struct Manifest {
+    /// The format it is written in, for messages about it.
+    pub format: ManifestFormat,
+
     /// Remote declarations keyed by ID. Sync materializes admitted remotes in ID order,
     /// including unreferenced ones.
     pub remotes: BTreeMap<ItemId, Remote>,
@@ -177,48 +182,60 @@ impl From<ManifestError> for Refusal {
 }
 
 impl Manifest {
-    /// The manifest's name within a repository root.
-    pub const FILE_NAME: &'static str = "batfiles.toml";
-
     /// Read, parse, and check the leaf repository's own manifest.
-    pub fn load(path: &Path) -> Result<Self, CrateError> {
-        Self::load_as(path, ReadAs::Leaf)
+    pub fn load(file: &ManifestFile) -> Result<Self, CrateError> {
+        Self::load_as(file, ReadAs::Leaf)
     }
 
     /// Read and validate a remote manifest using [`ReadAs::Included`] rules.
-    pub fn load_included(path: &Path) -> Result<Self, CrateError> {
-        Self::load_as(path, ReadAs::Included)
+    pub fn load_included(file: &ManifestFile) -> Result<Self, CrateError> {
+        Self::load_as(file, ReadAs::Included)
     }
 
-    fn load_as(path: &Path, read_as: ReadAs) -> Result<Self, CrateError> {
-        let text = tomlfile::read_text(path)?;
-        Self::parse(&text, read_as).map_err(|source| CrateError::Manifest {
-            path: path.to_path_buf(),
+    fn load_as(file: &ManifestFile, read_as: ReadAs) -> Result<Self, CrateError> {
+        let text = tomlfile::read_text(&file.path)?;
+        Self::parse(&text, file.format, read_as).map_err(|source| CrateError::Manifest {
+            path: file.path.clone(),
             source: Box::new(source),
         })
     }
 
     /// Read and validate the text of a manifest, locating in it whatever is refused.
-    pub fn parse(text: &str, read_as: ReadAs) -> Result<Self, LoadError> {
-        Self::of(text, Document::from_toml(text), read_as)
+    pub fn parse(text: &str, format: ManifestFormat, read_as: ReadAs) -> Result<Self, LoadError> {
+        let document = match format {
+            ManifestFormat::Native => Document::from_native(text),
+            ManifestFormat::Toml => Document::from_toml(text),
+        };
+        Self::of(text, document, format, read_as)
     }
 
     /// Build and validate what reading `text` gave, locating in it whatever is refused.
     fn of(
         text: &str,
         document: Result<Document, SyntaxError>,
+        format: ManifestFormat,
         read_as: ReadAs,
     ) -> Result<Self, LoadError> {
-        let document = document.map_err(|error| LoadError::syntax(text, error))?;
-        Self::from_document(&document, read_as).map_err(|refusal| match refusal {
-            Refusal::Schema(error) => LoadError::schema(text, &document, &error),
-            Refusal::Invalid(error) => LoadError::invalid(text, &document, error),
+        let document = document.map_err(|error| LoadError::syntax(text, format, error))?;
+        Self::from_document(&document, format, read_as).map_err(|refusal| match refusal {
+            Refusal::Schema(error) => LoadError::schema(text, &document, format, &error),
+            Refusal::Invalid(error) => LoadError::invalid(text, &document, format, error),
         })
     }
 
-    fn from_document(document: &Document, read_as: ReadAs) -> Result<Self, Refusal> {
-        let fields: ManifestFields = document.read()?;
+    fn from_document(
+        document: &Document,
+        format: ManifestFormat,
+        read_as: ReadAs,
+    ) -> Result<Self, Refusal> {
+        let mut fields: ManifestFields = document.read()?;
+        for action in &mut fields.actions {
+            if let Action::EditConfig(edit) = action {
+                edit.written_in = format;
+            }
+        }
         let manifest = Self {
+            format,
             remotes: fields.remotes,
             forges: fields.forges,
             actions: fields.actions,

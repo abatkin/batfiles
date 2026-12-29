@@ -24,6 +24,7 @@ use crate::error::Error;
 use crate::manifest::check::{ValueError, ValueRule};
 use crate::manifest::condition::{self, Bindings, COERCIONS, EvalError, Position, SyntaxError};
 use crate::manifest::data::DataValue;
+use crate::manifest::file::ManifestFormat;
 use crate::manifest::item::ItemId;
 use crate::manifest::template::file::FileTemplate;
 use crate::manifest::template::typed::TypedExpression;
@@ -167,7 +168,8 @@ impl<'a, 'b> TemplateScope<'a, 'b> {
         let denied_env = match env {
             EnvAccess::Allowed => None,
             EnvAccess::DeniedBy(remote) => Some(Value::Object(Rc::new(DeniedEnv {
-                remote: remote.to_string(),
+                remote: remote.clone(),
+                leaf: bindings.leaf_manifest(),
             }))),
         };
         Self {
@@ -189,15 +191,26 @@ impl VariableResolver for TemplateScope<'_, '_> {
 /// The `env` a contributed record sees when its remote does not set `allow-env-templates`. It
 /// holds no environment, so nothing can be read through it, and every lookup in it fails.
 struct DeniedEnv {
-    remote: String,
+    remote: ItemId,
+    /// The format of the leaf's manifest, where the permission would be written, if it was read.
+    leaf: Option<ManifestFormat>,
 }
 
 impl DeniedEnv {
     fn refusal(&self) -> ExpressionError {
+        const PERMISSION: &str = "allow-env-templates";
+        let remote = &self.remote;
+        let grant = match self.leaf {
+            Some(leaf) => format!(
+                "the leaf's {} sets `{}`",
+                leaf.remote(remote),
+                leaf.enabled(PERMISSION)
+            ),
+            None => format!("the leaf gives remote `{remote}` `{PERMISSION}`"),
+        };
         ErrorKind::Custom(format!(
             "reads `env`, which a template or expression in an included manifest may do only if \
-             the leaf's `[remotes.{}]` sets `allow-env-templates = true`",
-            self.remote
+             {grant}"
         ))
         .into()
     }
@@ -255,7 +268,7 @@ impl<'a, 'b> Resolver<'a, 'b> {
     /// [`Error::Template`].
     pub fn field<'t>(
         &self,
-        field: &'static str,
+        field: impl Into<Cow<'static, str>>,
         value: &'t TemplateString,
         rule: ValueRule,
     ) -> Result<Cow<'t, str>, Error> {
@@ -263,7 +276,7 @@ impl<'a, 'b> Resolver<'a, 'b> {
             .resolve(rule, &self.scope)
             .map_err(|source| Error::Template {
                 record: self.record.to_owned(),
-                field,
+                field: field.into(),
                 template: value.source().to_owned(),
                 source: Box::new(source),
             })
@@ -285,14 +298,14 @@ impl<'a, 'b> Resolver<'a, 'b> {
     /// read. Failures are [`Error::Template`].
     pub fn value(
         &self,
-        field: &'static str,
+        field: impl Into<Cow<'static, str>>,
         expression: &TypedExpression,
     ) -> Result<DataValue, Error> {
         expression
             .evaluate(&self.scope)
             .map_err(|source| Error::Template {
                 record: self.record.to_owned(),
-                field,
+                field: field.into(),
                 template: expression.source().to_owned(),
                 source: Box::new(source),
             })

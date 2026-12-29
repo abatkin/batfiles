@@ -271,11 +271,11 @@ remote = "core"
     let stderr = stderr_of(&assertion);
 
     assert!(
-        stderr.contains("remote `core` has no batfiles.toml"),
+        stderr.contains("remote `core` has no batfiles.conf or batfiles.toml"),
         "the refusal did not name the remote:\n{stderr}"
     );
     assert!(
-        stderr.contains(&display(&tree.path("repo/remotes/core/batfiles.toml"))),
+        stderr.contains(&display(&tree.path("repo/remotes/core"))),
         "the refusal did not say where it looked:\n{stderr}"
     );
 }

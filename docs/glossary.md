@@ -18,9 +18,9 @@ reference that defines it.
 | Forge | A server with GitHub's release API, such as github.com or a GitHub Enterprise Server, that a release source asks. See [forges](remotes.md#forges). |
 | Group | A name shared by actions so they can be applied, skipped, or disabled together. See [groups](repoformat.md#groups). |
 | Inclusion | An `include-remote` action, which runs actions from a remote's own manifest. Its `id` prefixes their addresses. See [`include-remote`](actions/include-remote.md#include-remote). |
-| Leaf | Your own dotfiles repository: the one whose `batfiles.toml` a command reads. See [repository layout](repoformat.md#repository-layout). |
+| Leaf | Your own dotfiles repository: the one whose manifest a command reads. See [repository layout](repoformat.md#repository-layout). |
 | Machine state | Choices and caches stored on one machine, outside any repository: `vars.toml`, `data.toml`, `disabled.toml`, the dynamic-variable and release caches, and the action history. See [state files](state.md). |
-| Manifest | A repository's `batfiles.toml`. See [manifest and actions](repoformat.md). |
+| Manifest | A repository's `batfiles.conf` or `batfiles.toml`. See [manifest and actions](repoformat.md). |
 | Materialize | Fetch or update a remote into `remotes/<id>` in the leaf. Only `sync` does this. See [materialization](remotes.md#materialization). |
 | Partial plan | A dry run that could not read some included actions because their remote has not been materialized yet. See [plan completeness](cmdline.md#plan-completeness). |
 | Release source | A file or archive remote's `release`: a repository on a forge whose latest or tagged release supplies one verified asset. See [release sources](remotes.md#release-sources). |

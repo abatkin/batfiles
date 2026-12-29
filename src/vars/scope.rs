@@ -18,6 +18,7 @@ use crate::location::MachineRoots;
 use crate::manifest::check::ValueRule;
 use crate::manifest::condition::{Bindings, EvalError, HostNamespaces};
 use crate::manifest::data::DataTable;
+use crate::manifest::file::ManifestFormat;
 use crate::manifest::item::ItemId;
 use crate::manifest::template::{EnvAccess, TemplateError, TemplateString};
 use crate::output::{Reporter, quoted_value};
@@ -33,19 +34,18 @@ use crate::vars::name::VarName;
 /// Verbosity level for variable-value reports (`-vv`).
 const DETAIL: u8 = 2;
 
-/// How a report names a manifest's `[vars]`. An included manifest's also names
-/// its inclusion.
-const MANIFEST_LABEL: &str = "batfiles.toml";
-
 /// Where a declaration came from. The order is the precedence order, lowest
 /// first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Origin {
     /// The `[vars]` of the manifest an `include-remote` opened, applying only to
-    /// that inclusion's records. Labeled by the inclusion. At most one per scope.
-    IncludedManifest(String),
-    /// The leaf repository's `[vars]`.
-    LeafManifest,
+    /// that inclusion's records. Labeled by its file and the inclusion. At most one per scope.
+    IncludedManifest {
+        format: ManifestFormat,
+        inclusion: String,
+    },
+    /// The leaf repository's `[vars]`. Labeled by its file.
+    LeafManifest(ManifestFormat),
     /// An `include-remote`'s `vars` overrides, applying only to that
     /// inclusion's records. Labeled by the inclusion. At most one per scope.
     InclusionOverrides(String),
@@ -61,8 +61,10 @@ impl Origin {
     /// How a report names this origin.
     fn label(&self) -> Cow<'_, str> {
         match self {
-            Self::IncludedManifest(label) => Cow::Owned(format!("{MANIFEST_LABEL} of {label}")),
-            Self::LeafManifest => Cow::Borrowed(MANIFEST_LABEL),
+            Self::IncludedManifest { format, inclusion } => {
+                Cow::Owned(format!("{} of {inclusion}", format.file_name()))
+            }
+            Self::LeafManifest(format) => Cow::Borrowed(format.file_name()),
             Self::InclusionOverrides(label) => Cow::Borrowed(label),
             Self::Machine => Cow::Borrowed("vars.toml"),
             Self::Environment => Cow::Borrowed("BATFILES_VAR_*"),
@@ -73,9 +75,31 @@ impl Origin {
     /// Return the inclusion's unformatted label, or `None` for a run-level origin.
     fn inclusion(&self) -> Option<&str> {
         match self {
-            Self::IncludedManifest(label) | Self::InclusionOverrides(label) => Some(label),
+            Self::IncludedManifest {
+                inclusion: label, ..
+            }
+            | Self::InclusionOverrides(label) => Some(label),
             _ => None,
         }
+    }
+}
+
+/// The `[vars]` of one manifest, as
+/// [`layer`](crate::vars::dynamic::DynamicVarResolver::layer) built them.
+#[derive(Debug, Clone)]
+pub(crate) struct ManifestVars {
+    pub format: ManifestFormat,
+    pub values: BTreeMap<VarName, VarValue>,
+}
+
+impl ManifestVars {
+    /// `values` as a TOML leaf manifest's, to build a scope with.
+    #[cfg(test)]
+    pub fn leaf(values: BTreeMap<VarName, VarValue>) -> Option<Self> {
+        Some(Self {
+            format: ManifestFormat::Toml,
+            values,
+        })
     }
 }
 
@@ -184,7 +208,7 @@ impl NoValue {
     fn template(error: &TemplateError) -> Self {
         let text = match error {
             TemplateError::Evaluation { error, .. } => match error {
-                EvalError::Undeclared { name } => format!("`{name}` is not declared"),
+                EvalError::Undeclared { name, .. } => format!("`{name}` is not declared"),
                 EvalError::NoValue { name, reason } => {
                     return Self {
                         cause: Rc::new(Cause {
@@ -226,7 +250,7 @@ impl NoValue {
                     dynamic: false,
                 };
             }
-            EvalError::Undeclared { name } => {
+            EvalError::Undeclared { name, .. } => {
                 format!("{field} cannot be evaluated: `{name}` is not declared")
             }
             other => format!("{field} cannot be evaluated: {other}"),
@@ -239,12 +263,14 @@ impl NoValue {
         Self::reason("no case matched".to_owned(), false)
     }
 
-    /// A chosen command case that `remote` may not run.
-    pub(crate) fn refused(remote: &ItemId) -> Self {
+    /// A chosen command case that `remote` may not run. The leaf's manifest, in the format `leaf`,
+    /// is where it could be allowed to.
+    pub(crate) fn refused(remote: &ItemId, leaf: ManifestFormat) -> Self {
         Self::reason(
             format!(
                 "command not run: remote `{remote}` is not allowed to run dynamic-variable \
-                 commands; set `allow-dynamic-vars = true` on it to run them"
+                 commands; set `{}` on it to run them",
+                leaf.enabled("allow-dynamic-vars")
             ),
             false,
         )
@@ -375,15 +401,14 @@ pub(crate) struct VarScope {
 
 impl VarScope {
     /// Read the machine and environment layers and stack them with the leaf's `[vars]`
-    /// (`manifest`, as [`layer`](crate::vars::dynamic::DynamicVarResolver::layer) built it) and
-    /// every `--var` (`cli`, in written order), as [`layered`](Self::layered) does. The leaf's
-    /// `[data]` is `data`, overridden by the machine's.
+    /// (`manifest`) and every `--var` (`cli`, in written order), as [`layered`](Self::layered)
+    /// does. The leaf's `[data]` is `data`, overridden by the machine's.
     ///
     /// An unreadable or malformed `vars.toml` or `data.toml` fails, and so does whatever fails
     /// [`layered`](Self::layered); [`env_overrides`] warns about and drops unusable environment
     /// names.
     pub fn resolve(
-        manifest: BTreeMap<VarName, VarValue>,
+        manifest: ManifestVars,
         data: &DataTable,
         roots: &MachineRoots,
         env: &Environment,
@@ -394,13 +419,14 @@ impl VarScope {
         let machine = MachineVars::load(&roots.machine_vars_path())?;
         let data = ScopeData::leaf(data, &MachineData::load(&roots.machine_data_path())?);
         let environment = env_overrides::overrides(env, reporter);
-        Self::layered(manifest, machine.values, environment, cli, data, host)
+        Self::layered(Some(manifest), machine.values, environment, cli, data, host)
     }
 
     /// Stack four already-read layers in increasing precedence order, whose expressions read
-    /// `data`, then [prime](Self::prime) the scope against `host`. Fails as priming does.
+    /// `data`, then [prime](Self::prime) the scope against `host`. Fails as priming does. Without
+    /// a `manifest`, no message suggests declaring anything in one.
     pub fn layered(
-        manifest: BTreeMap<VarName, VarValue>,
+        manifest: Option<ManifestVars>,
         machine: BTreeMap<VarName, String>,
         environment: BTreeMap<VarName, String>,
         cli: &[(VarName, String)],
@@ -418,27 +444,25 @@ impl VarScope {
     /// A scope that declares nothing.
     #[cfg(test)]
     pub fn empty() -> Rc<Self> {
-        Rc::new(Self::stack(
-            BTreeMap::new(),
-            BTreeMap::new(),
-            BTreeMap::new(),
-            &[],
-        ))
+        Rc::new(Self::stack(None, BTreeMap::new(), BTreeMap::new(), &[]))
     }
 
     /// Stack four already-read layers in increasing precedence order, unprimed.
     fn stack(
-        manifest: BTreeMap<VarName, VarValue>,
+        manifest: Option<ManifestVars>,
         machine: BTreeMap<VarName, String>,
         environment: BTreeMap<VarName, String>,
         cli: &[(VarName, String)],
     ) -> Self {
-        Self::of(vec![
-            Layer::new(Origin::LeafManifest, manifest),
+        let manifest = manifest.map(|ManifestVars { format, values }| {
+            Layer::new(Origin::LeafManifest(format), values)
+        });
+        let above = [
             Layer::new(Origin::Machine, statics(machine)),
             Layer::new(Origin::Environment, statics(environment)),
             Layer::new(Origin::CommandLine, statics(cli_overrides(cli))),
-        ])
+        ];
+        Self::of(manifest.into_iter().chain(above).collect())
     }
 
     /// A scope over `layers`, with nothing evaluated yet.
@@ -465,11 +489,11 @@ impl VarScope {
     /// inclusion declares. Priming the derived scope evaluates only the remote's winning
     /// declarations, and fails as priming does.
     ///
-    /// Call on the run's base scope. Each scope contains at most one layer
-    /// of each kind.
+    /// Call on the run's base scope, which has the leaf's manifest. Each scope contains at most
+    /// one layer of each kind.
     pub fn with_inclusion(
         self: &Rc<Self>,
-        remote: &BTreeMap<VarName, VarValue>,
+        remote: ManifestVars,
         remote_env: Option<&ItemId>,
         overrides: &BTreeMap<VarName, TemplateString>,
         data: ScopeData,
@@ -490,16 +514,18 @@ impl VarScope {
             })
             .collect();
         let mut layers = vec![Layer {
-            origin: Origin::IncludedManifest(label.to_owned()),
-            values: remote.clone(),
+            origin: Origin::IncludedManifest {
+                format: remote.format,
+                inclusion: label.to_owned(),
+            },
+            values: remote.values,
             env_denied_by: remote_env.cloned(),
         }];
         let mut overrides = Some(overrides);
         for layer in self.base_layers() {
-            let leaf = matches!(layer.origin, Origin::LeafManifest);
+            let leaf = matches!(layer.origin, Origin::LeafManifest(_));
             layers.push(layer.clone());
-            // `stack` always writes a leaf layer, so the overrides are added
-            // exactly once.
+            // A run's base scope has one leaf layer, so the overrides are added exactly once.
             if leaf && let Some(values) = overrides.take() {
                 layers.push(Layer::new(
                     Origin::InclusionOverrides(label.to_owned()),
@@ -721,6 +747,15 @@ impl VarScope {
             "`{name}` is declared but was read before it was evaluated"
         );
         value
+    }
+
+    /// The format of the leaf's manifest, in an inclusion's scope too, or `None` if the scope was
+    /// built without it.
+    pub fn leaf_manifest(&self) -> Option<ManifestFormat> {
+        self.layers.iter().find_map(|layer| match layer.origin {
+            Origin::LeafManifest(format) => Some(format),
+            _ => None,
+        })
     }
 
     /// The structured data this scope's expressions read.

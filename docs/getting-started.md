@@ -29,20 +29,21 @@ Create `files/editor.toml` in your editor with this content:
 theme = "dark"
 ```
 
-Replace the commented starter `batfiles.toml` with:
+Replace the commented starter `batfiles.conf` with:
 
-```toml
-[[actions]]
-type = "copy"
-id = "editor"
-group = "editor"
-source = "files/editor.toml"
-dest = "~/.config/batfiles-demo/editor.toml"
+```text
+[actions]
+editor: copy files/editor.toml ~/.config/batfiles-demo/editor.toml group=editor
 ```
 
-`source` is relative to this repository. `~` in `dest` names your destination
-home. An action's `id` lets you run it individually; `group` lets you select
-several related actions together.
+The action is a `copy`, from a source to a destination. The source is relative
+to this repository, and `~` in the destination names your destination home. The
+ID before the colon, `editor`, lets you run the action individually; `group` lets
+you select several related actions together.
+
+The references and other guides show manifests in TOML, the format of
+`batfiles.toml`. A repository can use [either one](repoformat.md#repository-layout),
+but not both.
 
 `copy` installs a starting file, called a *seed*. Later runs keep any existing
 destination, so you can edit it locally. To keep a live connection to the file
@@ -86,13 +87,8 @@ For real configuration that should always use the repository's copy, use
 `symlink` instead of `copy`. For example, after adding your shell configuration
 at `files/zshrc`:
 
-```toml
-[[actions]]
-type = "symlink"
-id = "zshrc"
-group = "shell"
-source = "files/zshrc"
-dest = "~/.zshrc"
+```text
+zshrc: symlink files/zshrc ~/.zshrc group=shell
 ```
 
 Preview before applying. An unmanaged file in the way is backed up by default;
@@ -103,7 +99,7 @@ edits `files/zshrc` in the repository. **Symlink actions fail on Windows.** See
 ## Keep the repository in Git
 
 ```sh
-git add batfiles.toml .gitignore files bin install.sh install.ps1
+git add batfiles.conf .gitignore files bin install.sh install.ps1
 git commit -m "Add my dotfiles"
 ```
 
