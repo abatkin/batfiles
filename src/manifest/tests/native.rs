@@ -184,8 +184,8 @@ fn a_rewritten_manifest_is_valid_only_if_the_original_was() {
     assert!(valid > 15 && invalid > 40, "{valid} and {invalid}");
 }
 
-/// These are declared in another way once they are native: a comment moves out of an expression, and
-/// a template with nothing to evaluate is a value.
+/// These are declared in another way once they are native: a comment moves out of an expression, a
+/// control character in a string of one is escaped, and a template with nothing to evaluate is a value.
 #[test]
 fn an_assignment_that_is_declared_in_another_way_is_as_valid_as_it_was() {
     for (assigned, is_valid) in [
@@ -193,6 +193,8 @@ fn an_assignment_that_is_declared_in_another_way_is_as_valid_as_it_was() {
         (r#"expression = "[1, // }\n 2] // }""#, true),
         (r#"expression = "'//}' // }""#, true),
         (r#"expression = "1 // }\n 2""#, false),
+        (r#"expression = "'a\rb'""#, true),
+        (r#"expression = "'\\\u001b'""#, false),
         (r#"expression = "// }""#, false),
         (r#"template = "$${x} it's""#, true),
     ] {

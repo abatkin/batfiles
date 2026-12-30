@@ -1074,13 +1074,38 @@ edit-config ~/a.json {
 }
 
 #[test]
-fn a_control_character_in_a_string_of_an_expression_is_an_error_in_native() {
-    let text = editing(&[r#"{ path = ["key"], expression = "'a\rb'" }"#]);
-    let document = read(&text, Format::Toml);
-    assert_reformats(&document, Format::Toml, 120, &text);
-    let error = document.write(Format::Native, 120).expect_err("an error");
-    let values = FieldPath::default().key("actions").index(0).key("values");
-    assert_eq!(error.path, values.index(0).key("expression"));
-    assert!(error.message.contains("U+000D"), "{error:?}");
-    assert!(!error.message.contains("double quotes"), "{error:?}");
+fn a_control_character_in_a_string_of_an_expression_is_escaped_in_native() {
+    for (expression, written) in [
+        (r"'a\rb'", r"'a\u000Db'"),
+        (
+            r#"[\"\u0000\\\" \u001b\", '//\u007f']"#,
+            r#"["\u0000\" \u001B", '//\u007F']"#,
+        ),
+        // Each keeps what a manifest can hold, and an escape that is there already.
+        (r"'a\r\nb\tc'", "'a\r\nb\tc'"),
+        (r"'\\u000d\\\\\r'", r"'\u000d\\\u000D'"),
+    ] {
+        let assigned = format!(r#"{{ path = ["key"], expression = "{expression}" }}"#);
+        let document = read(&editing(&[&assigned]), Format::Toml);
+        let native = write(&document, Format::Native, 120);
+        assert!(
+            native.contains(&format!("key = ${{{written}}}")),
+            "{native}"
+        );
+        assert_round_trips(&document, 120, expression);
+    }
+}
+
+/// An escape there would make a valid expression of one that is not.
+#[test]
+fn a_control_character_that_no_expression_can_have_is_an_error_in_native() {
+    for expression in [r"'\\\u001b'", r"1 +\u001b 2"] {
+        let assigned = format!(r#"{{ path = ["key"], expression = "{expression}" }}"#);
+        let document = read(&editing(&[&assigned]), Format::Toml);
+        assert_reformats(&document, Format::Toml, 120, expression);
+        let error = document.write(Format::Native, 120).expect_err("an error");
+        let values = FieldPath::default().key("actions").index(0).key("values");
+        assert_eq!(error.path, values.index(0).key("expression"));
+        assert!(error.message.contains("U+001B"), "{error:?}");
+    }
 }

@@ -67,11 +67,15 @@ pub(crate) fn refused_character(text: &str) -> Option<char> {
 
 /// That character, and where it is.
 fn refused_at(text: &str) -> Option<(usize, char)> {
-    text.char_indices().find(|(at, character)| match character {
-        '\t' | '\n' => false,
-        '\r' => !text[at + 1..].starts_with('\n'),
-        character => character.is_ascii_control(),
-    })
+    let mut characters = text.char_indices();
+    characters.find(|(at, _)| starts_with_refused(&text[*at..]))
+}
+
+/// Whether the first character of `text` is a control character that a manifest cannot hold as it
+/// is.
+pub(crate) fn starts_with_refused(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_control() && !['\t', '\n'].contains(&c))
+        && !text.starts_with("\r\n")
 }
 
 /// Refuse the control characters that TOML does, so that either format can hold any text.

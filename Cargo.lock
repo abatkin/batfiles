@@ -1312,9 +1312,9 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simple-expressions"
-version = "0.8.1"
+version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bde5c52f9d7d207028d05824f5f871d363d24f8020c3db90ce0098e66648b49b"
+checksum = "a3e76e915566f906edcd74eb573393969d50aa0e8b57e7e6ec30b965304772a3"
 dependencies = [
  "thiserror",
  "unicode-width",

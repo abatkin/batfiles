@@ -489,11 +489,11 @@ fn assignment(value: &Value, path: &FieldPath, width: usize) -> Result<String, W
             }
         }
         ("expression", Content::String(expression)) => {
-            // Only a string in the expression can have one. Its comments no longer do.
+            // One in a string or a comment has an escape by now.
             if let Some(character) = refused_character(expression) {
                 return Err(refused(&format!(
-                    "a string in it has the control character U+{:04X}, which neither format can \
-                     hold as it is and an expression has no escape for",
+                    "it has the control character U+{:04X} after a backslash or outside a string, \
+                     where no expression can have one",
                     u32::from(character)
                 )));
             }

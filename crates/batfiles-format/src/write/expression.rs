@@ -1,12 +1,16 @@
-//! The comments of an `edit-config` expression, which the native format may have to write above the
-//! assignment.
+//! What the native format may have to change in an `edit-config` expression: a comment moves above
+//! the assignment, and a control character in a string is escaped.
 
 use super::quote;
-use crate::native::refused_character;
+use crate::native::{refused_character, starts_with_refused};
 
-/// `expression` without its comments that `is_taken` accepts, or the space before one, and those
-/// comments as a manifest writes them.
-pub(super) fn without_comments(
+/// `expression` with an escape for each character in its strings that a manifest cannot hold, and
+/// without its comments that `is_taken` accepts, or the space before one. Then those comments as a
+/// manifest writes them.
+///
+/// A character that a backslash is before stays as it is. That is no valid escape, and must not
+/// become an escaped backslash.
+pub(super) fn rewritten(
     expression: &str,
     is_taken: impl Fn(&str) -> bool,
 ) -> (String, Vec<String>) {
@@ -33,6 +37,11 @@ pub(super) fn without_comments(
                 length += rest[1..].chars().next().map_or(0, char::len_utf8);
             }
             Some(open) if character == open => quote = None,
+            Some(_) if starts_with_refused(rest) => {
+                kept.push_str(&format!("\\u{:04X}", u32::from(character)));
+                rest = &rest[length..];
+                continue;
+            }
             None if ['"', '\''].contains(&character) => quote = Some(character),
             _ => {}
         }

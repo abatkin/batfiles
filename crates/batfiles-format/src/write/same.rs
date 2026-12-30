@@ -5,7 +5,7 @@
 use toml_parser::Source;
 use toml_parser::lexer::TokenKind;
 
-use super::expression::without_comments;
+use super::expression::rewritten;
 use crate::document::{Comments, Content, Data, Document, Entry, Line, Table, Value};
 use crate::native::literal_of_template;
 use crate::records::{
@@ -200,7 +200,8 @@ fn remote_path(value: &Value) -> Option<(&str, &str)> {
 }
 
 /// Whether both assign the same to the same path. A `template` with nothing to evaluate is the
-/// `value` it stands for, and the comments of an expression do not count.
+/// `value` it stands for. The comments of an expression do not count, and a control character in one
+/// of its strings can be the escape for it.
 fn is_same_assignment(one: &Value, other: &Value) -> bool {
     let (Content::Table(left), Content::Table(right)) = (&one.content, &other.content) else {
         return is_same_value(one, other);
@@ -221,7 +222,7 @@ fn plain_sources(assignment: &Table) -> Table {
             continue;
         };
         if entry.key == "expression" {
-            *text = without_comments(text, |_| true).0;
+            *text = rewritten(text, |_| true).0;
         } else if entry.key == "template"
             && !has_value
             && let Some(literal) = literal_of_template(text)
@@ -332,7 +333,7 @@ fn in_expressions(action: &Value, found: &mut Vec<String>) {
             .as_table()
             .and_then(|assignment| assignment.get("expression"));
         if let Some(Content::String(expression)) = expression.map(|value| &value.content) {
-            found.extend(without_comments(expression, |_| true).1);
+            found.extend(rewritten(expression, |_| true).1);
         }
     }
 }

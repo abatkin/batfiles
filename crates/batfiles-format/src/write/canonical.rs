@@ -8,7 +8,7 @@
 //! small table to that last thing. The only choice left is whether a small table has a line of its
 //! own, and [`dotted`] gives the comments of one that does not to its first field.
 
-use super::expression::{is_unwritable, without_comments};
+use super::expression::{is_unwritable, rewritten};
 use super::{Format, notes};
 use crate::document::{Comments, Content, Document, Entry, Line, Table, Value};
 use crate::native::literal_of_template;
@@ -327,8 +327,8 @@ fn assignment(value: &mut Value, target: Format) {
             (Content::String(expression), "expression") => {
                 let mut kept = expression.trim().to_owned();
                 if target == Format::Native {
-                    let (without, comments) = without_comments(&kept, is_unwritable);
-                    kept = without;
+                    let (written, comments) = rewritten(&kept, is_unwritable);
+                    kept = written;
                     above.extend(comments.into_iter().map(Line::Comment));
                 }
                 *expression = kept;
