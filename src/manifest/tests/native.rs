@@ -46,6 +46,45 @@ fn both_manifests_of_a_fixture_are_the_same() {
     }
 }
 
+fn read(text: &str, format: Format) -> Document {
+    match format {
+        Format::Native => native(text),
+        Format::Toml => document(text),
+    }
+}
+
+/// Check that `document` declares the same, with the same comments, once it is written in each
+/// format, and once that is written in each again.
+fn assert_rewritten(document: &Document, what: &str) {
+    let declared = built(document);
+    for width in [120, 60] {
+        for first in [Format::Native, Format::Toml] {
+            let text = document.write(first, width).expect(what);
+            let once = read(&text, first);
+            for second in [Format::Native, Format::Toml] {
+                let text = once.write(second, width).expect(what);
+                let twice = read(&text, second);
+                for read in [&once, &twice] {
+                    assert!(read.says_the_same_as(document), "{what}\n{text}");
+                    assert_eq!(built(read), declared, "{what}\n{text}");
+                    assert_eq!(read.comments(), document.comments(), "{what}\n{text}");
+                }
+                assert_eq!(twice.write(second, width).expect(what), text, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fixture_declares_the_same_when_it_is_written_in_either_format() {
+    for (name, toml, conf) in TWINS {
+        assert_rewritten(&document(&addressed(toml)), name);
+        assert_rewritten(&native(&addressed(conf)), name);
+    }
+    assert_rewritten(&native(INDENTED), "INDENTED");
+    assert_rewritten(&document(TWO_ACTIONS), "TWO_ACTIONS");
+}
+
 /// Every comment and blank line in `document`, in any order.
 fn lines_of(document: &Document) -> Vec<String> {
     fn add(lines: &mut Vec<String>, more: &[Line]) {

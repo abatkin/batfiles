@@ -1,12 +1,16 @@
 //! Manifests made up from a seed, which a failure names: each is built with what it should be
 //! read as, and written with any quotes, space, and comments that say the same.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::fields;
 use crate::document::{Comments, Content, Document, Entry, List, Table, Value};
 use crate::native::quoted::Quoted;
 use crate::native::{check_characters, read, read_clone_list};
 use crate::records::{ACTIONS, CANDIDATES, CASE, FORGE, Field, Kind, REMOTES, RecordType};
 use crate::syntax::SyntaxError;
+use crate::write::Format;
+use crate::write::tests::{FORMATS, assert_reformats, assert_round_trips, written_both};
 
 /// SplitMix64, so that a seed always makes the same manifest.
 struct Random(u64);
@@ -41,6 +45,19 @@ const PIECES: &[&str] = &[
     "$", "${", "$${", "${x}", ",", "=", "\\", "\\n", "\\u0041", ":", ".", "-", "//", "/*", "\u{1}",
     "\u{7f}", "😀",
 ];
+
+const SEEDS: u64 = 3000;
+
+/// Run `check` for each seed, on every processor.
+fn for_each_seed(check: impl Fn(u64) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for first in 0..threads {
+            let check = &check;
+            scope.spawn(move || (0..SEEDS).skip(first).step_by(threads).for_each(check));
+        }
+    });
+}
 
 const EXPRESSIONS: &[&str] = &[
     "${x}",
@@ -619,6 +636,79 @@ fn a_generated_manifest_is_read_as_what_it_was_written_from() {
             );
         }
     }
+}
+
+/// A generated manifest is the same after it is written in either format and read again.
+#[test]
+fn a_generated_manifest_is_written_as_what_it_says() {
+    for_each_seed(|seed| {
+        let (writer, _) = manifest(seed);
+        let document = read(&writer.text).expect("a manifest");
+        let width = [1, 40, 120][seed as usize % 3];
+        assert_eq!(document.comments().len(), writer.comments, "seed {seed}");
+        let what = format!("seed {seed}\n{}", writer.text);
+        assert_round_trips(&document, width, &what);
+        // An empty section says nothing, and TOML has no way to write one for the actions.
+        let said = |document: &Document| {
+            let mut sections = document.sections.clone();
+            sections
+                .entries
+                .retain(|section| !["{}", "[]"].contains(&super::content(&section.value).as_str()));
+            fields(&sections)
+        };
+        for written in written_both(&document, width) {
+            assert_eq!(said(&written), said(&document), "{what}");
+        }
+    });
+}
+
+/// A manifest with something wrong in it is still written in its own format, and in the other one
+/// as what it says or not at all.
+#[test]
+fn a_changed_manifest_that_can_be_read_can_be_written() {
+    let written = AtomicU64::new(0);
+    for_each_seed(|seed| {
+        let (writer, _) = manifest(seed);
+        let native = read(&writer.text).expect("a manifest");
+        let mut random = Random(seed);
+        for format in FORMATS {
+            let text = native.write(format, 100).expect("a text");
+            for _ in 0..5 {
+                let changed = changed(&mut random, &text);
+                let read = match format {
+                    Format::Native => read(&changed),
+                    Format::Toml => Document::from_toml(&changed),
+                };
+                let Ok(document) = read else { continue };
+                written.fetch_add(1, Ordering::Relaxed);
+                let what = format!("seed {seed}\n{changed}");
+                assert_reformats(&document, format, 40, &what);
+            }
+        }
+    });
+    let written = written.into_inner();
+    assert!(written > SEEDS, "only {written} could be read");
+}
+
+/// `text` with a word or a piece of one replaced, repeated, or removed.
+fn changed(random: &mut Random, text: &str) -> String {
+    let mut words: Vec<&str> = text
+        .split_inclusive([' ', '\n', '=', '.', ',', '"'])
+        .collect();
+    for _ in 0..random.below(3) + 1 {
+        let at = random.below(words.len().max(1));
+        let other = random.below(words.len().max(1));
+        match random.below(4) {
+            _ if words.is_empty() => {}
+            0 => words[at] = words[other],
+            1 => words[at] = random.pick(PIECES),
+            2 => words.insert(at, words[other]),
+            _ => {
+                words.remove(at);
+            }
+        }
+    }
+    words.concat()
 }
 
 /// Reading a string in quotes agrees with TOML about what it holds, and what is not one.

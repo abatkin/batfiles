@@ -7,8 +7,8 @@ symlink to this file.
 
 Batfiles is a Rust dotfiles manager: a Cargo workspace whose root package
 produces the `batfiles` binary. The unpublished `crates/batfiles-format` package
-reads manifest and clone-list text for it. The core dotfiles workflow is implemented and usable;
-potential additions are tracked in
+reads manifest and clone-list text for it, and writes manifests. The core
+dotfiles workflow is implemented and usable; potential additions are tracked in
 [enhancements](docs/contributing/enhancements.md).
 [`docs/contributing/architecture.md`](docs/contributing/architecture.md) owns implementation
 design, including [source

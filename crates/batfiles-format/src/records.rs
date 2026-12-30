@@ -50,6 +50,11 @@ impl RecordType {
         self.kind == RecordKind::CloneList
     }
 
+    /// Whether a record like this writes no type, and `name` is only what an error calls it.
+    pub(crate) fn has_no_type(&self) -> bool {
+        self.name.starts_with("a ")
+    }
+
     /// The fields written as `key=value`, in any order.
     pub fn attributes(&self) -> impl Iterator<Item = &'static Field> {
         self.attributes.iter().copied().flatten()

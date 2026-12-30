@@ -5,6 +5,7 @@ mod block;
 mod quoted;
 mod record;
 mod text;
+mod written;
 
 use std::ops::Range;
 
@@ -16,9 +17,14 @@ use crate::document::{Comments, Content, Document, Entry, Line, List, Table, Val
 use crate::records::{DATA, ENTRIES, SECTIONS};
 use crate::syntax::SyntaxError;
 use crate::toml;
+use crate::write::Format;
+
+pub(crate) use self::quoted::{OPENER, as_template, literal_of_template};
+pub(crate) use self::record::kind_at;
+pub(crate) use self::written::{Place, is_expression, is_label, is_template, is_word};
 
 /// The byte order mark a file may start with.
-const BYTE_ORDER_MARK: &str = "\u{feff}";
+pub(crate) const BYTE_ORDER_MARK: &str = "\u{feff}";
 
 /// The section whose records are a list. Every other one is a table.
 const ACTIONS: &str = "actions";
@@ -91,7 +97,10 @@ impl Reader<'_> {
             let above = self.margin("record or section")?;
             if self.next().is_none() {
                 sections.closing = above;
-                return Ok(Document { sections });
+                return Ok(Document {
+                    sections,
+                    format: Format::Native,
+                });
             }
             if self.next() != Some('[') {
                 match sections.entries.last_mut() {
@@ -142,7 +151,10 @@ impl Reader<'_> {
                     entries: vec![section],
                     closing: above,
                 };
-                return Ok(Document { sections });
+                return Ok(Document {
+                    sections,
+                    format: Format::Native,
+                });
             }
             entries.items.push(self.clone_list_entry(above)?);
         }

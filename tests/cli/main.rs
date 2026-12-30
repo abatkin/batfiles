@@ -32,6 +32,7 @@ mod locations;
 mod manifest;
 mod manifest_formats;
 mod manifest_locations;
+mod manifest_writing;
 mod native_errors;
 mod refresh_content;
 mod run_launch;

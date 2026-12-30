@@ -11,6 +11,7 @@ use crate::document::{Comments, Content, Data, Document, Entry, List, Table, Val
 use crate::lines::{comment, comments_between, line_around, whole_lines};
 use crate::records::DATA;
 use crate::syntax::{SyntaxError, moved};
+use crate::write::Format;
 
 pub(crate) fn read(text: &str) -> Result<Document, SyntaxError> {
     Ok(convert(text, &parse(text)?))
@@ -159,7 +160,10 @@ fn convert(text: &str, parsed: &toml_edit::Document<&str>) -> Document {
 fn convert_plain(text: &str, parsed: &toml_edit::Document<&str>) -> Document {
     let mut sections = table(text, parsed.as_table(), &Placed::Lines);
     sections.closing = whole_lines(written(text, Some(parsed.trailing())));
-    Document { sections }
+    Document {
+        sections,
+        format: Format::Toml,
+    }
 }
 
 /// How the comments around the fields of a table are found.

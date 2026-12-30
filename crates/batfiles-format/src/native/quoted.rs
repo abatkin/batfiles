@@ -9,7 +9,7 @@ use simple_expressions::types::error::{Error as ExpressionError, ErrorKind};
 use crate::syntax::SyntaxError;
 
 /// What starts an interpolation, and with another `$` before it is only text.
-pub(super) const OPENER: &str = "${";
+pub(crate) const OPENER: &str = "${";
 
 /// A TOML string: `"..."`, `'...'`, or either with its quotes tripled.
 pub(super) struct Quoted {
@@ -157,18 +157,8 @@ impl Quoted {
         if self.is_literal {
             return Ok(self.text);
         }
-        let mut plain = String::new();
-        let mut from = 0;
-        while let Some((at, is_escaped)) = next_opener(&self.text, from) {
-            if !is_escaped {
-                return Err(not_a_template(self.place(at..at + OPENER.len())));
-            }
-            plain.push_str(&self.text[from..at - 1]);
-            plain.push_str(OPENER);
-            from = at + OPENER.len();
-        }
-        plain.push_str(&self.text[from..]);
-        Ok(plain)
+        unescaped(&self.text)
+            .map_err(|opener| not_a_template(self.place(opener..opener + OPENER.len())))
     }
 }
 
@@ -200,8 +190,29 @@ fn next_opener(text: &str, from: usize) -> Option<(usize, bool)> {
     Some((at, text[from..at].ends_with('$')))
 }
 
+/// `text` with each `$${` made `${`, or where its first unescaped `${` is.
+fn unescaped(text: &str) -> Result<String, usize> {
+    let mut plain = String::new();
+    let mut from = 0;
+    while let Some((at, is_escaped)) = next_opener(text, from) {
+        if !is_escaped {
+            return Err(at);
+        }
+        plain.push_str(&text[from..at - 1]);
+        plain.push_str(OPENER);
+        from = at + OPENER.len();
+    }
+    plain.push_str(&text[from..]);
+    Ok(plain)
+}
+
+/// The text that `template` stands for, if it has nothing to evaluate.
+pub(crate) fn literal_of_template(template: &str) -> Option<String> {
+    unescaped(template).ok()
+}
+
 /// `text` as a template that is exactly it, with nothing to evaluate.
-pub(super) fn as_template(text: &str) -> String {
+pub(crate) fn as_template(text: &str) -> String {
     text.replace(OPENER, "$${")
 }
 

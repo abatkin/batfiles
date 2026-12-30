@@ -12,6 +12,7 @@ use crate::path::{FieldPath, Part, Step};
 use crate::read::{self, ReadError};
 use crate::syntax::SyntaxError;
 use crate::toml;
+use crate::write::Format;
 
 /// A manifest, a clone list, or a `data.toml` as written, valid or not. Every field may be edited but those of a
 /// manifest's `[data]`.
@@ -20,6 +21,8 @@ pub struct Document {
     /// An entry for each section, whose key is the section's name, or for each top-level key of a
     /// `data.toml`. A clone list has the one section [`ENTRIES`](crate::records::ENTRIES).
     pub sections: Table,
+    /// The format it was read from: TOML for a `data.toml`, and native for a clone list.
+    pub(crate) format: Format,
 }
 
 /// A value, with the comments that belong to the field, record, or list item it is the value of.

@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use batfiles_format::{Comments, Content, Line, List, Table, Value};
+use batfiles_format::{Content, Format, Line, Table, Value};
 
 use super::*;
 
@@ -31,89 +31,12 @@ fn built(document: &Document) -> String {
     }
 }
 
-/// Write `document` as TOML: each section and action under a header, and all else inline.
+/// `document` as TOML.
 fn write(document: &Document) -> String {
-    let mut text = String::new();
-    for section in &document.sections.entries {
-        match &section.value.content {
-            Content::Data(data) => text.push_str(data.text()),
-            Content::List(records) => {
-                for record in &records.items {
-                    write_record(&mut text, &format!("[[{}]]", section.key), record);
-                }
-            }
-            _ => write_record(&mut text, &format!("[{}]", section.key), &section.value),
-        }
+    match document.write(Format::Toml, 120) {
+        Ok(text) => text,
+        Err(error) => panic!("{error:?}"),
     }
-    write_lines(&mut text, &document.sections.closing);
-    text
-}
-
-fn write_record(text: &mut String, header: &str, record: &Value) {
-    let Content::Table(table) = &record.content else {
-        panic!("a table");
-    };
-    write_lines(text, &record.comments.above);
-    write_ending(text, header, &record.comments);
-    for entry in &table.entries {
-        write_lines(text, &entry.value.comments.above);
-        let field = format!("{} = {}", key(&entry.key), inline(&entry.value));
-        write_ending(text, &field, &entry.value.comments);
-    }
-    write_lines(text, &table.closing);
-}
-
-fn write_lines(text: &mut String, lines: &[Line]) {
-    for line in lines {
-        match line {
-            Line::Blank => text.push('\n'),
-            Line::Comment(comment) => writeln!(text, "{comment}").expect("a string"),
-        }
-    }
-}
-
-/// `written`, the comment beside it, and the end of the line.
-fn write_ending(text: &mut String, written: &str, comments: &Comments) {
-    let beside = comments.beside.iter().map(|comment| format!(" {comment}"));
-    writeln!(text, "{written}{}", beside.collect::<String>()).expect("a string");
-}
-
-fn key(key: &str) -> String {
-    toml::Value::String(key.to_owned()).to_string()
-}
-
-fn inline(value: &Value) -> String {
-    let (open, close, items, closing): (_, _, Vec<(String, &Value)>, _) = match &value.content {
-        Content::String(text) => return toml::Value::String(text.clone()).to_string(),
-        Content::Integer(integer) => return integer.to_string(),
-        Content::Float(float) => return format!("{float:?}"),
-        Content::Boolean(boolean) => return boolean.to_string(),
-        Content::Datetime(datetime) => return datetime.to_string(),
-        Content::List(List { items, closing }) => {
-            let items = items.iter().map(|item| (String::new(), item));
-            ('[', ']', items.collect(), closing)
-        }
-        Content::Table(Table { entries, closing }) => {
-            let fields = entries
-                .iter()
-                .map(|entry| (format!("{} = ", key(&entry.key)), &entry.value));
-            ('{', '}', fields.collect(), closing)
-        }
-        Content::Data(_) => panic!("data is only a section"),
-    };
-    // One item to a line, so that a comment beside one cannot swallow the next.
-    let mut text = format!("{open}\n");
-    for (key, item) in items {
-        write_lines(&mut text, &item.comments.above);
-        write_ending(
-            &mut text,
-            &format!("{key}{},", inline(item)),
-            &item.comments,
-        );
-    }
-    write_lines(&mut text, closing);
-    text.push(close);
-    text
 }
 
 const TWO_ACTIONS: &str = r##"# variables

@@ -26,7 +26,7 @@ toml_datetime = "1"
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 
 [dependencies]
-# Reads manifest text.
+# Reads and writes manifest text.
 batfiles-format = { path = "crates/batfiles-format" }
 
 # CLI parsing and help.

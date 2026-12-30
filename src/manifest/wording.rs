@@ -2,9 +2,9 @@
 //! name tables, keys, or fields that the author did not write.
 
 use batfiles_format::records::{self, Field, Kind, RecordType};
-use batfiles_format::{Content, Document, FieldPath, Problem, ReadError, Step};
+use batfiles_format::{Content, Document, FieldPath, Problem, ReadError, Step, dotted_key};
 
-use super::assignment::{ConfigPath, dotted_key};
+use super::assignment::ConfigPath;
 use super::check::{ManifestErrorKind, named_remote_of, tree_of};
 use super::data::{DATE_OR_TIME, NOT_FINITE, not_data};
 use super::file::ManifestFormat;
