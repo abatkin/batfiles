@@ -538,6 +538,36 @@ fn a_clone_keeps_the_control_characters_that_messages_escape() {
 /// Windows allows no control character in a name.
 #[cfg(unix)]
 #[test]
+fn control_characters_in_the_name_of_a_list_are_escaped_in_messages() {
+    let tree = Tree::native();
+    tree.write_manifest("[actions]\nplugins: git-clone-list \"plug\\nins.txt\" ~/.plugins\n");
+    let error = || stderr_of(&tree.batfiles().arg("sync").assert().failure().code(1));
+
+    let missing = error();
+    assert!(
+        missing.contains("no such file in the repository: ")
+            && missing.contains("/plug\\nins.txt\n"),
+        "{missing}"
+    );
+    tree.repo_file("plug\nins.txt", "https://e.example/a.git colour=blue\n");
+    let invalid = error();
+    assert!(
+        invalid.contains("/plug\\nins.txt: unknown attribute `colour`"),
+        "{invalid}"
+    );
+    assert!(invalid.contains("\nat line 1, column 25\n"), "{invalid}");
+
+    tree.repo_file("plug\nins.txt", "");
+    let empty = stderr_of(&tree.batfiles().args(["sync", "-v"]).assert().success());
+    assert!(
+        empty.contains("no repositories to clone in plug\\nins.txt\n"),
+        "{empty}"
+    );
+}
+
+/// Windows allows no control character in a name.
+#[cfg(unix)]
+#[test]
 fn control_characters_in_the_dest_dir_are_escaped_in_messages() {
     let origin = BareRepo::new();
     let tree = Tree::native();
@@ -836,6 +866,24 @@ fn an_id_written_as_an_attribute_is_answered_with_the_label_to_write() {
     assert!(
         error.contains(
             "`p10k: https://github.com/romkatv/powerlevel10k.git`\nat line 1, column 61\n"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_invalid_id_written_as_an_attribute_is_not_suggested_as_a_label() {
+    let error = refused("https://e.example/a.git id=ack.vim\n");
+    assert!(error.contains("`<id>: https://e.example/a.git`"), "{error}");
+}
+
+#[test]
+fn a_nul_in_the_text_is_answered_with_its_removal() {
+    let error = refused("https://e.example/a.git\n  dest-name=\"a\0b\"\n");
+    assert!(
+        error.contains(
+            "the NUL character U+0000 cannot be in a clone list: remove it\n\
+             at line 2, column 15\n"
         ),
         "{error}"
     );

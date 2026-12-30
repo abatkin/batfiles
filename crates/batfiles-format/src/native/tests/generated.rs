@@ -647,7 +647,7 @@ fn quotes_hold_what_they_do_in_toml() {
 
 /// Nothing a file can hold makes reading panic, and every error is somewhere in it.
 fn check(text: &str) {
-    for error in [read(text), read_clone_list(text)]
+    for error in [read(text), read_clone_list(text, |_| true)]
         .into_iter()
         .filter_map(Result::err)
     {

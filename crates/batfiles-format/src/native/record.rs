@@ -230,7 +230,7 @@ impl Reader<'_> {
     }
 
     /// Refuse the `id` attribute here, whose `=` is at `equals`, showing the label to write
-    /// instead, with the ID and the repository that the entry has before here if they serve.
+    /// instead, with its ID if that is one and the repository if it is before here.
     fn id_attribute(&self, equals: usize, entry: &Table) -> SyntaxError {
         let mut value = self.from(equals + 1);
         if self.text[..equals].ends_with([' ', '\t']) {
@@ -245,12 +245,8 @@ impl Reader<'_> {
             Ok(Value {
                 content: Content::String(id),
                 ..
-            }) => id.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "-"),
-            _ => String::new(),
-        };
-        let id = match id.trim_start_matches(['-', '_']) {
-            "" => "<id>",
-            id => id,
+            }) if (self.is_id)(&id) => id,
+            _ => "<id>".to_owned(),
         };
         let repository = entry
             .get(ENTRY.positional[0].name)

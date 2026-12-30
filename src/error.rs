@@ -205,7 +205,7 @@ pub(crate) enum Error {
 
     // Carrying an action out.
     /// An action naming a source the repository does not contain.
-    #[error("no such file in the repository: {}", .path.display())]
+    #[error("no such file in the repository: {}", shown_path(.path))]
     SourceMissing { path: PathBuf },
 
     /// An action source refers to a remote that has not been materialized.
@@ -448,7 +448,7 @@ pub(crate) enum Error {
     UnsupportedOnPlatform { action_type: &'static str },
 
     /// A clone list failed parsing or validation.
-    #[error("invalid clone list in {}: {source}", .path.display())]
+    #[error("invalid clone list in {}: {source}", shown_path(.path))]
     CloneList {
         path: PathBuf,
         source: Box<clone_list::CloneListError>,

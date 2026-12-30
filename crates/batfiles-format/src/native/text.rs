@@ -24,6 +24,8 @@ pub(super) struct Reader<'t> {
     /// The same text, which every expression parsed from it shares.
     shared: Arc<str>,
     pub at: usize,
+    /// Whether text is an ID, for a hint that suggests one. Nothing is until the caller says so.
+    pub is_id: fn(&str) -> bool,
 }
 
 /// One part of a dotted key.
@@ -78,6 +80,7 @@ impl<'t> Reader<'t> {
             text,
             shared: Arc::from(text),
             at: 0,
+            is_id: |_| false,
         }
     }
 

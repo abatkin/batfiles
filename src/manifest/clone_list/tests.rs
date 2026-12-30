@@ -256,7 +256,7 @@ fn names_that_differ_are_not_in_conflict() {
 /// The format package describes an entry with the fields that [`EntryFields`] has.
 #[test]
 fn an_entry_is_described_as_it_is_read() {
-    let document = Document::from_clone_list("a nope=1\n").expect("the syntax");
+    let document = Document::from_clone_list("a nope=1\n", ItemId::is_valid).expect("the syntax");
     let error = document.read::<ListFields>().err().expect("an error");
     let Problem::UnknownField(read) = error.problem() else {
         panic!("{error}");

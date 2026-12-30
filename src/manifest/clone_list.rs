@@ -83,7 +83,7 @@ pub(crate) fn read(path: &Path) -> Result<Vec<CloneListEntry>, Error> {
 /// Every entry the text declares, or the first fault and where it is.
 fn parse(text: &str) -> Result<Vec<CloneListEntry>, Box<CloneListError>> {
     let refused = |kind, location| Box::new(CloneListError { kind, location });
-    let document = Document::from_clone_list(text).map_err(|error| {
+    let document = Document::from_clone_list(text, ItemId::is_valid).map_err(|error| {
         let location = ManifestLocation::new(text, &error.span, error.first.as_ref());
         refused(CloneListErrorKind::Malformed(error.message), location)
     })?;

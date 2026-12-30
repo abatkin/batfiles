@@ -291,10 +291,14 @@ the same way whichever format the manifest is in:
 https://github.com/tpope/vim-fugitive.git
 
 # zsh plugins
-p10k: https://github.com/romkatv/powerlevel10k.git
-  dest-name=powerlevel10k
--     https://github.com/company/internal-zsh-tools.git when=work
+prompt: https://github.com/romkatv/powerlevel10k.git
+  dest-name=p10k
+  ref=master
+-       https://github.com/company/internal-zsh-tools.git when=work
 ```
+
+If the action that reads this list has the ID `plugins`, the address
+`plugins.prompt` selects the second entry, which clones into `p10k`.
 
 ```text
 [<id>: | -] <repository> [<key>=<value> ...] [# <comment>]
@@ -304,16 +308,19 @@ An entry starts at the left margin, and an indented line continues the entry
 above it. Extra spaces and blank lines mean nothing.
 
 The optional ID is the first word and ends with a colon, as in
-`p10k: https://example.com/pkg.git`. A space follows the colon, or a line break
+`prompt: https://example.com/pkg.git`. A space follows the colon, or a line break
 with the repository on an indented line. Without either, the colon is part of the
 repository and the entry has no ID, so `git@example.com:pkg.git` needs no quotes
-and `p10k:https://example.com/pkg.git` is all one repository. An ID follows the
+and `prompt:https://example.com/pkg.git` is all one repository. An ID follows the
 [ID rules](#names-and-ids), permits
 [individual selection](cmdline.md#addresses), and appears in diagnostics as
-`id=p10k, plugins.txt line 5`. Other entries are named by file and line alone,
-the line being the one the entry starts on. `-` holds the place of an ID, so that
-repositories line up, and means the same as leaving it out. IDs are never derived
-from directory names: `ack.vim` is a valid directory name but not an ID.
+`id=prompt, plugins.txt line 5`. Other entries are named by file and line alone,
+the line being the one the entry starts on. IDs are never derived from directory
+names: `ack.vim` is a valid directory name but not an ID.
+
+The `-` is optional and only aligns the columns. Removing it and moving the
+repository to the left margin gives exactly the same entry. With the spaces left
+in place, the line would continue the entry above.
 
 The repository is required and is passed to Git as its text says. The attributes
 after it are optional, in any order:

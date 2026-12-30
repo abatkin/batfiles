@@ -928,8 +928,13 @@ fn errors_say_what_to_write_instead_and_point_to_it() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
+/// A rule for IDs that is a caller's own.
+fn is_id(text: &str) -> bool {
+    text.starts_with("p10")
+}
+
 fn clone_list(text: &str) -> Document {
-    Document::from_clone_list(text)
+    Document::from_clone_list(text, is_id)
         .unwrap_or_else(|error| panic!("{} at {:?}\n{text}", error.message, error.span))
 }
 
@@ -995,7 +1000,7 @@ fn a_clone_list_line_with_the_wrong_indentation_is_refused_or_means_the_same() {
             let mut lines: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
             lines[changed] = format!("{indent}{}", lines[changed].trim_start());
             let text = lines.join("\n");
-            if let Ok(document) = Document::from_clone_list(&text) {
+            if let Ok(document) = Document::from_clone_list(&text, is_id) {
                 assert_eq!(said(&document), expected, "{text}");
             }
         }
@@ -1011,7 +1016,7 @@ fn clone_list_errors_say_what_to_write_instead_and_point_to_it() {
             "https://e.example/a «id=»p10k\n",
             "`p10k: https://e.example/a`",
         ),
-        ("'my repo' ref=b\n  «id =» \"a.b\"\n", "`a-b: 'my repo'`"),
+        ("'my repo' ref=b\n  «id =» \"a.b\"\n", "`<id>: 'my repo'`"),
         ("a: b «id=»\n", "`<id>: b`"),
         ("«id=»p10k https://e.example/a\n", "`p10k: <repository>`"),
         ("'' «id=»[a]\n", "`<id>: <repository>`"),
@@ -1051,7 +1056,14 @@ fn clone_list_errors_say_what_to_write_instead_and_point_to_it() {
         ("a ref=«{» b = 1 }\n", "as in `ref=\"...\"`"),
         ("a ref=b«,» c\n", "as in `ref=\"...\"`"),
         ("a ref=\"b«\\q»\"\n", "not an escape"),
-        ("a ref=\"b«\u{7}»\"\n", "the control character U+0007"),
+        (
+            "a ref=\"b«\u{7}»\"\n",
+            "the control character U+0007 cannot be in the text: write it as `\\u0007`",
+        ),
+        (
+            "a\n  dest-name=\"b«\0»\"\n",
+            "U+0000 cannot be in a clone list: remove it",
+        ),
         // Interpolation.
         ("«${»x}\n", "put the text in single quotes"),
         ("a dest-name=x«${»y}\n", "put the text in single quotes"),
@@ -1063,7 +1075,7 @@ fn clone_list_errors_say_what_to_write_instead_and_point_to_it() {
         ("a\n«ref=»b\n", "missing its indentation?"),
     ] {
         let (text, marks) = unmarked(marked);
-        let Err(error) = Document::from_clone_list(&text) else {
+        let Err(error) = Document::from_clone_list(&text, is_id) else {
             wrong.push(format!("{marked}is read"));
             continue;
         };

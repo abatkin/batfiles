@@ -130,9 +130,10 @@ impl Document {
     }
 
     /// Read the text of a clone list: native records with no section header and no types, each
-    /// written with what [`ENTRY`](crate::records::ENTRY) says.
-    pub fn from_clone_list(text: &str) -> Result<Self, SyntaxError> {
-        let document = native::read_clone_list(text)?;
+    /// written with what [`ENTRY`](crate::records::ENTRY) says. IDs are not checked: `is_id` says
+    /// which text an error may suggest as one.
+    pub fn from_clone_list(text: &str, is_id: fn(&str) -> bool) -> Result<Self, SyntaxError> {
+        let document = native::read_clone_list(text, is_id)?;
         depth::check(&document)?;
         Ok(document)
     }

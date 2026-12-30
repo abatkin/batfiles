@@ -24,21 +24,34 @@ const BYTE_ORDER_MARK: &str = "\u{feff}";
 const ACTIONS: &str = "actions";
 
 pub(crate) fn read(text: &str) -> Result<Document, SyntaxError> {
-    reader(text)?.document()
+    check_characters(text)?;
+    reader(text).document()
 }
 
-pub(crate) fn read_clone_list(text: &str) -> Result<Document, SyntaxError> {
-    reader(text)?.clone_list()
+pub(crate) fn read_clone_list(
+    text: &str,
+    is_id: fn(&str) -> bool,
+) -> Result<Document, SyntaxError> {
+    // The escape that a manifest can hold a NUL as is no use to an entry.
+    check_characters(text).map_err(|error| match &text[error.span.clone()] {
+        "\0" => SyntaxError::new(
+            error.span,
+            "the NUL character U+0000 cannot be in a clone list: remove it",
+        ),
+        _ => error,
+    })?;
+    let mut reader = reader(text);
+    reader.is_id = is_id;
+    reader.clone_list()
 }
 
 /// A reader of `text` from its start.
-fn reader(text: &str) -> Result<Reader<'_>, SyntaxError> {
-    check_characters(text)?;
+fn reader(text: &str) -> Reader<'_> {
     let mut reader = Reader::new(text);
     if text.starts_with(BYTE_ORDER_MARK) {
         reader.at = BYTE_ORDER_MARK.len();
     }
-    Ok(reader)
+    reader
 }
 
 /// Refuse the control characters that TOML does, so that either format can hold any text.
