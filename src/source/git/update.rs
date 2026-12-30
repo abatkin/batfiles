@@ -7,7 +7,7 @@ use super::GitError;
 use super::process::{as_path, launch, query, run_git, stderr_summary};
 use crate::error::Error;
 use crate::filesystem::mode::RunMode;
-use crate::output::{Reporter, Verb};
+use crate::output::{Reporter, Verb, escape_controls, shown_path};
 
 /// Leave a validated clone's dirty worktree unchanged with a warning. Follow
 /// the declared ref, or update the current branch from its upstream. Return whether the
@@ -45,16 +45,17 @@ fn update_to_ref(dest: &Path, git_ref: &str, reporter: &Reporter) -> Result<bool
 fn report_update(dest: &Path, outcome: UpdateOutcome, target: &str, reporter: &Reporter) -> bool {
     let moved = matches!(outcome, UpdateOutcome::Advanced | UpdateOutcome::Switched);
     match outcome {
-        UpdateOutcome::Unchanged => reporter.detail(1, &format!("unchanged {}", dest.display())),
+        UpdateOutcome::Unchanged => reporter.detail(1, &format!("unchanged {}", shown_path(dest))),
         UpdateOutcome::Advanced => reporter.info(&format!(
             "{} {}",
             Verb::Update.for_mode(RunMode::Perform),
-            dest.display()
+            shown_path(dest)
         )),
         UpdateOutcome::Switched => reporter.info(&format!(
-            "{} {} to {target}",
+            "{} {} to {}",
             Verb::SwitchRef.for_mode(RunMode::Perform),
-            dest.display()
+            shown_path(dest),
+            escape_controls(target)
         )),
         UpdateOutcome::Skipped => {}
     }
@@ -231,7 +232,7 @@ fn overwritten_by(dest: &Path, target: &str) -> Result<Option<PathBuf>, Error> {
 fn obstruction_message(path: &Path, publisher: &str) -> String {
     format!(
         "it has a file of its own at {}, which {publisher} now tracks",
-        path.display()
+        shown_path(path)
     )
 }
 
@@ -314,7 +315,7 @@ fn update_tracking(dest: &Path, reporter: &Reporter) -> Result<bool, Error> {
 
 /// Warn that the clone was not updated, including the reason.
 fn warn_skipped_update(reporter: &Reporter, dest: &Path, because: &str) {
-    reporter.warn(&format!("not updating {}: {because}", dest.display()));
+    reporter.warn(&format!("not updating {}: {because}", shown_path(dest)));
 }
 
 /// Check staged, unstaged, and untracked content, regardless of Git display

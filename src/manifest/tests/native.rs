@@ -1,8 +1,8 @@
 //! Native manifests: the fixtures in both formats, and the format package's record descriptions
 //! held to the types in this one.
 
-use batfiles_format::Data;
 use batfiles_format::records::{self, CANDIDATES, CASE, FORGE, Field, Kind, RecordType, VARIABLE};
+use batfiles_format::{Data, Problem, ReadError};
 
 use super::*;
 
@@ -392,17 +392,20 @@ fn a_literal_placeholder_in_a_template_is_the_text_it_was_written_as() {
 /// The names that reading `text` as a manifest's fields says were expected instead of `nope`.
 fn expected(text: &str) -> Vec<String> {
     let error = read_fields(text).expect_err(text);
-    let (_, names) = error
-        .strip_prefix("unknown ")
-        .and_then(|error| error.split_once("`nope`, expected "))
-        .unwrap_or_else(|| panic!("{text}\n{error}"));
-    let names = names.split('`').skip(1).step_by(2);
-    names.map(str::to_owned).collect()
+    match error.problem() {
+        Problem::UnknownField(names) => names.iter().map(|name| (*name).to_owned()).collect(),
+        // The types of a record are the variants of an enum, which come as one text.
+        Problem::WrongValue(variants) => {
+            let names = variants.split('`').skip(1).step_by(2);
+            names.map(str::to_owned).collect()
+        }
+        _ => panic!("{text}\n{error}"),
+    }
 }
 
 /// What a manifest in TOML is read as before it is checked, or what its schema refuses it with.
-fn read_fields(text: &str) -> Result<String, String> {
-    let fields: ManifestFields = document(text).read().map_err(|error| error.to_string())?;
+fn read_fields(text: &str) -> Result<String, ReadError> {
+    let fields: ManifestFields = document(text).read()?;
     let vars: Vec<_> = fields
         .vars
         .into_iter()
@@ -445,7 +448,7 @@ impl Described {
     }
 
     /// What the record is read as when its field `name` is `value`.
-    fn with(&self, name: &str, value: &str) -> Result<String, String> {
+    fn with(&self, name: &str, value: &str) -> Result<String, ReadError> {
         read_fields(&self.record(&format!("{name} = {value}"), name))
     }
 
@@ -456,7 +459,8 @@ impl Described {
         let given = |own: &str| self.with(name, &value(own));
         let is_template =
             |own: &str| given(own).is_ok_and(|shown| shown.contains("TemplateString(\"mark/er\")"));
-        let is_boolean = given("'x'").is_err_and(|error| error.ends_with("expected a boolean"));
+        let is_boolean =
+            given("'x'").is_err_and(|error| error.to_string().ends_with("expected a boolean"));
         assert_eq!(is_boolean, field.kind == Kind::Boolean, "{what}");
         assert_eq!(
             is_template("'mark/er'"),
@@ -473,7 +477,8 @@ impl Described {
         let is_table_of_data = given("{ nope = [1, { a = true }] }").is_ok();
         assert_eq!(is_table_of_data, field.kind == Kind::Data, "{what}");
 
-        let is_table = given("{ nope = 1 }").is_err_and(|error| error.contains("unknown field"));
+        let is_table = given("{ nope = 1 }")
+            .is_err_and(|error| matches!(error.problem(), Problem::UnknownField(_)));
         if !is_table {
             assert!(field.fields.is_empty(), "{what}");
             return;
@@ -560,7 +565,8 @@ fn records_are_described_as_the_manifest_types_read_them() {
         for field in positional().map(|field| field.name).chain(shape.block) {
             if !record.is_alternative() {
                 let error = read_fields(&record.record("", field)).expect_err(field);
-                assert_eq!(error, format!("missing field `{field}`"), "{}", shape.name);
+                let expected = format!("missing field `{field}`");
+                assert_eq!(error.to_string(), expected, "{}", shape.name);
             }
         }
         if !record.is_alternative() {

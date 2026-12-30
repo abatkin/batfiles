@@ -16,7 +16,7 @@ use super::file::ManifestFormat;
 use super::remote::Remote;
 use super::trigger::{AfterTarget, RunCommand, Trigger};
 use crate::manifest::assignment::{AssignmentSource, ConfigFormat, ConfigPath};
-use crate::manifest::condition::{Condition, SyntaxError};
+use crate::manifest::condition::{Condition, Gate, GateFault, SyntaxError};
 use crate::manifest::entry_filter::{GlobFilter, Pattern};
 use crate::manifest::item::ItemId;
 use crate::manifest::repo_path::{REMOTE_PREFIX, RepoPath};
@@ -918,20 +918,15 @@ pub(super) fn check_conditions(
     unless: Option<&Condition>,
     record: &DeclarationName,
 ) -> Result<(), ManifestError> {
-    if when.is_some() && unless.is_some() {
-        return Err(ManifestErrorKind::BothConditions {
+    Gate::check(when, unless).map_err(|fault| match fault {
+        GateFault::Both => ManifestErrorKind::BothConditions {
             record: record.clone(),
         }
-        .between_fields(["when", "unless"].map(|field| record.path().key(field))));
-    }
-    for (spelling, condition) in [("when", when), ("unless", unless)] {
-        if let Some(condition) = condition {
-            condition.syntax().map_err(|error| {
-                syntax_error(record, spelling, error).at(record.path().key(spelling))
-            })?;
+        .between_fields(["when", "unless"].map(|field| record.path().key(field))),
+        GateFault::Syntax(field, error) => {
+            syntax_error(record, field, error).at(record.path().key(field))
         }
-    }
-    Ok(())
+    })
 }
 
 fn syntax_error(

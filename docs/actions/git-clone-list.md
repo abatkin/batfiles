@@ -23,7 +23,7 @@ list by its declared source, including any remote qualifier.
 Selected lists must exist during [preparation](../cmdline.md#clone-list-preparation).
 The destination container is created even for an empty list. Entries run in
 list order with `git-clone` behavior and [entry-specific failures](../cmdline.md#clone-list-entry-failures).
-An entry with an `id` can be [addressed](../cmdline.md#addresses) individually.
+An entry with an ID, as in `p10k: <repository>`, can be [addressed](../cmdline.md#addresses) individually.
 
 See [common action fields](../repoformat.md#actions) for `id`, `group`, and
 conditions.

@@ -136,7 +136,7 @@ fn a_malformed_list_in_a_late_inclusion_stops_the_run_before_the_first_action() 
     );
     assert!(stderr.contains("plugins.txt"), "{stderr}");
     assert!(stderr.contains("line 2"), "{stderr}");
-    assert!(stderr.contains("unknown key `colour`"), "{stderr}");
+    assert!(stderr.contains("unknown attribute `colour`"), "{stderr}");
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn an_included_list_with_nothing_to_clone_still_makes_its_directory() {
 fn addressed(fields: &str) -> (BareRepo, BareRepo, Tree) {
     let upstream = BareRepo::new();
     let list = format!(
-        "{} id=zsh-z\n{} id=p10k\n",
+        "zsh-z: {}\np10k:\n  {}\n",
         display(&upstream.another("zsh-z")),
         display(&upstream.another("p10k")),
     );

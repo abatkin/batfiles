@@ -928,6 +928,168 @@ fn errors_say_what_to_write_instead_and_point_to_it() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
+/// A rule for IDs that is a caller's own.
+fn is_id(text: &str) -> bool {
+    text.starts_with("p10")
+}
+
+fn clone_list(text: &str) -> Document {
+    Document::from_clone_list(text, is_id)
+        .unwrap_or_else(|error| panic!("{} at {:?}\n{text}", error.message, error.span))
+}
+
+/// What a clone list's entries hold.
+fn listed(text: &str) -> String {
+    said(&clone_list(text))
+}
+
+#[test]
+fn a_clone_list_holds_records_with_no_header_or_type() {
+    assert_eq!(
+        listed(
+            r#"# plugins
+https://example.com/a.git#part # note
+p10k: git@github.com:user/repo.git
+  dest-name=powerlevel10k # beside
+  when="facts.os == 'linux'"
+
+-     C:\src\repo ref='${x}' unless=work
+"$${a} \u00e9" dest-name=$${b} ref='$${c}'
+"#
+        ),
+        "{\"entries\" = [\
+         {\"repository\" = \"https://example.com/a.git#part\"}, \
+         {\"id\" = \"p10k\", \"repository\" = \"git@github.com:user/repo.git\", \
+         \"dest-name\" = \"powerlevel10k\", \"when\" = \"facts.os == 'linux'\"}, \
+         {\"repository\" = \"C:\\\\src\\\\repo\", \"ref\" = \"${x}\", \"unless\" = \"work\"}, \
+         {\"repository\" = \"${a} é\", \"dest-name\" = \"${b}\", \"ref\" = \"$${c}\"}]}"
+    );
+    assert_eq!(listed(""), "{\"entries\" = []}");
+}
+
+#[test]
+fn a_dash_and_the_space_after_it_mean_nothing() {
+    let plain = listed("a ref=b\nc\n");
+    for text in [
+        "- a ref=b\n-   c\n",
+        "-\n  a\n  ref=b\n- c",
+        "\u{feff}- a\r\n\tref=b\r\nc\r\n",
+    ] {
+        assert_eq!(listed(text), plain, "{text:?}");
+    }
+}
+
+#[test]
+fn a_clone_list_keeps_its_comments_and_blank_lines() {
+    let mut document = clone_list("# top\n\na: b # beside\n  # own\n\n# end\n");
+    let entry = document.get_mut(&path("entries.0")).expect("an entry");
+    assert_eq!(entry.comments.above, [comment("# top"), Line::Blank]);
+    assert_eq!(entry.comments.beside.as_deref(), Some("# beside"));
+    let table = entry.content.as_table().expect("a table");
+    assert_eq!(table.closing, [comment("# own")]);
+    assert_eq!(document.sections.closing, [Line::Blank, comment("# end")]);
+}
+
+#[test]
+fn a_clone_list_line_with_the_wrong_indentation_is_refused_or_means_the_same() {
+    let text = "a: b ref=c\n# note\nd:\n  e\n  ref=f\n- g\n  dest-name=h\n-\n  i when=j\nk\n";
+    let lines: Vec<&str> = text.lines().collect();
+    let expected = listed(text);
+    for changed in 0..lines.len() {
+        for indent in ["", " ", "    ", "\t"] {
+            let mut lines: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+            lines[changed] = format!("{indent}{}", lines[changed].trim_start());
+            let text = lines.join("\n");
+            if let Ok(document) = Document::from_clone_list(&text, is_id) {
+                assert_eq!(said(&document), expected, "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn clone_list_errors_say_what_to_write_instead_and_point_to_it() {
+    let mut wrong = Vec::new();
+    for (marked, message) in [
+        // An ID that is not a label.
+        (
+            "https://e.example/a «id=»p10k\n",
+            "`p10k: https://e.example/a`",
+        ),
+        ("'my repo' ref=b\n  «id =» \"a.b\"\n", "`<id>: 'my repo'`"),
+        ("a: b «id=»\n", "`<id>: b`"),
+        ("«id=»p10k https://e.example/a\n", "`p10k: <repository>`"),
+        ("'' «id=»[a]\n", "`<id>: <repository>`"),
+        // Values.
+        ("«a»:\n", "`repository` is missing"),
+        ("«-»\na\n", "is the next line missing its indentation?"),
+        (
+            "a «b»\n",
+            "one value too many: a clone-list entry takes `repository`",
+        ),
+        ("a ref=b «c»\n", "as in `ref=\"b c\"`"),
+        ("a ref=\"b\" «c»\n", "goes before the first `key=value`"),
+        (
+            "a «repository=»b\n",
+            "`repository` is written without a key",
+        ),
+        ("a «ref=»\n", "write it right after the `=`"),
+        ("a «ref =» b\n", "write `ref=<value>`"),
+        ("a «ref»=b «ref»=c\n", "`ref` is written twice"),
+        ("a «{»\n", "takes no block"),
+        ("a ref=«'»b\n", "this quote is never closed"),
+        // One value, and never a list or a table.
+        (
+            "foo.git ref=a«,»b when=c\n",
+            "`ref` takes one value: a value with a comma in it needs quotes, as in `ref=\"a,b\"`",
+        ),
+        ("a ref=b«,»\\c\n", "as in `ref=\"...\"`"),
+        (
+            "a«,»b\n",
+            "`repository` takes one value: a value with a comma in it needs quotes, as in `\"a,b\"`",
+        ),
+        (
+            "a ref=«{b}»\n",
+            "`ref` takes one value: a value that starts with `{` needs quotes, as in `ref=\"{b}\"`",
+        ),
+        ("«{a}»\n", "as in `\"{a}\"`"),
+        ("a ref=«{» b = 1 }\n", "as in `ref=\"...\"`"),
+        ("a ref=b«,» c\n", "as in `ref=\"...\"`"),
+        ("a ref=\"b«\\q»\"\n", "not an escape"),
+        (
+            "a ref=\"b«\u{7}»\"\n",
+            "the control character U+0007 cannot be in the text: write it as `\\u0007`",
+        ),
+        (
+            "a\n  dest-name=\"b«\0»\"\n",
+            "U+0000 cannot be in a clone list: remove it",
+        ),
+        // Interpolation.
+        ("«${»x}\n", "put the text in single quotes"),
+        ("a dest-name=x«${»y}\n", "put the text in single quotes"),
+        ("a ref=\"é \\\" «${»y}\"\n", "put the text in single quotes"),
+        // Indentation.
+        ("  «a»\n", "a clone-list entry starts at the left margin"),
+        ("a\n  «b:» c\n", "an entry starts at the left margin"),
+        ("a ref=x\n  «b»\n", "an entry starts at the left margin"),
+        ("a\n«ref=»b\n", "missing its indentation?"),
+    ] {
+        let (text, marks) = unmarked(marked);
+        let Err(error) = Document::from_clone_list(&text, is_id) else {
+            wrong.push(format!("{marked}is read"));
+            continue;
+        };
+        let place: Vec<_> = [error.first, Some(error.span)]
+            .into_iter()
+            .flatten()
+            .collect();
+        if place != marks || !error.message.contains(message) {
+            wrong.push(format!("{marked}{place:?} {}", error.message));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 /// `marked` without its `«»`, and where each pair was.
 fn unmarked(marked: &str) -> (String, Vec<std::ops::Range<usize>>) {
     let mut text = String::new();

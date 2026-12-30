@@ -68,6 +68,37 @@ fn a_repository_is_cloned_and_installed_in_one_command() {
     }
 }
 
+/// Windows allows no control character in a name.
+#[cfg(unix)]
+#[test]
+fn control_characters_in_the_source_and_destination_are_escaped_in_messages() {
+    let tree = Tree::roots();
+    let empty = BareRepo::new();
+    let cloned = |from: &BareRepo, to: &str| {
+        let source = tree.path(&format!("{to} from\nhere"));
+        std::os::unix::fs::symlink(from.origin(), &source).expect("a link");
+        let dest = tree.path(&format!("{to}\nthere"));
+        let run = || {
+            let mut command = tree.batfiles();
+            command.env("BATFILES_DIR", &dest);
+            command.args(["clone", &display(&source)]).assert()
+        };
+        (stderr_of(&run()), stderr_of(&run().failure().code(1)), dest)
+    };
+
+    let (first, again, dest) = cloned(&origin(), "leaf");
+    assert!(dest.join("batfiles.toml").is_file(), "{first}");
+    assert!(tree.home(".gitconfig").is_file(), "{first}");
+    let said = first.lines().next().expect("a message");
+    assert!(said.starts_with("cloned "), "{first}");
+    assert!(said.contains("/leaf\\nthere from "), "{first}");
+    assert!(said.ends_with("/leaf from\\nhere"), "{first}");
+    assert!(again.contains("/leaf\\nthere already exists; "), "{again}");
+
+    let (first, _, _) = cloned(&empty, "other");
+    assert!(first.contains("/other\\nthere has no "), "{first}");
+}
+
 #[test]
 fn the_default_destination_is_dotfiles_under_the_selected_home() {
     let tree = Tree::roots();

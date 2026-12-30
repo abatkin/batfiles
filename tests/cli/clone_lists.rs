@@ -107,7 +107,7 @@ fn an_entry_carries_a_condition_of_its_own() {
     let origin = BareRepo::new();
     let tree = one_list(&format!(
         "{origin} dest-name=everywhere\n\
-         {origin} dest-name=only-at-work when=\"work\" id=at-work\n\
+         at-work: {origin} dest-name=only-at-work when=\"work\"\n\
          {origin} dest-name=not-on-windows unless=\"facts.family == 'windows'\"\n",
         origin = display(&origin.origin())
     ));
@@ -245,14 +245,14 @@ fn missing_repository(origin: &BareRepo) -> std::path::PathBuf {
 fn a_failing_entry_names_its_id_where_it_has_one() {
     let origin = BareRepo::new();
     let tree = one_list(&format!(
-        "{} id=p10k dest-name=gone\n",
+        "# prompt\n\np10k:\n  {}\n  dest-name=gone\n",
         display(&missing_repository(&origin))
     ));
 
     let assertion = tree.batfiles().arg("sync").assert().success();
 
     assert!(
-        stderr_of(&assertion).contains("(id=p10k, plugins.txt line 1)"),
+        stderr_of(&assertion).contains("(id=p10k, plugins.txt line 3)"),
         "{}",
         stderr_of(&assertion)
     );
@@ -441,7 +441,153 @@ dest-dir = "~/.plugins"
     let stderr = stderr_of(&assertion);
     assert!(stderr.contains("plugins.txt"), "{stderr}");
     assert!(stderr.contains("line 2"), "{stderr}");
-    assert!(stderr.contains("unknown key `colour`"), "{stderr}");
+    assert!(stderr.contains("unknown attribute `colour`"), "{stderr}");
+}
+
+#[test]
+fn a_nul_stops_the_run_before_the_first_action() {
+    for (list, field, place) in [
+        (
+            "plugin: \"local\\u0000repo\" dest-name=plugin\n",
+            "repository",
+            "at line 1, column 9\n",
+        ),
+        (
+            "plugin: local\n  ref=\"ma\\u0000in\"\n",
+            "ref",
+            "at line 2, column 7\n",
+        ),
+        (
+            "plugin: local\n  ref=main\n  dest-name=\"plu\\u0000gin\"\n",
+            "dest-name",
+            "at line 3, column 13\n",
+        ),
+    ] {
+        let tree = one_list(list);
+        let lists = fs::read_to_string(tree.manifest()).expect("the manifest");
+        tree.write_manifest(&format!(
+            "[[actions]]\ntype = \"create-dir\"\ndest = \"~/made\"\n\n{lists}"
+        ));
+
+        let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+
+        assert!(!tree.home("made").exists(), "{field}: an action ran");
+        assert!(!tree.home(".plugins").exists(), "{field}: the list ran");
+        let stderr = stderr_of(&assertion);
+        assert!(
+            stderr.contains(&format!("`{field}` holds a NUL character")),
+            "{stderr}"
+        );
+        assert!(stderr.contains(place), "{field}:\n{stderr}");
+    }
+}
+
+#[test]
+fn control_characters_in_an_entry_are_escaped_in_what_is_said_about_it() {
+    let list = "plugin: \"a\\nb\" ref=\"c\\u001Bd\" dest-name=plugin\n\
+                off: \"e\\nf\" dest-name=off when=\"1 == 2\"\n";
+    let assertion = one_list(list)
+        .batfiles()
+        .args(["sync", "--dry-run", "-v"])
+        .assert()
+        .success();
+
+    let stderr = stderr_of(&assertion);
+    assert!(
+        stderr.contains("plugin from a\\nb at c\\u{1b}d\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("not cloning e\\nf (id=off, plugins.txt line 2): when "),
+        "{stderr}"
+    );
+}
+
+/// Windows allows no control character in a name.
+#[cfg(unix)]
+#[test]
+fn a_clone_keeps_the_control_characters_that_messages_escape() {
+    let origin = BareRepo::new();
+    let odd = tempfile::tempdir().expect("a directory");
+    let repository = odd.path().join("a\nb");
+    std::os::unix::fs::symlink(origin.origin(), &repository).expect("a link");
+    let list = format!(
+        "\"{}\" dest-name=\"c\\u001Bd\"\n",
+        display(&repository).replace('\n', "\\n")
+    );
+    let tree = one_list(&list);
+
+    for said in ["cloned ", "unchanged "] {
+        let assertion = tree.batfiles().args(["sync", "-v"]).assert().success();
+        let stderr = stderr_of(&assertion);
+        assert!(stderr.contains(said), "{stderr}");
+        assert!(stderr.contains("/.plugins/c\\u{1b}d"), "{stderr}");
+        assert!(!stderr.contains('\u{1b}'), "{stderr}");
+    }
+    assert_eq!(entries(&tree.home(".plugins")), ["c\u{1b}d"]);
+
+    fs::remove_file(&repository).expect("no repository");
+    fs::remove_dir_all(tree.home(".plugins")).expect("no clone");
+    let stderr = stderr_of(&tree.batfiles().arg("sync").assert().success());
+    assert!(
+        stderr.contains("/a\\nb (plugins.txt line 1): git clone failed in "),
+        "{stderr}"
+    );
+}
+
+/// Windows allows no control character in a name.
+#[cfg(unix)]
+#[test]
+fn control_characters_in_the_name_of_a_list_are_escaped_in_messages() {
+    let tree = Tree::native();
+    tree.write_manifest("[actions]\nplugins: git-clone-list \"plug\\nins.txt\" ~/.plugins\n");
+    let error = || stderr_of(&tree.batfiles().arg("sync").assert().failure().code(1));
+
+    let missing = error();
+    assert!(
+        missing.contains("no such file in the repository: ")
+            && missing.contains("/plug\\nins.txt\n"),
+        "{missing}"
+    );
+    tree.repo_file("plug\nins.txt", "https://e.example/a.git colour=blue\n");
+    let invalid = error();
+    assert!(
+        invalid.contains("/plug\\nins.txt: unknown attribute `colour`"),
+        "{invalid}"
+    );
+    assert!(invalid.contains("\nat line 1, column 25\n"), "{invalid}");
+
+    tree.repo_file("plug\nins.txt", "");
+    let empty = stderr_of(&tree.batfiles().args(["sync", "-v"]).assert().success());
+    assert!(
+        empty.contains("no repositories to clone in plug\\nins.txt\n"),
+        "{empty}"
+    );
+}
+
+/// Windows allows no control character in a name.
+#[cfg(unix)]
+#[test]
+fn control_characters_in_the_dest_dir_are_escaped_in_messages() {
+    let origin = BareRepo::new();
+    let tree = Tree::native();
+    tree.write_manifest("[actions]\nplugins: git-clone-list plugins.txt \"~/.plug\\nins\"\n");
+    tree.repo_file("plugins.txt", &format!("{}\n", display(&origin.origin())));
+    let said = |arguments: &[&str], expected: &str| {
+        let stderr = stderr_of(&tree.batfiles().args(arguments).assert().success());
+        let found = stderr
+            .lines()
+            .any(|line| line.starts_with(expected) && line.ends_with("/.plug\\nins"));
+        assert!(found, "no `{expected}` line in:\n{stderr}");
+    };
+
+    said(&["sync", "--dry-run"], "would create ");
+    let dir = tree.home(".plug\nins");
+    std::os::unix::fs::symlink(tree.home("gone"), &dir).expect("a broken link");
+    said(&["sync", "--dry-run"], "would remove a broken symlink to ");
+    said(&["sync"], "created ");
+    assert!(dir.is_dir(), "the original name was not used");
+    said(&["sync", "-v"], "unchanged ");
 }
 
 #[test]
@@ -623,7 +769,7 @@ fn every_fault_names_what_is_wrong_with_the_line() {
     for (list, expected) in [
         (
             "https://e.example/a.git https://e.example/b.git\n",
-            "which is not `key=value` metadata",
+            "one value too many: a clone-list entry takes `repository`",
         ),
         (
             "https://e.example/a.git when=\"work &&\"\n",
@@ -639,19 +785,25 @@ fn every_fault_names_what_is_wrong_with_the_line() {
         ),
         (
             "https://e.example/a.git ref=\"unfinished\n",
-            "opens a quote that never closes",
+            "this quote is never closed",
         ),
-        ("https://e.example/a.git id=ack.vim\n", "is not a valid ID"),
-        ("git@host:\n", "write `dest-name=` to say what to call"),
+        (
+            "ack.vim: https://e.example/a.git\n",
+            "`ack.vim` is not a valid ID",
+        ),
+        (
+            "https://e.example/.git\n",
+            "write `dest-name=` to say what to call",
+        ),
         (
             "https://e.example/a.git\n\
              https://elsewhere.example/a.git\n",
-            "which line 1 already clones into",
+            "two entries clone into `a`; write `dest-name=`",
         ),
         (
             "https://e.example/Plugin.git\n\
              https://elsewhere.example/plugin.git\n",
-            "differs only in case",
+            "differ only in case",
         ),
     ] {
         let tree = one_list(list);
@@ -664,6 +816,116 @@ fn every_fault_names_what_is_wrong_with_the_line() {
             stderr_of(&assertion)
         );
     }
+}
+
+/// The whole error `sync` stops with on the list `list`, with the list named `LIST`.
+fn refused(list: &str) -> String {
+    let tree = one_list(list);
+    let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
+    stderr_of(&assertion).replace(&display(&tree.path("repo/plugins.txt")), "LIST")
+}
+
+#[test]
+fn a_fault_shows_the_list_place_and_line_it_is_on() {
+    assert_eq!(
+        refused(
+            "https://e.example/a.git\n\
+             b: https://e.example/b.git\n  ref=main\n  colour=blue\n"
+        ),
+        "error: invalid clone list in LIST: unknown attribute `colour`: a clone-list entry takes \
+         `ref`, `dest-name`, `when`, `unless`\n\
+         at line 4, column 3\n  |\n\
+         4 |   colour=blue\n  \
+           |   ^^^^^^\n"
+    );
+    assert_eq!(
+        refused("https://e.example/a.git\n- https://e.example/b.git\n  dest-name=A\n"),
+        "error: invalid clone list in LIST: two entries clone into `a` and `A`, which differ only \
+         in case; on a filesystem that ignores case they are one directory\n\
+         at line 3, column 13 (first at line 1, column 1)\n  |\n\
+         3 |   dest-name=A\n  \
+           |             ^\n"
+    );
+}
+
+#[test]
+fn a_comma_in_a_value_is_answered_with_the_quotes_to_write() {
+    let error = refused("https://e.example/a.git ref=a,b\n");
+    assert!(
+        error.contains(
+            "`ref` takes one value: a value with a comma in it needs quotes, as in \
+             `ref=\"a,b\"`\nat line 1, column 30\n"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_id_written_as_an_attribute_is_answered_with_the_label_to_write() {
+    let error = refused("https://github.com/romkatv/powerlevel10k.git dest-name=p10k id=p10k\n");
+    assert!(
+        error.contains(
+            "`p10k: https://github.com/romkatv/powerlevel10k.git`\nat line 1, column 61\n"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_invalid_id_written_as_an_attribute_is_not_suggested_as_a_label() {
+    let error = refused("https://e.example/a.git id=ack.vim\n");
+    assert!(error.contains("`<id>: https://e.example/a.git`"), "{error}");
+}
+
+#[test]
+fn a_nul_in_the_text_is_answered_with_its_removal() {
+    let error = refused("https://e.example/a.git\n  dest-name=\"a\0b\"\n");
+    assert!(
+        error.contains(
+            "the NUL character U+0000 cannot be in a clone list: remove it\n\
+             at line 2, column 15\n"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_literal_placeholder_is_kept_and_an_interpolation_is_refused() {
+    let origin = BareRepo::new();
+    let tree = one_list(&format!(
+        "{origin} dest-name='${{one}}'\n{origin} dest-name=$${{two}}\n",
+        origin = display(&origin.origin())
+    ));
+
+    tree.batfiles().arg("sync").assert().success();
+
+    assert_eq!(entries(&tree.home(".plugins")), ["${one}", "${two}"]);
+    let error = refused("https://e.example/a.git ref=${env.REF}\n");
+    assert!(error.contains("nothing is evaluated here"), "{error}");
+    assert!(error.contains("at line 1, column 29\n"), "{error}");
+}
+
+#[test]
+fn a_native_manifest_reads_the_same_list_and_addresses_an_entry_by_its_label() {
+    let origin = BareRepo::new();
+    let tree = Tree::native();
+    tree.write_manifest("[actions]\nplugins: git-clone-list plugins.txt ~/.plugins\n");
+    tree.repo_file(
+        "plugins.txt",
+        &format!(
+            "one: {origin} dest-name=first\n-    {origin} dest-name=second\n",
+            origin = display(&origin.origin())
+        ),
+    );
+
+    tree.batfiles()
+        .args(["apply-action", "--id", "plugins.one"])
+        .assert()
+        .success();
+    assert_eq!(entries(&tree.home(".plugins")), ["first"]);
+
+    tree.batfiles().arg("sync").assert().success();
+    assert_eq!(entries(&tree.home(".plugins")), ["first", "second"]);
 }
 
 #[test]

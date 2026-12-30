@@ -7,7 +7,7 @@ use crate::error::Error;
 use crate::filesystem::mode::RunMode;
 use crate::filesystem::paths::{ExistingNode, reaches_nothing};
 use crate::filesystem::replace::{ConflictDecision, ConflictResolver};
-use crate::output::{Reporter, Verb};
+use crate::output::{Reporter, Verb, shown_path};
 
 /// What [`ensure_directory`] found, for a caller that reports what it did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,8 +65,8 @@ impl BrokenLink {
         format!(
             "{} a broken symlink to {} to make {}",
             Verb::Remove.for_mode(mode),
-            self.target.display(),
-            self.path.display()
+            shown_path(&self.target),
+            shown_path(&self.path)
         )
     }
 }

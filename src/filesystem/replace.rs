@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::error::Error;
 use crate::filesystem::mode::RunMode;
 use crate::filesystem::paths;
-use crate::output::{Reporter, Verb};
+use crate::output::{Reporter, Verb, shown_path};
 
 /// What a run does with an unmanaged node where it installs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +125,7 @@ impl<'a> ConflictResolver<'a> {
             self.reporter.info(&format!(
                 "{} {}: it is {found}",
                 Verb::Skip.for_mode(self.mode),
-                dest.display()
+                shown_path(dest)
             ));
         }
         Ok(resolution)
@@ -139,7 +139,7 @@ impl<'a> ConflictResolver<'a> {
         loop {
             self.reporter.prompt(&format!(
                 "{again}{} is {found}: back up and replace (b), overwrite (o), or skip (s)? [b]",
-                dest.display()
+                shown_path(dest)
             ));
             let mut answer = String::new();
             let read = input
@@ -194,14 +194,14 @@ impl<'a> ConflictResolver<'a> {
             ExistingContent::BackUp => reporter.info(&format!(
                 "{} {} to {}",
                 Verb::BackUp.for_mode(mode),
-                dest.display(),
-                aside.display()
+                shown_path(dest),
+                shown_path(&aside)
             )),
             ExistingContent::Discard => {
                 reporter.info(&format!(
                     "{} {}",
                     Verb::Discard.for_mode(mode),
-                    dest.display()
+                    shown_path(dest)
                 ));
             }
         }
@@ -215,7 +215,7 @@ impl<'a> ConflictResolver<'a> {
                 reporter.info(&format!(
                     "{} {}",
                     Verb::Restore.for_mode(mode),
-                    dest.display()
+                    shown_path(dest)
                 ));
             }
             return Err(error);
@@ -287,7 +287,7 @@ pub(crate) fn remove_aside(aside: &Path, reporter: &Reporter) {
     if let Err(error) = removed {
         reporter.warn(&format!(
             "could not remove the replaced content at {}: {error}",
-            aside.display()
+            shown_path(aside)
         ));
     }
 }

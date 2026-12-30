@@ -5,7 +5,9 @@ use std::ops::Range;
 use super::text::{Continues, Gap, KeyPart, Named, Reader};
 use super::{ACTIONS, example};
 use crate::document::{Comments, Content, Entry, Line, Table, Value};
-use crate::records::{self, CANDIDATES, DATA, FORGE, Field, Kind, REMOTES, RecordType, VARIABLE};
+use crate::records::{
+    self, CANDIDATES, DATA, ENTRY, FORGE, Field, Kind, REMOTES, RecordType, VARIABLE,
+};
 use crate::syntax::SyntaxError;
 use crate::toml;
 
@@ -153,25 +155,7 @@ impl Reader<'_> {
         let table = match &mut section.value.content {
             Content::Table(table) => table,
             Content::List(actions) => {
-                let gap = match label {
-                    Some(id) => {
-                        record.table.entries.push(Entry {
-                            key: ID.to_owned(),
-                            value: Value {
-                                content: Content::String(id.name),
-                                comments: Comments::default(),
-                                span: Some(id.span),
-                            },
-                            key_span: None,
-                        });
-                        self.gap(Continues::Indented)
-                    }
-                    None if self.word().len() == 1 && self.next() == Some('-') => {
-                        self.at += 1;
-                        self.gap(Continues::Indented)
-                    }
-                    None => HERE,
-                };
+                let gap = self.identified(label, &mut record);
                 let record = self.typed("an action type", records::ACTIONS, start, record, gap)?;
                 actions.items.push(record.into_value());
                 return Ok(());
@@ -218,6 +202,84 @@ impl Reader<'_> {
             key_span: Some(label.span),
         });
         Ok(())
+    }
+
+    /// Pass the clone-list entry here, which has `above` over it.
+    pub(super) fn clone_list_entry(&mut self, above: Vec<Line>) -> Result<Value, SyntaxError> {
+        if let Some((parts, equals, _)) = self.assigned_key() {
+            if parts[0].name == ID {
+                return Err(self.id_attribute(equals, &Table::default()));
+            }
+            let written = self.text[self.at..equals].trim_end();
+            return Err(SyntaxError::new(
+                self.at..equals + 1,
+                format!(
+                    "a clone-list entry cannot start with `{written}=`: {UNINDENTED}, and a \
+                     repository with an `=` in it needs quotes"
+                ),
+            ));
+        }
+        let start = self.at;
+        let label = self.label();
+        let header = label.as_ref().map_or(self.word(), |id| id.span.clone());
+        let mut record = Record::new(header, above);
+        let gap = self.identified(label, &mut record);
+        let record = self.fields(&ENTRY, Continues::Indented, start, record, gap)?;
+        self.require(&ENTRY, &record)?;
+        Ok(record.into_value())
+    }
+
+    /// Refuse the `id` attribute here, whose `=` is at `equals`, showing the label to write
+    /// instead, with its ID if that is one and the repository if it is before here.
+    fn id_attribute(&self, equals: usize, entry: &Table) -> SyntaxError {
+        let mut value = self.from(equals + 1);
+        if self.text[..equals].ends_with([' ', '\t']) {
+            value.space();
+        }
+        let named = Named {
+            name: ID,
+            has_key: true,
+            is_scalar: true,
+        };
+        let id = match value.value(Kind::Literal, named) {
+            Ok(Value {
+                content: Content::String(id),
+                ..
+            }) if (self.is_id)(&id) => id,
+            _ => "<id>".to_owned(),
+        };
+        let repository = entry
+            .get(ENTRY.positional[0].name)
+            .filter(|value| matches!(&value.content, Content::String(text) if !text.is_empty()))
+            .and_then(|value| self.text.get(value.span.clone()?))
+            .filter(|written| !written.contains('\n'))
+            .unwrap_or("<repository>");
+        SyntaxError::new(
+            self.at..equals + 1,
+            format!(
+                "an entry's ID goes before its repository, with a colon and a space after it: \
+                 `{id}: {repository}`"
+            ),
+        )
+    }
+
+    /// Pass the `label` before here or the `-` that stands in for one, and what comes after it.
+    /// A label is the `id` of `record`.
+    fn identified(&mut self, label: Option<KeyPart>, record: &mut Record) -> Gap {
+        match label {
+            Some(id) => record.table.entries.push(Entry {
+                key: ID.to_owned(),
+                value: Value {
+                    content: Content::String(id.name),
+                    comments: Comments::default(),
+                    span: Some(id.span),
+                },
+                key_span: None,
+            }),
+            None if self.word().len() == 1 && self.next() == Some('-') => self.at += 1,
+            None => return HERE,
+        }
+        self.gap(Continues::Indented)
     }
 
     /// What is wrong with the `key=value` here, where a record of `section` should start.
@@ -402,6 +464,9 @@ impl Reader<'_> {
             }
             let (field, mut value) = match self.assigned_key() {
                 Some((parts, equals, is_spaced)) => {
+                    if shape.is_clone_list_entry() && parts[0].name == ID {
+                        return Err(self.id_attribute(equals, &record.table));
+                    }
                     let value = self.attribute(shape, &parts, equals, is_spaced)?;
                     last = Some(Word {
                         key: Some(at..equals),
@@ -418,6 +483,7 @@ impl Reader<'_> {
                     let named = Named {
                         name: field.name,
                         has_key: false,
+                        is_scalar: shape.is_clone_list_entry(),
                     };
                     let value = self.value(field.kind, named)?;
                     last = Some(Word {
@@ -508,6 +574,7 @@ impl Reader<'_> {
         let start = self.at;
         let written = self.text[start..equals].trim_end();
         let refused = |message: String| Err(SyntaxError::new(start..equals + 1, message));
+        let is_entry = shape.is_clone_list_entry();
         self.at = equals + 1;
         if is_spaced {
             return refused(format!(
@@ -515,9 +582,12 @@ impl Reader<'_> {
             ));
         }
         if self.is_between_words() {
+            let or_empty = match is_entry {
+                true => "",
+                false => ", or `\"\"` for an empty one",
+            };
             return refused(format!(
-                "`{written}=` has no value: write it right after the `=`, or `\"\"` for an empty \
-                 one"
+                "`{written}=` has no value: write it right after the `=`{or_empty}"
             ));
         }
         if parts.len() > MAX_KEY_PARTS {
@@ -540,7 +610,7 @@ impl Reader<'_> {
                     "`{name}` is written as a block of lines between `{{` and `}}`, without a key"
                 ));
             }
-            if name == TYPE || name == ID {
+            if !is_entry && (name == TYPE || name == ID) {
                 return refused(format!(
                     "`{name}` is written without a key, at the start of the record, as in \
                      `zshrc: symlink files/zshrc ~/.zshrc`"
@@ -564,6 +634,7 @@ impl Reader<'_> {
         let named = Named {
             name: written,
             has_key: true,
+            is_scalar: is_entry,
         };
         self.value(kind, named)
     }
@@ -579,6 +650,9 @@ impl Reader<'_> {
         let refused = |message| SyntaxError::new(word.clone(), message);
         if self.starts_line(self.at) {
             let start = match continues {
+                Continues::Indented if shape.is_clone_list_entry() => {
+                    "an entry starts at the left margin"
+                }
                 Continues::Indented => "a record or section starts at the left margin",
                 Continues::Past(_) => "every case is indented as far as the first",
             };

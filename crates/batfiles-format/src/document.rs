@@ -13,12 +13,12 @@ use crate::read::{self, ReadError};
 use crate::syntax::SyntaxError;
 use crate::toml;
 
-/// A manifest or a `data.toml` as written, valid or not. Every field may be edited but those of a
+/// A manifest, a clone list, or a `data.toml` as written, valid or not. Every field may be edited but those of a
 /// manifest's `[data]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
     /// An entry for each section, whose key is the section's name, or for each top-level key of a
-    /// `data.toml`.
+    /// `data.toml`. A clone list has the one section [`ENTRIES`](crate::records::ENTRIES).
     pub sections: Table,
 }
 
@@ -125,6 +125,15 @@ impl Document {
     /// [template](crate::records::Kind::Template) is escaped as it is there. Nothing is evaluated.
     pub fn from_native(text: &str) -> Result<Self, SyntaxError> {
         let document = native::read(text)?;
+        depth::check(&document)?;
+        Ok(document)
+    }
+
+    /// Read the text of a clone list: native records with no section header and no types, each
+    /// written with what [`ENTRY`](crate::records::ENTRY) says. IDs are not checked: `is_id` says
+    /// which text an error may suggest as one.
+    pub fn from_clone_list(text: &str, is_id: fn(&str) -> bool) -> Result<Self, SyntaxError> {
+        let document = native::read_clone_list(text, is_id)?;
         depth::check(&document)?;
         Ok(document)
     }

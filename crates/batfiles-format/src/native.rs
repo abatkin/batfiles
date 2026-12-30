@@ -1,4 +1,5 @@
-//! Read a native manifest into a [`Document`]: its sections, and what is in each.
+//! Read a native manifest into a [`Document`]: its sections, and what is in each. A clone list is
+//! read here too, as the records of one section with no header.
 
 mod block;
 mod quoted;
@@ -11,8 +12,8 @@ use toml_parser::Source;
 use toml_parser::lexer::TokenKind;
 
 use self::text::{KeyPart, Reader};
-use crate::document::{Content, Document, Entry, List, Table};
-use crate::records::{DATA, SECTIONS};
+use crate::document::{Comments, Content, Document, Entry, Line, List, Table, Value};
+use crate::records::{DATA, ENTRIES, SECTIONS};
 use crate::syntax::SyntaxError;
 use crate::toml;
 
@@ -24,11 +25,33 @@ const ACTIONS: &str = "actions";
 
 pub(crate) fn read(text: &str) -> Result<Document, SyntaxError> {
     check_characters(text)?;
+    reader(text).document()
+}
+
+pub(crate) fn read_clone_list(
+    text: &str,
+    is_id: fn(&str) -> bool,
+) -> Result<Document, SyntaxError> {
+    // The escape that a manifest can hold a NUL as is no use to an entry.
+    check_characters(text).map_err(|error| match &text[error.span.clone()] {
+        "\0" => SyntaxError::new(
+            error.span,
+            "the NUL character U+0000 cannot be in a clone list: remove it",
+        ),
+        _ => error,
+    })?;
+    let mut reader = reader(text);
+    reader.is_id = is_id;
+    reader.clone_list()
+}
+
+/// A reader of `text` from its start.
+fn reader(text: &str) -> Reader<'_> {
     let mut reader = Reader::new(text);
     if text.starts_with(BYTE_ORDER_MARK) {
         reader.at = BYTE_ORDER_MARK.len();
     }
-    reader.document()
+    reader
 }
 
 /// Refuse the control characters that TOML does, so that either format can hold any text.
@@ -45,7 +68,7 @@ fn check_characters(text: &str) -> Result<(), SyntaxError> {
     Err(SyntaxError::new(
         at..at + 1,
         format!(
-            "a manifest cannot hold the control character U+{code:04X}: write it as \
+            "the control character U+{code:04X} cannot be in the text: write it as \
              `\\u{code:04X}` in double quotes"
         ),
     ))
@@ -65,18 +88,10 @@ impl Reader<'_> {
         let mut sections = Table::default();
         loop {
             let above_at = self.at;
-            let above = self.lines();
-            let is_indented = !self.space().is_empty();
+            let above = self.margin("record or section")?;
             if self.next().is_none() {
                 sections.closing = above;
                 return Ok(Document { sections });
-            }
-            if is_indented {
-                return Err(SyntaxError::new(
-                    self.word(),
-                    "is this line indented by mistake? no record above it goes on here, and a \
-                     record or section starts at the left margin",
-                ));
             }
             if self.next() != Some('[') {
                 match sections.entries.last_mut() {
@@ -106,6 +121,48 @@ impl Reader<'_> {
             }
             sections.entries.push(section);
         }
+    }
+
+    /// The entries of a clone list, as the one section of a document.
+    fn clone_list(mut self) -> Result<Document, SyntaxError> {
+        let mut entries = List::default();
+        loop {
+            let above = self.margin("clone-list entry")?;
+            if self.next().is_none() {
+                let section = Entry {
+                    key: ENTRIES.to_owned(),
+                    value: Value {
+                        content: Content::List(entries),
+                        comments: Comments::default(),
+                        span: None,
+                    },
+                    key_span: None,
+                };
+                let sections = Table {
+                    entries: vec![section],
+                    closing: above,
+                };
+                return Ok(Document { sections });
+            }
+            entries.items.push(self.clone_list_entry(above)?);
+        }
+    }
+
+    /// Pass the blank lines and comments here, and return them. The line they come before, if
+    /// any, is not indented, since a `what` starts there.
+    fn margin(&mut self, what: &str) -> Result<Vec<Line>, SyntaxError> {
+        let above = self.lines();
+        let is_indented = !self.space().is_empty();
+        if is_indented && self.next().is_some() {
+            return Err(SyntaxError::new(
+                self.word(),
+                format!(
+                    "is this line indented by mistake? nothing above it goes on here, and a \
+                     {what} starts at the left margin"
+                ),
+            ));
+        }
+        Ok(above)
     }
 
     /// The section whose header is here, with nothing in it, passing nothing.

@@ -1,15 +1,21 @@
-//! Parse line-oriented `git-clone-list` manifests. [`crate::run::clone_list`] decides a
-//! parsed list's entries for one run.
+//! Read the list of repositories a `git-clone-list` names. [`batfiles_format`] reads its syntax,
+//! and [`crate::run::clone_list`] decides a list's entries for one run.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use batfiles_format::records::ENTRIES;
+use batfiles_format::{Document, FieldPath, Part};
+use serde::Deserialize;
 use thiserror::Error;
 
 use crate::error::Error;
-use crate::manifest::condition::{Condition, Gate, SyntaxError};
-use crate::manifest::item::{ItemId, ItemIdError};
+use crate::manifest::condition::{Condition, Gate, GateFault, SyntaxError};
+use crate::manifest::diagnostic::ManifestLocation;
+use crate::manifest::item::ItemId;
+use crate::manifest::wording::schema_message;
+use crate::output::escape_controls;
 
 /// One repository the list names.
 #[derive(Debug)]
@@ -26,7 +32,7 @@ pub(crate) struct CloneListEntry {
     pub when: Option<Condition>,
     /// The condition excluding it. An entry writes at most one of the two.
     pub unless: Option<Condition>,
-    /// The list line declaring it, for failures after the list was read.
+    /// The line it starts on, for failures after the list was read.
     pub line: usize,
 }
 
@@ -46,148 +52,170 @@ impl CloneListEntry {
     }
 }
 
+/// A list as its schema reads it, before anything is decided from the fields.
+#[derive(Deserialize)]
+struct ListFields {
+    entries: Vec<EntryFields>,
+}
+
+/// An entry as written. The format package's [`ENTRY`](batfiles_format::records::ENTRY) describes
+/// the same fields.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct EntryFields {
+    id: Option<ItemId>,
+    repository: String,
+    r#ref: Option<String>,
+    dest_name: Option<String>,
+    when: Option<Condition>,
+    unless: Option<Condition>,
+}
+
 /// Read and check the list at `path`. A missing or malformed list is an error.
 pub(crate) fn read(path: &Path) -> Result<Vec<CloneListEntry>, Error> {
     let text = fs::read_to_string(path).map_err(Error::reading(path))?;
-    parse(&text).map_err(|(line, source)| Error::CloneList {
+    parse(&text).map_err(|source| Error::CloneList {
         path: path.to_path_buf(),
-        line,
         source,
     })
 }
 
-/// Every entry the text declares, or the first fault and the line it is on.
-fn parse(text: &str) -> Result<Vec<CloneListEntry>, (usize, CloneListError)> {
+/// Every entry the text declares, or the first fault and where it is.
+fn parse(text: &str) -> Result<Vec<CloneListEntry>, Box<CloneListError>> {
+    let refused = |kind, location| Box::new(CloneListError { kind, location });
+    let document = Document::from_clone_list(text, ItemId::is_valid).map_err(|error| {
+        let location = ManifestLocation::new(text, &error.span, error.first.as_ref());
+        refused(CloneListErrorKind::Malformed(error.message), location)
+    })?;
+    let located = |paths: &[FieldPath], part| ManifestLocation::of(text, &document, paths, part);
+    let list: ListFields = document.read().map_err(|error| {
+        let message = schema_message(&document, &error);
+        refused(
+            CloneListErrorKind::Malformed(message),
+            located(&[error.path().clone()], error.part()),
+        )
+    })?;
+    // Entries are in the order they are written, so each line is counted from the last.
+    let (mut counted, mut line) = (0, 1);
+    let line = |path: &FieldPath| {
+        let start = document.span(path, Part::Value).start;
+        line += text[counted..start].matches('\n').count();
+        counted = start;
+        line
+    };
+    entries(list, line).map_err(|fault| refused(fault.kind, located(&fault.paths, fault.part)))
+}
+
+/// Check each entry of `list` and against those before it. `line` gives the line an entry starts
+/// on, and is asked about each in order.
+fn entries(
+    list: ListFields,
+    mut line: impl FnMut(&FieldPath) -> usize,
+) -> Result<Vec<CloneListEntry>, Fault> {
     let mut entries: Vec<CloneListEntry> = Vec::new();
-    let mut names: BTreeMap<String, (usize, String)> = BTreeMap::new();
-    let mut ids: BTreeMap<String, usize> = BTreeMap::new();
+    // What is taken, and the field that took it.
+    let mut names: BTreeMap<String, (String, FieldPath)> = BTreeMap::new();
+    let mut ids: BTreeMap<String, FieldPath> = BTreeMap::new();
 
-    for (index, text) in text.lines().enumerate() {
-        let line = index + 1;
-        let Some(entry) = entry(text, line).map_err(|invalid| (line, invalid))? else {
-            continue;
-        };
+    for (index, fields) in list.entries.into_iter().enumerate() {
+        let path = FieldPath::default().key(ENTRIES).index(index);
+        let name_path = path.clone().key(match fields.dest_name {
+            Some(_) => "dest-name",
+            None => "repository",
+        });
+        let entry = entry(fields, &path, line(&path))?;
 
-        if let Some((first, written)) = names.insert(
+        if let Some((written, first)) = names.insert(
             case_folded(&entry.dest_name),
-            (line, entry.dest_name.clone()),
+            (entry.dest_name.clone(), name_path.clone()),
         ) {
-            return Err((
-                line,
-                if written == entry.dest_name {
-                    CloneListError::RepeatedName {
-                        name: entry.dest_name,
-                        first,
-                    }
-                } else {
-                    CloneListError::AliasedName {
-                        name: entry.dest_name,
-                        written,
-                        first,
-                    }
-                },
-            ));
+            let name = entry.dest_name;
+            let kind = match written == name {
+                true => CloneListErrorKind::RepeatedName { name },
+                false => CloneListErrorKind::AliasedName { name, written },
+            };
+            return Err(kind.between([first, name_path], Part::Value));
         }
-        if let Some(id) = &entry.id
-            && let Some(first) = ids.insert(id.to_string(), line)
-        {
-            return Err((
-                line,
-                CloneListError::RepeatedEntryId {
-                    id: id.clone(),
-                    first,
-                },
-            ));
+        if let Some(id) = &entry.id {
+            let path = path.key("id");
+            if let Some(first) = ids.insert(id.to_string(), path.clone()) {
+                let kind = CloneListErrorKind::RepeatedEntryId { id: id.clone() };
+                return Err(kind.between([first, path], Part::Value));
+            }
         }
         entries.push(entry);
     }
     Ok(entries)
 }
 
-/// Parse a line; return `None` for blank or comment-only lines.
-fn entry(text: &str, line: usize) -> Result<Option<CloneListEntry>, CloneListError> {
-    let mut fields = fields(text)?.into_iter();
-    let Some(repository) = fields.next() else {
-        return Ok(None);
-    };
-    if repository.is_empty() {
-        return Err(CloneListError::RepositoryEmpty);
-    }
-
-    let mut metadata: BTreeMap<String, String> = BTreeMap::new();
-    for field in fields {
-        let Some((key, value)) = field.split_once('=') else {
-            return Err(CloneListError::NotMetadata { field });
-        };
-        match key {
-            "id" | "ref" | "dest-name" | "when" | "unless" => {}
-            _ => {
-                return Err(CloneListError::UnknownKey {
-                    key: key.to_owned(),
-                });
-            }
-        }
-        if value.is_empty() {
-            return Err(CloneListError::EmptyValue {
-                key: key.to_owned(),
-            });
-        }
-        if metadata.insert(key.to_owned(), value.to_owned()).is_some() {
-            return Err(CloneListError::RepeatedKey {
-                key: key.to_owned(),
-            });
-        }
-    }
-
-    if metadata.contains_key("when") && metadata.contains_key("unless") {
-        return Err(CloneListError::BothConditions);
-    }
-
-    let name = match metadata.get("dest-name") {
-        Some(written) => {
-            if !is_one_component(written) {
-                return Err(CloneListError::DestNameUnusable {
-                    name: written.clone(),
-                });
-            }
-            written.clone()
-        }
-        None => {
-            let derived = derive_name(&repository);
-            if !is_one_component(&derived) {
-                return Err(CloneListError::DerivedNameUnusable {
-                    repository,
-                    name: derived,
-                });
-            }
-            derived
-        }
-    };
-
-    Ok(Some(CloneListEntry {
+/// Check the entry at `path`, which starts on `line`.
+fn entry(fields: EntryFields, path: &FieldPath, line: usize) -> Result<CloneListEntry, Fault> {
+    let at = |field: &str| path.clone().key(field);
+    let EntryFields {
+        id,
         repository,
-        dest_name: name,
-        id: metadata
-            .get("id")
-            .map(|id| ItemId::try_from(id.clone()))
-            .transpose()?,
-        git_ref: metadata.get("ref").cloned(),
-        when: condition(&metadata, "when")?,
-        unless: condition(&metadata, "unless")?,
-        line,
-    }))
-}
+        r#ref: git_ref,
+        dest_name,
+        when,
+        unless,
+    } = fields;
 
-/// Parse an optional condition from entry metadata.
-fn condition(
-    metadata: &BTreeMap<String, String>,
-    key: &str,
-) -> Result<Option<Condition>, CloneListError> {
-    metadata
-        .get(key)
-        .map(|source| Condition::new(source))
-        .transpose()
-        .map_err(|error| CloneListError::Condition(Box::new(error)))
+    if repository.is_empty() {
+        return Err(CloneListErrorKind::RepositoryEmpty.at(at("repository")));
+    }
+    for (key, value) in [
+        ("ref", git_ref.as_deref()),
+        ("dest-name", dest_name.as_deref()),
+        ("when", when.as_ref().map(Condition::source)),
+        ("unless", unless.as_ref().map(Condition::source)),
+    ] {
+        if value.is_some_and(str::is_empty) {
+            return Err(CloneListErrorKind::EmptyValue { key }.at(at(key)));
+        }
+    }
+    // Neither Git's arguments nor a path can hold one.
+    for (key, value) in [
+        ("repository", Some(repository.as_str())),
+        ("ref", git_ref.as_deref()),
+        ("dest-name", dest_name.as_deref()),
+    ] {
+        if value.is_some_and(|value| value.contains('\0')) {
+            return Err(CloneListErrorKind::Nul { key }.at(at(key)));
+        }
+    }
+    Gate::check(when.as_ref(), unless.as_ref()).map_err(|fault| match fault {
+        GateFault::Both => {
+            CloneListErrorKind::BothConditions.between([at("when"), at("unless")], Part::Key)
+        }
+        GateFault::Syntax(key, error) => {
+            CloneListErrorKind::Condition(Box::new(error.clone())).at(at(key))
+        }
+    })?;
+
+    let dest_name = match dest_name {
+        Some(name) if !is_one_component(&name) => {
+            return Err(CloneListErrorKind::DestNameUnusable { name }.at(at("dest-name")));
+        }
+        Some(name) => name,
+        None => {
+            let name = derive_name(&repository);
+            if !is_one_component(&name) {
+                return Err(CloneListErrorKind::DerivedNameUnusable { repository, name }
+                    .at(at("repository")));
+            }
+            name
+        }
+    };
+
+    Ok(CloneListEntry {
+        repository,
+        dest_name,
+        id,
+        git_ref,
+        when,
+        unless,
+        line,
+    })
 }
 
 /// The directory an entry clones into when it does not name one.
@@ -215,129 +243,86 @@ fn is_one_component(name: &str) -> bool {
     !name.is_empty() && !matches!(name, "." | ".." | ".git") && !name.contains(['/', '\\', ':'])
 }
 
-/// Split a line into whitespace-separated fields, honoring quotes and escapes.
-/// An unquoted `#` starts a comment. Empty quoted fields are retained.
-fn fields(line: &str) -> Result<Vec<String>, CloneListError> {
-    let mut fields = Vec::new();
-    let mut current = String::new();
-    // Track empty quoted fields separately from absent fields.
-    let mut started = false;
-    let mut characters = line.chars();
-
-    while let Some(character) = characters.next() {
-        match character {
-            '#' => break,
-            _ if character.is_whitespace() => {
-                if started {
-                    fields.push(std::mem::take(&mut current));
-                    started = false;
-                }
-            }
-            '\'' | '"' => {
-                started = true;
-                quoted(character, &mut characters, &mut current)?;
-            }
-            _ => {
-                started = true;
-                current.push(character);
-            }
-        }
-    }
-    if started {
-        fields.push(current);
-    }
-    Ok(fields)
+/// Why a clone list was refused, and where. What it quotes from the list cannot act on a terminal.
+#[derive(Debug, Error)]
+#[error("{}\n{location}", escape_controls(&.kind.to_string()))]
+pub(crate) struct CloneListError {
+    kind: CloneListErrorKind,
+    location: ManifestLocation,
 }
 
-/// Read a quoted run into `value`, stopping at the quote that opened it.
-fn quoted(
-    opener: char,
-    characters: &mut std::str::Chars<'_>,
-    value: &mut String,
-) -> Result<(), CloneListError> {
-    while let Some(character) = characters.next() {
-        match character {
-            _ if character == opener => return Ok(()),
-            '\\' => match characters.next() {
-                Some(escaped @ ('\\' | '"' | '\'')) => value.push(escaped),
-                Some(escaped) => return Err(CloneListError::UnsupportedEscape { escape: escaped }),
-                None => return Err(CloneListError::UnterminatedQuote),
-            },
-            _ => value.push(character),
+/// A rule an entry breaks, and the fields that break it.
+struct Fault {
+    kind: CloneListErrorKind,
+    paths: Vec<FieldPath>,
+    part: Part,
+}
+
+impl CloneListErrorKind {
+    /// This error about the value at `path`.
+    fn at(self, path: FieldPath) -> Fault {
+        self.between([path], Part::Value)
+    }
+
+    /// This error about `part` of several fields in conflict.
+    fn between(self, paths: impl Into<Vec<FieldPath>>, part: Part) -> Fault {
+        Fault {
+            kind: self,
+            paths: paths.into(),
+            part,
         }
     }
-    Err(CloneListError::UnterminatedQuote)
 }
 
 /// Invalid clone-list syntax or conflicting entries.
 #[derive(Debug, Error)]
-pub(crate) enum CloneListError {
-    /// An empty repository field.
-    #[error("names no repository")]
+enum CloneListErrorKind {
+    /// The text does not follow the syntax, or its values are not an entry's.
+    #[error("{0}")]
+    Malformed(String),
+
+    #[error("the repository is empty")]
     RepositoryEmpty,
 
-    /// A field after the repository that is not `key=value`.
-    #[error("has `{field}` after the repository, which is not `key=value` metadata")]
-    NotMetadata { field: String },
+    #[error("`{key}` is empty: give it a value, or leave it out")]
+    EmptyValue { key: &'static str },
 
-    #[error("uses the unknown key `{key}`; the keys are id, ref, dest-name, when, and unless")]
-    UnknownKey { key: String },
+    #[error("`{key}` holds a NUL character, which neither Git nor a path can take")]
+    Nul { key: &'static str },
 
     /// An invalid `when` or `unless` expression, with the parser's diagnostic.
     #[error(transparent)]
     Condition(Box<SyntaxError>),
 
     /// An entry declaring both `when` and `unless`.
-    #[error("writes both `when` and `unless`; a line has one condition or none")]
+    #[error("writes both `when` and `unless`; an entry has one condition or none")]
     BothConditions,
-
-    #[error("writes `{key}` twice")]
-    RepeatedKey { key: String },
-
-    #[error("writes `{key}=` with no value")]
-    EmptyValue { key: String },
-
-    /// A quoted value with no closing quote.
-    #[error("opens a quote that never closes")]
-    UnterminatedQuote,
-
-    /// An unsupported backslash escape in a quoted value.
-    #[error("writes the escape `\\{escape}`; only `\\\\`, `\\\"`, and `\\'` are escapes")]
-    UnsupportedEscape { escape: char },
-
-    /// An invalid entry ID.
-    #[error(transparent)]
-    EntryId(#[from] ItemIdError),
 
     /// A repository whose final component cannot serve as a destination directory name.
     #[error(
-        "names `{repository}`, which gives `{name}` as a directory name; \
+        "`{repository}` gives `{name}` as a directory name; \
          write `dest-name=` to say what to call the clone"
     )]
     DerivedNameUnusable { repository: String, name: String },
 
     /// A `dest-name` that is a path rather than a name.
-    #[error("writes `dest-name={name}`, which is not one ordinary directory name")]
+    #[error("`dest-name={name}` is not one ordinary directory name")]
     DestNameUnusable { name: String },
 
     /// Two entries installing into one directory.
-    #[error("clones into `{name}`, which line {first} already clones into")]
-    RepeatedName { name: String, first: usize },
+    #[error("two entries clone into `{name}`; write `dest-name=` to give one another name")]
+    RepeatedName { name: String },
 
     /// Two entries whose names differ only in case.
     #[error(
-        "clones into `{name}`, which differs only in case from the `{written}` on line {first}; \
+        "two entries clone into `{written}` and `{name}`, which differ only in case; \
          on a filesystem that ignores case they are one directory"
     )]
-    AliasedName {
-        name: String,
-        written: String,
-        first: usize,
-    },
+    AliasedName { name: String, written: String },
 
     /// Two entries declaring the same ID.
-    #[error("repeats the id `{id}`, which line {first} already uses")]
-    RepeatedEntryId { id: ItemId, first: usize },
+    #[error("two entries have the ID `{id}`")]
+    RepeatedEntryId { id: ItemId },
 }
 
 #[cfg(test)]

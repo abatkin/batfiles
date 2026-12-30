@@ -1,5 +1,7 @@
 //! Format progress messages, diagnostics, and requested output.
 
+use std::path::Path;
+
 use crate::filesystem::mode::RunMode;
 
 /// An installation operation reported in the tense selected by the run mode.
@@ -100,6 +102,24 @@ pub(crate) fn quoted_value(value: &str) -> String {
     }
     quoted.push('"');
     quoted
+}
+
+/// `text` with each control character escaped, so it stays on one line.
+pub(crate) fn escape_controls(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() {
+            escaped.extend(character.escape_debug());
+        } else {
+            escaped.push(character);
+        }
+    }
+    escaped
+}
+
+/// `path` as a message shows it, with each control character escaped.
+pub(crate) fn shown_path(path: &Path) -> String {
+    escape_controls(&path.display().to_string())
 }
 
 /// Verbosity derived from `--quiet` and repeated `--verbose`.

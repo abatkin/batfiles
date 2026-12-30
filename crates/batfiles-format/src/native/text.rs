@@ -24,6 +24,8 @@ pub(super) struct Reader<'t> {
     /// The same text, which every expression parsed from it shares.
     shared: Arc<str>,
     pub at: usize,
+    /// Whether text is an ID, for a hint that suggests one. Nothing is until the caller says so.
+    pub is_id: fn(&str) -> bool,
 }
 
 /// One part of a dotted key.
@@ -68,6 +70,8 @@ pub(super) struct Named<'a> {
     /// The key as written, or the name of the field if it has a position.
     pub name: &'a str,
     pub has_key: bool,
+    /// Whether it can only be one value, and neither a list nor a table.
+    pub is_scalar: bool,
 }
 
 impl<'t> Reader<'t> {
@@ -76,6 +80,7 @@ impl<'t> Reader<'t> {
             text,
             shared: Arc::from(text),
             at: 0,
+            is_id: |_| false,
         }
     }
 
@@ -261,8 +266,10 @@ impl<'t> Reader<'t> {
     }
 
     fn table_refused(&self, named: Named<'_>) -> SyntaxError {
-        let Named { name, has_key } = named;
-        let message = if has_key {
+        let Named { name, has_key, .. } = named;
+        let message = if named.is_scalar {
+            self.scalar_message(self.at, "that starts with `{`", named)
+        } else if has_key {
             format!(
                 "`{{` starts a TOML table, which a record writes a field at a time, as \
                  `{name}.<field>=<value>`; if this is text, put it in quotes"
@@ -274,6 +281,26 @@ impl<'t> Reader<'t> {
             )
         };
         SyntaxError::new(self.word(), message)
+    }
+
+    /// How to write the one value at `start`, which `what` says needs quotes.
+    fn scalar_message(&self, start: usize, what: &str, named: Named<'_>) -> String {
+        let written = &self.text[start..self.word().end];
+        let is_whole =
+            !written.ends_with(',') && written.starts_with('{') == written.ends_with('}');
+        let needs_escapes = written.contains(['"', '\\']) || written.contains(OPENER);
+        let shown = match is_whole && !needs_escapes {
+            true => written,
+            false => "...",
+        };
+        let key = match named.has_key {
+            true => format!("{}=", named.name),
+            false => String::new(),
+        };
+        format!(
+            "`{}` takes one value: a value {what} needs quotes, as in `{key}\"{shown}\"`",
+            named.name
+        )
     }
 
     /// Pass the text here, quoted or not, and return it as the document holds it.
@@ -311,6 +338,7 @@ impl<'t> Reader<'t> {
         in_list: bool,
         named: Named<'_>,
     ) -> Result<String, SyntaxError> {
+        let start = self.at;
         let mut text = String::new();
         while let Some(next) = self.next() {
             let refused = |message: String| Err(SyntaxError::new(self.at..self.at + 1, message));
@@ -329,6 +357,9 @@ impl<'t> Reader<'t> {
                     '\n' => break,
                     next if SPACE.contains(&next) => break,
                     ',' | ']' if in_list => break,
+                    ',' if named.is_scalar => {
+                        return refused(self.scalar_message(start, "with a comma in it", named));
+                    }
                     ',' if named.has_key => {
                         return refused(format!(
                             "a list needs brackets, as in `{}=[a, b]`; for one value with a \

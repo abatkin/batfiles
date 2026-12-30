@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-/// What is wrong with the syntax of a manifest or of a `data.toml`.
+/// What is wrong with the syntax of a manifest, a clone list, or a `data.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxError {
     /// What is wrong, without its place.

@@ -3,7 +3,7 @@
 
 use crate::support::*;
 
-/// The list's entries in line order, by the directory each clones into. `fzf` has no `id`,
+/// The list's entries in line order, by the directory each clones into. `fzf` has no ID,
 /// and `work-tools` is gated on `work`, which the manifest leaves false.
 const ENTRIES: [&str; 4] = ["zsh-z", "p10k", "fzf", "work-tools"];
 
@@ -14,7 +14,7 @@ fn listed(before: &str, fields: &str) -> (BareRepo, Tree) {
     let origin = BareRepo::new();
     let repository = |name| display(&origin.another(name));
     let list = format!(
-        "{} id=zsh-z\n{} id=p10k\n{}\n{} id=work-tools when=\"work\"\n",
+        "zsh-z: {}\np10k: {}\n- {}\nwork-tools: {} when=\"work\"\n",
         repository("zsh-z"),
         repository("p10k"),
         repository("fzf"),
@@ -149,7 +149,7 @@ fn a_skip_naming_no_entry_of_a_list_that_was_read_warns() {
             "{stderr}"
         );
     }
-    // An entry without an `id` answers to nothing, so the skip left it in.
+    // An entry without an ID answers to nothing, so the skip left it in.
     assert_eq!(cloned(&tree), ["zsh-z", "p10k", "fzf"]);
 }
 

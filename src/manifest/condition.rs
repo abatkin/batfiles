@@ -25,7 +25,7 @@ use simple_expressions::types::value::Value;
 
 use crate::env::Environment;
 use crate::manifest::file::ManifestFormat;
-use crate::output::{Reporter, quoted_value};
+use crate::output::{Reporter, escape_controls, quoted_value};
 use crate::vars::scope::{NoValue, VarScope};
 
 /// The reserved namespace of host facts.
@@ -49,6 +49,7 @@ pub(crate) struct Condition {
 
 impl Condition {
     /// Parse a condition, returning an error for invalid syntax.
+    #[cfg(test)]
     pub fn new(source: &str) -> Result<Self, SyntaxError> {
         let condition = Self::from(source.to_owned());
         condition.syntax().map_err(SyntaxError::clone)?;
@@ -174,6 +175,23 @@ impl<'a> Gate<'a> {
         when.map(Self::When).or_else(|| unless.map(Self::Unless))
     }
 
+    /// Check the two fields of one record: at most one is written, and it parses.
+    pub(super) fn check(
+        when: Option<&'a Condition>,
+        unless: Option<&'a Condition>,
+    ) -> Result<(), GateFault<'a>> {
+        if when.is_some() && unless.is_some() {
+            return Err(GateFault::Both);
+        }
+        match Self::from_fields(when, unless) {
+            Some(gate) => gate
+                .condition()
+                .syntax()
+                .map_err(|error| GateFault::Syntax(gate.field(), error)),
+            None => Ok(()),
+        }
+    }
+
     /// Return `None` if the gate admits the record, otherwise its exclusion.
     /// Evaluation failures also exclude the record. `consequence` supplies an optional
     /// description of the skipped work for the failure diagnostic.
@@ -237,6 +255,15 @@ impl<'a> Gate<'a> {
             Self::When(condition) | Self::Unless(condition) => condition,
         }
     }
+}
+
+/// What is wrong with a record's `when` and `unless`.
+#[derive(Debug)]
+pub(super) enum GateFault<'a> {
+    /// Both are written.
+    Both,
+    /// The one of this name does not parse.
+    Syntax(&'static str, &'a SyntaxError),
 }
 
 /// A reason to skip a record, classified for verbose output or a warning.
@@ -368,19 +395,6 @@ impl SyntaxError {
 
 /// The message for a parse failure of a kind batfiles does not know.
 pub(super) const UNPARSEABLE: &str = "it cannot be parsed";
-
-/// `text` with each control character escaped, so it stays on one line.
-pub(super) fn escape_controls(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        if character.is_control() {
-            escaped.extend(character.escape_debug());
-        } else {
-            escaped.push(character);
-        }
-    }
-    escaped
-}
 
 impl SyntaxError {
     /// The failure without the text it was found in: `is not a valid <what>: <message>`, with

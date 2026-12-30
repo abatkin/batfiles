@@ -25,10 +25,7 @@ impl TryFrom<String> for ItemId {
     type Error = ItemIdError;
 
     fn try_from(id: String) -> Result<Self, Self::Error> {
-        let mut rest = id.chars();
-        let valid = matches!(rest.next(), Some(first) if first.is_ascii_alphanumeric())
-            && rest.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-        if valid {
+        if Self::is_valid(&id) {
             Ok(Self(id))
         } else {
             Err(ItemIdError { candidate: id })
@@ -37,6 +34,13 @@ impl TryFrom<String> for ItemId {
 }
 
 impl ItemId {
+    /// Whether `candidate` can be an ID.
+    pub fn is_valid(candidate: &str) -> bool {
+        let mut rest = candidate.chars();
+        matches!(rest.next(), Some(first) if first.is_ascii_alphanumeric())
+            && rest.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    }
+
     /// The ID as written, for comparing against the segment of an address.
     pub fn as_str(&self) -> &str {
         &self.0
