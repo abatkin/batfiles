@@ -1109,3 +1109,136 @@ fn a_control_character_that_no_expression_can_have_is_an_error_in_native() {
         assert!(error.message.contains("U+001B"), "{error:?}");
     }
 }
+
+/// The expression language has fewer characters of space than Rust or Unicode.
+#[test]
+fn an_expression_loses_no_character_that_its_language_does_not_ignore() {
+    for expression in [
+        r"1\r",
+        r"\r1",
+        r"1\r\r\n",
+        r"\u00A01",
+        r"1\u2003",
+        r"1\u000B // a",
+    ] {
+        let text = editing(&[&format!(
+            r#"{{ path = ["key"], expression = "{expression}" }}"#
+        )]);
+        let document = read(&text, Format::Toml);
+        assert_reformats(&document, Format::Toml, 120, expression);
+        let plain = read(
+            &editing(&[r#"{ path = ["key"], expression = "1" }"#]),
+            Format::Toml,
+        );
+        assert!(!document.says_the_same_as(&plain), "{expression}");
+        let error = document.write(Format::Native, 120).expect_err(expression);
+        let values = FieldPath::default().key("actions").index(0).key("values");
+        assert_eq!(error.path, values.index(0).key("expression"));
+    }
+    for (expression, lines) in [
+        (r" \t\r\n1 \r\n\n", vec!["key = ${1}"]),
+        (r"1 // }\u000B", vec![r"# }\u000B", "key = ${1}"]),
+        (r"1 // a\r", vec![r"# a\r", "key = ${1}"]),
+        (r"1 // a\u00A0", vec!["key = ${1 // a}"]),
+    ] {
+        let assigned = format!(r#"{{ path = ["key"], expression = "{expression}" }}"#);
+        assert_eq!(edited(&[&assigned]), lines, "{expression}");
+        let document = read(&editing(&[&assigned]), Format::Toml);
+        let content = |document: &Document| {
+            let values = FieldPath::default().key("actions").index(0).key("values");
+            let path = values.index(0).key("expression");
+            document.get(&path).expect("an expression").content.clone()
+        };
+        let written = read(&write(&document, Format::Toml, 120), Format::Toml);
+        assert_eq!(content(&written), content(&document), "{expression}");
+    }
+}
+
+/// None of these is where it is written as a record, so nothing in it has another spelling.
+#[test]
+fn records_in_the_wrong_kind_of_container_are_kept_as_they_are() {
+    let edit = "type = \"edit-config\", dest = \"a\"";
+    let path = "source = { remote = \"core\", path = \"x\" }";
+    for text in [
+        format!(
+            "actions = [{{ {edit}, values = {{ a = {{ path = [\"k\"], template = \"hi\" }} }} }}]\n"
+        ),
+        format!(
+            "actions = [{{ {edit}, values = {{ a = {{ expression = \"1 // }}\", path = [\"k\"] }} }} }}]\n"
+        ),
+        format!("actions = {{ a = {{ type = \"copy\", {path}, dest = \"a\" }} }}\n"),
+        "actions = { a = { type = \"run\", command = \"a\", env = {} } } # one\n".to_owned(),
+        "[actions.a]\ntype = \"run\"\nenv = { A = \"b\", # one\n}\n# two\n".to_owned(),
+        "remotes = [{ url = \"a\", type = \"git\", # one\n}]\n".to_owned(),
+        "forges = [{ api = \"a\", origin = \"b\" }]\nvars = [{ when = \"a\", value = \"b\" }]\n"
+            .to_owned(),
+        "[vars.a]\ncases = { a = { env = {}, command = \"a\", # one\n} }\n".to_owned(),
+        "[default-disabled]\nactions = { a = { id = \"b\" } }\ngroups = {}\n".to_owned(),
+    ] {
+        let document = read(&text, Format::Toml);
+        assert_reformats(&document, Format::Toml, 120, &text);
+        assert!(document.write(Format::Native, 120).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn an_empty_section_is_only_none_at_all_if_it_could_have_something() {
+    let nothing = read("", Format::Toml);
+    for text in [
+        "actions = []",
+        "remotes = {}",
+        "forges = {}",
+        "vars = {}",
+        "data = {}",
+        "default-disabled = {}",
+        "default-disabled = { actions = [], groups = [] }",
+    ] {
+        assert!(
+            read(text, Format::Toml).says_the_same_as(&nothing),
+            "{text}"
+        );
+    }
+    for text in [
+        "actions = {}",
+        "remotes = []",
+        "forges = []",
+        "vars = []",
+        "data = []",
+        "default-disabled = []",
+        "default-disabled = { actions = {} }",
+        "default-disabled = { typo = [] }",
+        "unknown = []",
+        "unknown = {}",
+    ] {
+        let document = read(text, Format::Toml);
+        assert!(!document.says_the_same_as(&nothing), "{text}");
+        assert!(!nothing.says_the_same_as(&document), "{text}");
+        assert_reformats(&document, Format::Toml, 120, text);
+    }
+}
+
+#[test]
+fn data_that_nests_too_deep_beside_another_key_has_an_attribute_for_each() {
+    let deep = |depth: usize| format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
+    for depth in [78, 79, 80] {
+        let deep = deep(depth);
+        for (data, is_split) in [
+            (format!("data.x.a={deep} data.x.b=1"), depth == 80),
+            (
+                format!("data.x.y.a={deep} data.x.y.b=1 data.x.c=2"),
+                depth == 80,
+            ),
+        ] {
+            let text = format!("[actions]\ninclude-remote core {data}\n");
+            let document = read(&text, Format::Native);
+            assert_round_trips(&document, 120, &text);
+            let native = write(&document, Format::Native, 120);
+            assert_eq!(native.contains("data.x="), !is_split, "{native}");
+        }
+    }
+    let text = format!(
+        "[actions]\ninclude-remote core data.x.a={} data.x.b=1\n",
+        deep(81)
+    );
+    assert!(Document::from_native(&text).is_err());
+}

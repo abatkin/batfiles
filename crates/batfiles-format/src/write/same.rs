@@ -37,23 +37,26 @@ pub(super) fn is_same(one: &Document, other: &Document) -> bool {
     )
 }
 
+/// Whether `section` could have records and has none. An unknown section, or a list where a table
+/// belongs, is something that batfiles refuses.
 fn is_empty_section(section: &Entry) -> bool {
-    match &section.value.content {
-        Content::Table(table) if section.key == "default-disabled" => {
-            table.entries.iter().all(is_empty)
+    match (section.key.as_str(), &section.value.content) {
+        ("actions", Content::List(list)) => list.items.is_empty(),
+        ("remotes" | "forges" | "vars", Content::Table(table)) => table.entries.is_empty(),
+        ("data", content) => content
+            .as_table()
+            .is_some_and(|table| table.entries.is_empty()),
+        ("default-disabled", Content::Table(table)) => {
+            table.entries.iter().all(is_without_candidates)
         }
-        _ => is_empty(section),
+        _ => false,
     }
 }
 
-/// Whether `entry` is a table or a list with nothing in it.
-fn is_empty(entry: &Entry) -> bool {
-    match &entry.value.content {
-        Content::List(list) => list.items.is_empty(),
-        content => content
-            .as_table()
-            .is_some_and(|table| table.entries.is_empty()),
-    }
+/// Whether `entry` is one of the lists of `[default-disabled]` and has nothing in it.
+fn is_without_candidates(entry: &Entry) -> bool {
+    let is_known = CANDIDATES.iter().any(|(name, _)| *name == entry.key);
+    is_known && matches!(&entry.value.content, Content::List(list) if list.items.is_empty())
 }
 
 type Comparison = fn(&Value, &Value) -> bool;
@@ -140,7 +143,8 @@ fn is_record(shape: &'static RecordType, one: &Value, other: &Value) -> bool {
         let field = shape.field(&entry.key);
         let is_table =
             field.is_some_and(|field| [Kind::Templates, Kind::Data].contains(&field.kind));
-        is_table && matches!(entry.value.content, Content::Table(_)) && is_empty(entry)
+        is_table
+            && matches!(&entry.value.content, Content::Table(table) if table.entries.is_empty())
     };
     is_same_fields(left, right, is_nothing, |name| match shape.field(name) {
         Some(Field {
@@ -239,9 +243,7 @@ fn is_same_candidates(one: &Value, other: &Value) -> bool {
     let (Content::Table(left), Content::Table(right)) = (&one.content, &other.content) else {
         return is_same_value(one, other);
     };
-    let is_known = |name: &str| CANDIDATES.iter().any(|(known, _)| *known == name);
-    let is_nothing = |entry: &Entry| is_known(&entry.key) && is_empty(entry);
-    is_same_fields(left, right, is_nothing, |name| match name {
+    is_same_fields(left, right, is_without_candidates, |name| match name {
         "actions" | "groups" => |one, other| is_same_list(one, other, is_same_candidate),
         _ => is_same_value,
     })

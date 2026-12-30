@@ -1,7 +1,7 @@
 //! Write a document as TOML: a table with a header for each action, remote, and forge, a line for
 //! each field of those and of every other section, and all else inline.
 
-use super::canonical::{Dotted, dotted, hand_to_items, is_tables, lift_first};
+use super::canonical::{Dotted, dotted, hand_to_items, has_headers, is_tables, lift_first};
 use super::data::{self, Strings, literal};
 use super::layout::{Node, columns, has_comment};
 use super::{MAX_KEY_PARTS, Output, WriteError, notes, quote, unspaced};
@@ -34,8 +34,7 @@ pub(super) fn write(sections: Table, width: usize) -> Result<String, WriteError>
 fn has_header(section: &Entry) -> bool {
     match &section.value.content {
         Content::Table(_) | Content::Data(_) => true,
-        Content::List(_) => section.key == "actions" && is_tables(&section.value.content),
-        _ => false,
+        content => has_headers(&section.key, content),
     }
 }
 
@@ -49,8 +48,7 @@ fn section(output: &mut Output, section: &Entry, width: usize) -> Result<(), Wri
         Content::Table(table) => table,
         _ => return Ok(()),
     };
-    let has_headers = ["remotes", "forges"].contains(&key.as_str()) && is_tables(&value.content);
-    if !has_headers {
+    if !has_headers(key, &value.content) {
         return headed(output, &name, &path, value, Spacing::Kept, width);
     }
     if table.entries.is_empty() || has_comment(&value.comments) {

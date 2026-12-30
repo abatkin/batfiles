@@ -299,7 +299,9 @@ fn attribute(
     let goes_on = |key: &[String], value: &Value| {
         let is_only =
             || matches!(&value.content, Content::Table(table) if table.entries.len() == 1);
-        key.len() < MAX_KEY_PARTS && (!is_data || key.len() == 1 || is_only())
+        // The braces of a table can be one level more than is read.
+        let is_too_deep = || literal(value, Strings::Plain, path).is_err();
+        key.len() < MAX_KEY_PARTS && (!is_data || key.len() == 1 || is_only() || is_too_deep())
     };
     let mut fields = Vec::new();
     dotted(vec![name.to_owned()], value.clone(), &goes_on, &mut fields);

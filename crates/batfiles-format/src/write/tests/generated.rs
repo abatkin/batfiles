@@ -18,6 +18,11 @@ const TOML_EXPRESSIONS: &[(&str, usize)] = &[
     ("[ // one\n  1, // two }\n  '//}', // \u{1b}\n]", 3),
     ("'a\rb' // }", 1),
     ("[1,\r\n2] // }\r\n", 1),
+    // The expression language ignores less space than Rust does.
+    (" \t1 // a\r", 1),
+    ("1 // }\u{b}", 1),
+    ("1\r", 0),
+    ("\u{a0}1", 0),
 ];
 
 /// How many comments the `edit-config` expressions of a manifest's `sections` have.
@@ -43,6 +48,62 @@ fn field<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
 fn items(value: Option<&Value>) -> &[Value] {
     let list = value.and_then(|value| value.content.as_list());
     list.map_or(&[], |list| &list.items)
+}
+
+/// One and `depth` lists around it.
+fn nested(depth: usize) -> Content {
+    let one = list([Content::Integer(1)]);
+    (1..depth).fold(one, |value, _| list([value]))
+}
+
+/// Make a table of the list `value`, or a list of the table.
+fn misplace(value: &mut Value) {
+    let content = std::mem::replace(&mut value.content, Content::Boolean(true));
+    value.content = match content {
+        Content::List(items) => {
+            let mut table = Table::default();
+            for (index, item) in items.items.into_iter().enumerate() {
+                put(&mut table, &format!("a{index}"), item.content);
+            }
+            Content::Table(table)
+        }
+        Content::Table(table) => list(table.entries.into_iter().map(|entry| entry.value.content)),
+        content => content,
+    };
+}
+
+/// Put some records of `sections` where there are none, which a manifest can be written with but
+/// batfiles refuses.
+fn misplace_records(random: &mut Random, sections: &mut Table) {
+    if let Some(Content::List(actions)) =
+        sections.get_mut("actions").map(|value| &mut value.content)
+    {
+        for action in &mut actions.items {
+            if let Content::Table(action) = &mut action.content
+                && let Some(values) = action.get_mut("values")
+                && random.chance(20)
+            {
+                misplace(values);
+            }
+        }
+    }
+    if let Some(Content::Table(variables)) =
+        sections.get_mut("vars").map(|value| &mut value.content)
+    {
+        for variable in &mut variables.entries {
+            if let Content::Table(variable) = &mut variable.value.content
+                && let Some(cases) = variable.get_mut("cases")
+                && random.chance(20)
+            {
+                misplace(cases);
+            }
+        }
+    }
+    for section in &mut sections.entries {
+        if section.key != "data" && random.chance(20) {
+            misplace(&mut section.value);
+        }
+    }
 }
 
 /// Put what only TOML can say, or says in more ways, into some of the records of `sections`.
@@ -105,6 +166,15 @@ fn add_to_action(random: &mut Random, action: &mut Value) {
             put(action, described.name, Content::Table(Table::default()));
         }
     }
+    let has_data = shape.attributes().any(|field| field.kind == Kind::Data);
+    if has_data && action.get("data").is_none() && random.chance(30) {
+        let mut inner = Table::default();
+        put(&mut inner, "a", nested(random.below(6) + 75));
+        put(&mut inner, "b", Content::Integer(1));
+        let mut data = Table::default();
+        put(&mut data, "x", Content::Table(inner));
+        put(action, "data", Content::Table(data));
+    }
     let Some(Content::List(values)) = action.get_mut("values").map(|value| &mut value.content)
     else {
         return;
@@ -126,10 +196,7 @@ fn add_to_action(random: &mut Random, action: &mut Value) {
             );
         } else {
             // This many brackets fit in a value, and not all fit on a line with what is around it.
-            let mut value = list([Content::Integer(1)]);
-            for _ in 0..random.below(5) + 74 {
-                value = list([value]);
-            }
+            let mut value = nested(random.below(5) + 75);
             if random.chance(50) {
                 let mut table = Table::default();
                 put(&mut table, "k", value);
@@ -310,6 +377,9 @@ fn toml_manifest(seed: u64) -> (Writer, Document) {
     let mut random = Random(seed);
     let (_, mut sections) = manifest(seed);
     add_toml_spellings(&mut random, &mut sections);
+    if random.chance(20) {
+        misplace_records(&mut random, &mut sections);
+    }
     let mut writer = Writer {
         random,
         text: String::new(),

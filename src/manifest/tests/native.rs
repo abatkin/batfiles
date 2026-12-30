@@ -155,6 +155,20 @@ fn a_rewritten_manifest_is_valid_only_if_the_original_was() {
     texts.push("[default-disabled]\nactions = [{ id = \"a\" }, { id = \"b/c\" }]\n".to_owned());
     texts.push("[default-disabled]\ngroups = [{ id = \"a\" }]\nactions = []\n".to_owned());
     texts.push("[vars]\na = { value = \"x\" }\n".to_owned());
+    for text in [
+        "actions = {}",
+        "remotes = []",
+        "vars = []",
+        "data = []",
+        "unknown = []",
+        "default-disabled = { typo = [] }",
+        "default-disabled = { actions = { a = { id = \"b\" } } }",
+        "vars = { a = { cases = { b = { value = \"c\" } } } }",
+        "actions = [{ type = \"edit-config\", dest = \"~/a.json\", \
+         values = { a = { path = [\"k\"], template = \"hi\" } } }]",
+    ] {
+        texts.push(format!("{text}\n"));
+    }
 
     let (mut valid, mut invalid) = (0, 0);
     for text in texts {
@@ -194,6 +208,9 @@ fn an_assignment_that_is_declared_in_another_way_is_as_valid_as_it_was() {
         (r#"expression = "'//}' // }""#, true),
         (r#"expression = "1 // }\n 2""#, false),
         (r#"expression = "'a\rb'""#, true),
+        (r#"expression = "1\r""#, false),
+        (r#"expression = "\u00A01""#, false),
+        (r#"expression = "1 // }\u000B""#, true),
         (r#"expression = "'\\\u001b'""#, false),
         (r#"expression = "// }""#, false),
         (r#"template = "$${x} it's""#, true),

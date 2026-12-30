@@ -31,19 +31,19 @@ pub(super) fn canonical(document: &Document, target: Format) -> Table {
         let is_written = match section.key.as_str() {
             "actions" => actions(&mut section.value, target, &mut owed),
             "remotes" => {
-                for_each(&mut section.value, |remote| {
+                for_each_field(&mut section.value, |remote| {
                     record(remote, typed(REMOTES, remote), target);
                 });
                 true
             }
             "forges" => {
-                for_each(&mut section.value, |forge| {
+                for_each_field(&mut section.value, |forge| {
                     record(forge, Some(&FORGE), target)
                 });
                 true
             }
             "vars" => {
-                for_each(&mut section.value, |value| variable(value, target));
+                for_each_field(&mut section.value, |value| variable(value, target));
                 true
             }
             "default-disabled" => {
@@ -53,8 +53,8 @@ pub(super) fn canonical(document: &Document, target: Format) -> Table {
             _ => true,
         };
         owed.extend(closing);
-        let has_headers = ["actions", "remotes", "forges"].contains(&section.key.as_str());
-        if target == Format::Toml && !(has_headers && is_tables(&section.value.content)) {
+        let has_headers = has_headers(&section.key, &section.value.content);
+        if target == Format::Toml && !has_headers {
             for_each(&mut section.value, settle);
         }
         if document.format == Format::Toml && target == Format::Native && has_headers {
@@ -92,16 +92,36 @@ fn space_only_comments(value: &mut Value) {
     }
 }
 
+/// Change what is in `value`, whether it is a list or a table. Only for what is the same in any
+/// value, since nothing in the wrong one of the two is a record.
 fn for_each(value: &mut Value, mut change: impl FnMut(&mut Value)) {
-    match &mut value.content {
-        Content::List(list) => list.items.iter_mut().for_each(change),
-        Content::Table(table) => {
-            for entry in &mut table.entries {
-                change(&mut entry.value);
-            }
-        }
-        _ => {}
+    for_each_item(value, &mut change);
+    for_each_field(value, change);
+}
+
+/// Change each item of `value` if it is a list.
+fn for_each_item(value: &mut Value, change: impl FnMut(&mut Value)) {
+    if let Content::List(list) = &mut value.content {
+        list.items.iter_mut().for_each(change);
     }
+}
+
+/// Change the value of each field of `value` if it is a table.
+fn for_each_field(value: &mut Value, change: impl FnMut(&mut Value)) {
+    if let Content::Table(table) = &mut value.content {
+        let values = table.entries.iter_mut().map(|entry| &mut entry.value);
+        values.for_each(change);
+    }
+}
+
+/// Whether TOML has a header for each record of the section `name`.
+pub(super) fn has_headers(name: &str, content: &Content) -> bool {
+    let is_container = match name {
+        "actions" => matches!(content, Content::List(_)),
+        "remotes" | "forges" => matches!(content, Content::Table(_)),
+        _ => false,
+    };
+    is_container && is_tables(content)
 }
 
 /// Whether a section's `content` is records that TOML gives a header each.
@@ -117,7 +137,7 @@ pub(super) fn is_tables(content: &Content) -> bool {
 /// Settle the actions, and return whether there is still a section to write. The lines after the
 /// last go to `owed`.
 fn actions(section: &mut Value, target: Format, owed: &mut Vec<Line>) -> bool {
-    for_each(section, |action| {
+    for_each_item(section, |action| {
         record(action, typed(ACTIONS, action), target);
     });
     let has_tables = is_tables(&section.content);
@@ -211,7 +231,7 @@ fn record(record: &mut Value, shape: Option<&'static RecordType>, target: Format
     if shape.is_some_and(|shape| shape.block == Some("values"))
         && let Some(values) = table.get_mut("values")
     {
-        for_each(values, |value| assignment(value, target));
+        for_each_item(values, |value| assignment(value, target));
     }
     for entry in &mut table.entries {
         settle(&mut entry.value);
@@ -324,14 +344,10 @@ fn assignment(value: &mut Value, target: Format) {
                     entry.key = "value".to_owned();
                 }
             }
-            (Content::String(expression), "expression") => {
-                let mut kept = expression.trim().to_owned();
-                if target == Format::Native {
-                    let (written, comments) = rewritten(&kept, is_unwritable);
-                    kept = written;
-                    above.extend(comments.into_iter().map(Line::Comment));
-                }
-                *expression = kept;
+            (Content::String(expression), "expression") if target == Format::Native => {
+                let (written, comments) = rewritten(expression, is_unwritable);
+                *expression = written;
+                above.extend(comments.into_iter().map(Line::Comment));
             }
             _ => {}
         }
@@ -365,7 +381,7 @@ fn variable(value: &mut Value, target: Format) {
         _ => None,
     };
     if let Some(cases) = cases {
-        for_each(cases, |case| {
+        for_each_item(cases, |case| {
             record(case, Some(&CASE), target);
             if target == Format::Toml {
                 lift_fields(case);
@@ -443,7 +459,7 @@ fn candidates(section: &mut Value, target: Format, owed: &mut Vec<Line>) {
             return true;
         };
         let value = &mut entry.value;
-        for_each(value, |candidate| self::candidate(candidate, shape, target));
+        for_each_item(value, |candidate| self::candidate(candidate, shape, target));
         let Content::List(list) = &mut value.content else {
             return true;
         };
