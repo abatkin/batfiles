@@ -16,7 +16,7 @@ use crate::manifest::item::ItemId;
 use crate::manifest::remote::{Remote, Tree};
 use crate::manifest::repo_path::RepoPath;
 use crate::manifest::trigger::Trigger;
-use crate::output::{Reporter, Verb};
+use crate::output::{Reporter, Verb, shown_path};
 use crate::source::remotes::{self, Releases};
 
 /// How a run treats what is already at its destinations.
@@ -215,11 +215,11 @@ impl<'a> RunContext<'a> {
             DirectoryOutcome::Created { .. } => self.reporter.info(&format!(
                 "{} {}",
                 Verb::Create.for_mode(self.mode),
-                dir.display()
+                shown_path(dir)
             )),
             DirectoryOutcome::AlreadyThere => self
                 .reporter
-                .detail(1, &format!("unchanged {}", dir.display())),
+                .detail(1, &format!("unchanged {}", shown_path(dir))),
             DirectoryOutcome::Skipped => {}
         }
         Ok(outcome)

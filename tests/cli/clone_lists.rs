@@ -535,6 +535,31 @@ fn a_clone_keeps_the_control_characters_that_messages_escape() {
     );
 }
 
+/// Windows allows no control character in a name.
+#[cfg(unix)]
+#[test]
+fn control_characters_in_the_dest_dir_are_escaped_in_messages() {
+    let origin = BareRepo::new();
+    let tree = Tree::native();
+    tree.write_manifest("[actions]\nplugins: git-clone-list plugins.txt \"~/.plug\\nins\"\n");
+    tree.repo_file("plugins.txt", &format!("{}\n", display(&origin.origin())));
+    let said = |arguments: &[&str], expected: &str| {
+        let stderr = stderr_of(&tree.batfiles().args(arguments).assert().success());
+        let found = stderr
+            .lines()
+            .any(|line| line.starts_with(expected) && line.ends_with("/.plug\\nins"));
+        assert!(found, "no `{expected}` line in:\n{stderr}");
+    };
+
+    said(&["sync", "--dry-run"], "would create ");
+    let dir = tree.home(".plug\nins");
+    std::os::unix::fs::symlink(tree.home("gone"), &dir).expect("a broken link");
+    said(&["sync", "--dry-run"], "would remove a broken symlink to ");
+    said(&["sync"], "created ");
+    assert!(dir.is_dir(), "the original name was not used");
+    said(&["sync", "-v"], "unchanged ");
+}
+
 #[test]
 fn a_list_the_repository_does_not_have_is_a_missing_source() {
     let tree = Tree::new();

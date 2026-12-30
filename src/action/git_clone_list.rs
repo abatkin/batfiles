@@ -28,9 +28,10 @@ pub(super) fn git_clone_list(
     let name = list.name();
 
     if list.is_empty() {
-        context
-            .reporter()
-            .detail(1, &format!("no repositories to clone in {name}"));
+        context.reporter().detail(
+            1,
+            &format!("no repositories to clone in {}", escape_controls(&name)),
+        );
     }
     for entry in list.entries() {
         let declared = &entry.declared;

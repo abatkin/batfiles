@@ -7,7 +7,7 @@ use crate::error::Error;
 use crate::filesystem::mode::RunMode;
 use crate::filesystem::paths;
 use crate::manifest::file::ManifestFile;
-use crate::output::Verb;
+use crate::output::{Verb, escape_controls, shown_path};
 use crate::run;
 use crate::run::bootstrap::BootstrapDecisions;
 use crate::run::lock::RunLock;
@@ -36,9 +36,10 @@ pub(crate) fn run(args: &CloneArgs, session: &Session<'_>) -> Result<(), Error> 
 
     git::clone_repository(url, dest, git_ref, invocation.reporter)?;
     invocation.reporter.info(&format!(
-        "{} {} from {url}{}",
+        "{} {} from {}{}",
         Verb::Clone.for_mode(RunMode::Perform),
-        dest.display(),
+        shown_path(dest),
+        escape_controls(url),
         git::ref_suffix(git_ref)
     ));
 

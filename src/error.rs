@@ -554,14 +554,14 @@ pub(crate) enum Error {
         "{} already exists; `clone` creates the repository it clones into. \
          Move it aside, name another directory with --batfiles-dir, \
          or run `batfiles sync` if it is already the repository you want",
-        .path.display()
+        shown_path(.path)
     )]
     CloneDestinationExists { path: PathBuf },
 
     /// The cloned repository has no batfiles manifest.
     #[error(
         "{} has no {}; what was cloned is a Git repository, but not a batfiles one",
-        .path.display(),
+        shown_path(.path),
         ManifestFormat::either_file()
     )]
     ClonedWithoutManifest { path: PathBuf },
