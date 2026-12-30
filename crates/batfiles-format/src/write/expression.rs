@@ -28,6 +28,10 @@ pub(super) fn rewritten(
             rest = &rest[comment.len()..];
             if is_taken(comment) {
                 kept.truncate(kept.trim_end_matches([' ', '\t']).len());
+                // Without the comment between them, these would be the end of a line.
+                if kept.ends_with('\r') && rest.starts_with('\n') {
+                    kept.push(' ');
+                }
                 comments.push(as_line(comment));
             } else {
                 kept.push_str(comment.trim_end());
@@ -90,4 +94,39 @@ fn as_line(comment: &str) -> String {
     });
     let text: String = text.collect();
     format!("#{}", text.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use simple_expressions::types::expression::Expression;
+
+    use super::*;
+
+    /// Every expression of a few of these parts, which are those that a rewrite looks at and those
+    /// that can become something else beside another.
+    #[test]
+    fn an_expression_is_as_valid_as_it_was_before_it_is_rewritten() {
+        const PARTS: [&str; 12] = [
+            "1", "+", "/", " ", "\r", "\n", "'", "\\", "// a", "// }", "\u{b}", "\u{a0}",
+        ];
+        let is_valid = |expression: &str| Expression::parse(expression).is_ok();
+        let mut valid = 0;
+        for length in 1..=5 {
+            for number in 0..PARTS.len().pow(length) {
+                let parts = (0..length).map(|at| PARTS[number / PARTS.len().pow(at) % PARTS.len()]);
+                let expression: String = parts.collect();
+                let expected = is_valid(&expression);
+                valid += usize::from(expected);
+                for is_taken in [is_unwritable, |_: &str| true] {
+                    let (written, _) = rewritten(&expression, is_taken);
+                    assert_eq!(
+                        is_valid(&written),
+                        expected,
+                        "{expression:?} as {written:?}"
+                    );
+                }
+            }
+        }
+        assert!(valid > 1000, "only {valid} are valid");
+    }
 }

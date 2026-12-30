@@ -209,6 +209,7 @@ fn an_assignment_that_is_declared_in_another_way_is_as_valid_as_it_was() {
         (r#"expression = "1 // }\n 2""#, false),
         (r#"expression = "'a\rb'""#, true),
         (r#"expression = "1\r""#, false),
+        (r#"expression = "1\r // }\n""#, false),
         (r#"expression = "\u00A01""#, false),
         (r#"expression = "1 // }\u000B""#, true),
         (r#"expression = "'\\\u001b'""#, false),

@@ -1120,6 +1120,9 @@ fn an_expression_loses_no_character_that_its_language_does_not_ignore() {
         r"\u00A01",
         r"1\u2003",
         r"1\u000B // a",
+        // Without the comment, the carriage return would be before a line feed.
+        r"1\r // }\n",
+        r"1\r// }\n+2",
     ] {
         let text = editing(&[&format!(
             r#"{{ path = ["key"], expression = "{expression}" }}"#
