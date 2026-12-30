@@ -76,7 +76,7 @@ pub(super) fn double(text: &str) -> String {
 }
 
 /// `character` as a string in double quotes has it. A quote is escaped if it `ends` the string.
-fn escaped(character: char, ends: bool) -> String {
+pub(super) fn escaped(character: char, ends: bool) -> String {
     match character {
         '"' if ends => "\\\"".to_owned(),
         '\\' => "\\\\".to_owned(),

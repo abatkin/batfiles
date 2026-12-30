@@ -1,13 +1,20 @@
 //! What both writers make of a document before writing it: one spelling for what has several, the
-//! fields of each record in order, and a place for each comment that the format can write it in.
+//! fields of each record in order, and a place for each comment.
+//!
+//! Every comment is where the format can write it when this returns, so that no writer moves one to
+//! make room or measures a line that a comment is still to leave. A comment on something that the
+//! format does not write goes to what it writes instead: one above or beside a container to the
+//! first thing in it, one after the last thing in it to the lines above what comes next, or in a
+//! small table to that last thing. The only choice left is whether a small table has a line of its
+//! own, and [`dotted`] gives the comments of one that does not to its first field.
 
-use toml_parser::Source;
-use toml_parser::lexer::TokenKind;
-
+use super::expression::{is_unwritable, without_comments};
 use super::{Format, notes};
-use crate::document::{Comments, Content, Data, Document, Entry, Line, Table, Value};
+use crate::document::{Comments, Content, Document, Entry, Line, Table, Value};
 use crate::native::literal_of_template;
-use crate::records::{ACTIONS, CANDIDATES, CASE, DATA, FORGE, Kind, REMOTES, RecordType, VARIABLE};
+use crate::records::{
+    ACTIONS, CANDIDATES, CASE, FORGE, Kind, REMOTES, RecordType, VARIABLE, typed,
+};
 
 /// The sections of `document` as they are written in `target`.
 pub(super) fn canonical(document: &Document, target: Format) -> Table {
@@ -16,6 +23,11 @@ pub(super) fn canonical(document: &Document, target: Format) -> Table {
     let mut owed = Vec::new();
     for mut section in document.sections.entries.iter().cloned() {
         section.value.comments.above.splice(0..0, owed.drain(..));
+        // What comes after the last record of a section is above the next one in either format.
+        let closing = match &mut section.value.content {
+            Content::Table(table) => notes(&std::mem::take(&mut table.closing)),
+            _ => Vec::new(),
+        };
         let is_written = match section.key.as_str() {
             "actions" => actions(&mut section.value, target, &mut owed),
             "remotes" => {
@@ -40,7 +52,11 @@ pub(super) fn canonical(document: &Document, target: Format) -> Table {
             }
             _ => true,
         };
+        owed.extend(closing);
         let has_headers = ["actions", "remotes", "forges"].contains(&section.key.as_str());
+        if target == Format::Toml && !(has_headers && is_tables(&section.value.content)) {
+            for_each(&mut section.value, settle);
+        }
         if document.format == Format::Toml && target == Format::Native && has_headers {
             under_one_header(&mut section.value);
         }
@@ -85,14 +101,6 @@ fn for_each(value: &mut Value, mut change: impl FnMut(&mut Value)) {
             }
         }
         _ => {}
-    }
-}
-
-/// The description of `record` that its `type` names.
-pub(super) fn typed(types: &'static [RecordType], record: &Value) -> Option<&'static RecordType> {
-    match &record.content.as_table()?.get("type")?.content {
-        Content::String(name) => types.iter().find(|shape| shape.name == name),
-        _ => None,
     }
 }
 
@@ -180,7 +188,7 @@ fn record(record: &mut Value, shape: Option<&'static RecordType>, target: Format
     let mut above = Vec::new();
     if let Some(shape) = shape {
         for field in shape.positional {
-            let is_path = field.kind == Kind::Literal && field.name.starts_with("source");
+            let is_path = field.kind == Kind::RepositoryPath;
             if let Some(value) = table.get_mut(field.name).filter(|_| is_path) {
                 repository_path(value);
             }
@@ -205,12 +213,15 @@ fn record(record: &mut Value, shape: Option<&'static RecordType>, target: Format
     {
         for_each(values, |value| assignment(value, target));
     }
+    for entry in &mut table.entries {
+        settle(&mut entry.value);
+    }
     match target {
         Format::Native => {
             for (index, entry) in table.entries.iter_mut().enumerate() {
                 let is_block = shape.is_some_and(|shape| shape.block == Some(&entry.key));
                 // Without a type or a value, a record starts with its first attribute.
-                let is_start = index == 0 && shape.is_some_and(RecordType::has_no_type);
+                let is_start = index == 0 && shape.is_some_and(|shape| !shape.writes_type());
                 if !is_start && place(&entry.key, shape).is_none() {
                     continue;
                 }
@@ -267,7 +278,8 @@ fn all_lines(value: &mut Value) -> Vec<Line> {
     lines
 }
 
-/// Write `{ remote = "core", path = "x" }` as `@core/x`.
+/// Write `{ remote = "core", path = "x" }` as `@core/x`, unless that would name something else. No
+/// valid ID is empty or has a `/` in it.
 fn repository_path(value: &mut Value) {
     let Content::Table(table) = &value.content else {
         return;
@@ -283,8 +295,9 @@ fn repository_path(value: &mut Value) {
         fields[index] = Some(text.as_str());
     }
     let written = match fields {
+        [Some(remote), _] if remote.is_empty() || remote.contains('/') => None,
         [Some(remote), None | Some("")] => Some(format!("@{remote}")),
-        [Some(remote), Some(path)] if !remote.contains('/') => Some(format!("@{remote}/{path}")),
+        [Some(remote), Some(path)] => Some(format!("@{remote}/{path}")),
         _ => None,
     };
     if let Some(written) = written {
@@ -314,7 +327,7 @@ fn assignment(value: &mut Value, target: Format) {
             (Content::String(expression), "expression") => {
                 let mut kept = expression.trim().to_owned();
                 if target == Format::Native {
-                    let (without, comments) = without_brace_comments(&kept);
+                    let (without, comments) = without_comments(&kept, is_unwritable);
                     kept = without;
                     above.extend(comments.into_iter().map(Line::Comment));
                 }
@@ -333,45 +346,12 @@ fn lift_fields(value: &mut Value) {
         return;
     };
     for entry in &mut table.entries {
+        settle(&mut entry.value);
         let lines = every_line(&mut entry.value.comments);
         value.comments.above.extend(notes(&lines));
     }
     let closing = std::mem::take(&mut table.closing);
     value.comments.above.extend(notes(&closing));
-}
-
-/// `expression` without each comment that has a `}` in it, which would end the comment inside
-/// `${...}`, and those comments as a manifest writes them.
-fn without_brace_comments(expression: &str) -> (String, Vec<String>) {
-    let mut kept = String::new();
-    let mut comments = Vec::new();
-    let mut quote = None;
-    let mut rest = expression;
-    while let Some(character) = rest.chars().next() {
-        if quote.is_none() && rest.starts_with("//") {
-            let comment = rest.split('\n').next().unwrap_or(rest);
-            rest = &rest[comment.len()..];
-            if comment.contains('}') {
-                kept.truncate(kept.trim_end_matches([' ', '\t']).len());
-                comments.push(format!("#{}", comment[2..].trim_end()));
-            } else {
-                kept.push_str(comment);
-            }
-            continue;
-        }
-        let mut length = character.len_utf8();
-        match quote {
-            Some(_) if character == '\\' => {
-                length += rest[1..].chars().next().map_or(0, char::len_utf8);
-            }
-            Some(open) if character == open => quote = None,
-            None if ['"', '\''].contains(&character) => quote = Some(character),
-            _ => {}
-        }
-        kept.push_str(&rest[..length]);
-        rest = &rest[length..];
-    }
-    (kept.trim().to_owned(), comments)
 }
 
 /// Settle a variable, whose first field can start a line that is the variable's own.
@@ -391,6 +371,49 @@ fn variable(value: &mut Value, target: Format) {
                 lift_fields(case);
             }
         });
+    }
+}
+
+/// Move the comments within a table that is a field to where they stay whether it is written on one
+/// line or with a dotted key for each field: those after its last field above that, and those of an
+/// only field to the table itself.
+pub(super) fn settle(value: &mut Value) {
+    let Content::Table(table) = &mut value.content else {
+        return;
+    };
+    for entry in &mut table.entries {
+        settle(&mut entry.value);
+    }
+    let closing = notes(&std::mem::take(&mut table.closing));
+    let own = &mut value.comments;
+    match table.entries.as_mut_slice() {
+        [] => own.above.extend(closing),
+        [only] => {
+            let inner = std::mem::take(&mut only.value.comments);
+            own.above.extend(notes(&inner.above));
+            own.above.extend(closing);
+            if let Some(beside) = inner.beside {
+                let outer = own.beside.replace(beside);
+                own.above.extend(outer.map(Line::Comment));
+            }
+        }
+        [.., last] => last.value.comments.above.extend(closing),
+    }
+}
+
+/// Give the comments of a list of tables to the tables, for a header for each and none for the list.
+pub(super) fn hand_to_items(value: &mut Value) {
+    let Content::List(list) = &mut value.content else {
+        return;
+    };
+    list.items.iter_mut().for_each(settle);
+    if let Some(first) = list.items.first_mut() {
+        let lines = every_line(&mut value.comments);
+        first.comments.above.splice(0..0, notes(&lines));
+    }
+    let closing = notes(&std::mem::take(&mut list.closing));
+    if let Some(last) = list.items.last_mut() {
+        last.comments.above.extend(closing);
     }
 }
 
@@ -466,100 +489,14 @@ fn candidate(value: &mut Value, shape: &'static RecordType, target: Format) {
     }
 }
 
-/// Whether both documents say the same, however it is written.
-pub(super) fn is_same(one: &Document, other: &Document) -> bool {
-    let sections = |document: &Document| {
-        let mut sections = canonical(document, Format::Native).entries;
-        sections.retain(|section| match &section.value.content {
-            Content::List(list) => !list.items.is_empty(),
-            content => content
-                .as_table()
-                .is_none_or(|table| !table.entries.is_empty()),
-        });
-        sections.sort_by(|one, other| one.key.cmp(&other.key));
-        Table {
-            entries: sections,
-            closing: Vec::new(),
-        }
-    };
-    is_same_table(&sections(one), &sections(other))
-}
-
-fn is_same_table(one: &Table, other: &Table) -> bool {
-    one.entries.len() == other.entries.len()
-        && one
-            .entries
-            .iter()
-            .zip(&other.entries)
-            .all(|(one, other)| one.key == other.key && is_same_value(&one.value, &other.value))
-}
-
-fn is_same_value(one: &Value, other: &Value) -> bool {
-    match (&one.content, &other.content) {
-        (Content::List(one), Content::List(other)) => {
-            one.items.len() == other.items.len()
-                && one
-                    .items
-                    .iter()
-                    .zip(&other.items)
-                    .all(|(one, other)| is_same_value(one, other))
-        }
-        (Content::Float(one), Content::Float(other)) => {
-            one.to_bits() == other.to_bits() || one.is_nan() && other.is_nan()
-        }
-        (one, other) => match (one.as_table(), other.as_table()) {
-            (Some(one), Some(other)) => is_same_table(one, other),
-            _ => one == other,
-        },
-    }
-}
-
-pub(super) fn comments(document: &Document) -> Vec<String> {
-    let mut lines = Vec::new();
-    for section in &document.sections.entries {
-        let mut value = section.value.clone();
-        if section.key == "actions" {
-            for_each(&mut value, |action| {
-                if let Content::Table(action) = &mut action.content
-                    && let Some(values) = action.get_mut("values")
-                {
-                    // This moves the comments of an expression above its assignment.
-                    for_each(values, |value| assignment(value, Format::Native));
-                }
-            });
-        }
-        if let Content::Data(Data { text, .. }) = &value.content
-            && section.key == DATA
-        {
-            let tokens = Source::new(text).lex();
-            let comments = tokens.filter(|token| token.kind() == TokenKind::Comment);
-            lines.extend(comments.map(|token| {
-                let comment = &text[token.span().start()..token.span().end()];
-                Line::Comment(comment.trim_end().to_owned())
-            }));
-        }
-        lines.extend(all_lines(&mut value));
-    }
-    lines.extend(notes(&document.sections.closing));
-    let mut comments: Vec<String> = lines
-        .into_iter()
-        .filter_map(|line| match line {
-            Line::Blank => None,
-            Line::Comment(comment) => Some(comment),
-        })
-        .collect();
-    comments.sort();
-    comments
-}
-
 /// A field with the keys that lead to it, once its table is written with dotted keys.
 pub(super) struct Dotted {
     pub key: Vec<String>,
     pub value: Value,
 }
 
-/// The fields within `value` at any depth, for as long as one `goes_on`, with the comments of each
-/// table that is no longer written on a field of it.
+/// The fields within `value`, which is [settled](settle), at any depth, for as long as one
+/// `goes_on`. The first field of a table that is no longer written has its comments.
 pub(super) fn dotted(
     key: Vec<String>,
     mut value: Value,
@@ -571,24 +508,17 @@ pub(super) fn dotted(
         fields.push(Dotted { key, value });
         return;
     }
-    let Content::Table(Table {
-        mut entries,
-        closing,
-    }) = std::mem::replace(&mut value.content, Content::Boolean(false))
+    let Content::Table(Table { mut entries, .. }) =
+        std::mem::replace(&mut value.content, Content::Boolean(false))
     else {
         return;
     };
-    if let [only] = entries.as_mut_slice()
-        && only.value.comments.beside.is_none()
-    {
+    if let [only] = entries.as_mut_slice() {
         only.value.comments.beside = value.comments.beside.take();
     }
     if let Some(first) = entries.first_mut() {
         let lines = every_line(&mut value.comments);
         first.value.comments.above.splice(0..0, lines);
-    }
-    if let Some(last) = entries.last_mut() {
-        last.value.comments.above.extend(notes(&closing));
     }
     for entry in entries {
         let mut key = key.clone();

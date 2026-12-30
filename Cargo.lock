@@ -216,6 +216,7 @@ dependencies = [
  "toml_datetime",
  "toml_edit",
  "toml_parser",
+ "unicode-width",
 ]
 
 [[package]]

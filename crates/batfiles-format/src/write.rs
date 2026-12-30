@@ -3,9 +3,11 @@
 
 mod canonical;
 mod data;
+mod expression;
 mod layout;
 mod native;
 mod quote;
+mod same;
 mod toml;
 
 use crate::document::{Document, Line};
@@ -59,17 +61,19 @@ impl Document {
     }
 
     /// Whether this manifest and `other` say the same thing, whichever format each was read from.
-    /// Their comments, the order of their sections, and whether an empty section is there do not
-    /// count, and neither does a spelling that [`write`](Self::write) replaces.
+    /// The order of sections, records, and data counts only within a section, and that of a record's
+    /// fields does not. Comments and empty sections do not count either. The only different spellings
+    /// taken as the same are a repository path as a table, a candidate that is only an `id`, an empty
+    /// `vars`, `env`, or `data`, and an `edit-config` `template` with nothing to evaluate.
     pub fn says_the_same_as(&self, other: &Self) -> bool {
-        canonical::is_same(self, other)
+        same::is_same(self, other)
     }
 
     /// The text of every comment from its `#`, sorted, with one that is repeated there as often as
-    /// it was written. A comment in an `edit-config` expression is part of the expression, unless
-    /// the native format has to write it above the assignment.
+    /// it was written. One in an `edit-config` expression is as the native format would write it above
+    /// the assignment: after a `#`, and with an escape for each control character.
     pub fn comments(&self) -> Vec<String> {
-        canonical::comments(self)
+        same::comments(self)
     }
 }
 
@@ -133,4 +137,4 @@ fn notes(lines: &[Line]) -> Vec<Line> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

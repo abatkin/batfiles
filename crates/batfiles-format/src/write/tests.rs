@@ -1,7 +1,9 @@
+mod generated;
+
 use super::*;
 use crate::document::Content;
 
-pub(crate) const FORMATS: [Format; 2] = [Format::Native, Format::Toml];
+const FORMATS: [Format; 2] = [Format::Native, Format::Toml];
 
 fn read(text: &str, format: Format) -> Document {
     let document = match format {
@@ -25,7 +27,7 @@ fn write(document: &Document, format: Format, width: usize) -> String {
 }
 
 /// `document` written in each format and read again.
-pub(crate) fn written_both(document: &Document, width: usize) -> [Document; 2] {
+fn written_both(document: &Document, width: usize) -> [Document; 2] {
     FORMATS.map(|format| read(&write(document, format, width), format))
 }
 
@@ -49,7 +51,7 @@ fn assert_says(
 
 /// Check that `document` keeps what it says in both formats, and through each in the other.
 #[track_caller]
-pub(crate) fn assert_round_trips(document: &Document, width: usize, what: &str) {
+fn assert_round_trips(document: &Document, width: usize, what: &str) {
     for first in FORMATS {
         let text = write(document, first, width);
         let once = assert_says(&text, first, document, width, what);
@@ -65,7 +67,7 @@ pub(crate) fn assert_round_trips(document: &Document, width: usize, what: &str) 
 /// Check that `document`, valid or not, can be written in the `format` it was read from, and that
 /// the other has the same or an error.
 #[track_caller]
-pub(crate) fn assert_reformats(document: &Document, format: Format, width: usize, what: &str) {
+fn assert_reformats(document: &Document, format: Format, width: usize, what: &str) {
     for target in FORMATS {
         match document.write(target, width) {
             Ok(text) => {
@@ -818,6 +820,15 @@ fn a_manifest_that_is_not_valid_is_kept_in_its_own_format_and_an_error_names_wha
             "type",
         ),
         (
+            "[default-disabled]\nactions = [{ id = [\"a\"] }]\n".to_owned(),
+            FieldPath::default()
+                .key("default-disabled")
+                .key("actions")
+                .index(0)
+                .key("id"),
+            "a list",
+        ),
+        (
             "[nope]\nx = 1\n".to_owned(),
             FieldPath::default().key("nope"),
             "no `nope` section",
@@ -840,6 +851,236 @@ fn a_manifest_that_is_not_valid_is_kept_in_its_own_format_and_an_error_names_wha
         assert_eq!(error.path, path, "{error:?}");
         assert!(error.message.contains(message), "{error:?}");
     }
+    // Fields of a record of no known type can be in any order too.
+    let text = "[remotes.a]\nurl = \"x\"\ntype = \"nope\"\nb = 1\n";
+    let document = read(text, Format::Toml);
+    assert_reformats(&document, Format::Toml, 120, text);
     let text = "[actions]\na: symlink a ~/a colour=red\na: run x trigger.nope=[1, 2]\n";
     assert_reformats(&read(text, Format::Native), Format::Native, 120, text);
+}
+
+/// An action whose `values` has the one assignment of `depth` nested lists, under a header.
+fn nested(depth: usize) -> String {
+    let (open, close) = ("[".repeat(depth), "]".repeat(depth));
+    format!(
+        "[[actions]]\ntype = \"edit-config\"\ndest = \"~/a.json\"\n\n# above\n\
+         [[actions.values]] # beside\npath = [\"k\"]\nvalue = {open}0{close}\n"
+    )
+}
+
+#[test]
+fn an_assignment_that_nests_too_deep_for_a_line_has_a_header() {
+    for depth in [77, 78, 79, 80] {
+        let text = nested(depth);
+        let document = read(&text, Format::Toml);
+        assert_round_trips(&document, 120, &text);
+        let has_header = write(&document, Format::Toml, 120).contains("[[actions.values]]");
+        assert_eq!(has_header, depth > 78, "{depth}");
+    }
+    // Tables under headers of their own can nest deeper than one value can, up to what is read.
+    let text = "[[actions]]
+type = \"edit-config\"
+dest = \"~/a.json\"
+group = \"g\"
+
+[[actions.values]]
+path = [\"a\"]
+value = 1
+
+# deep
+[[actions.values]]
+path = [\"k\"]
+
+# within
+[[actions.values.value.a]] # item
+b = 1
+
+[[actions.values.value.a]]
+# far
+c = DEEP
+d = 2
+
+[[actions]]
+type = \"include-remote\"
+remote = \"core\"
+
+[[actions.data.list]]
+x = DEEP
+
+[actions.vars]
+y = \"z\"
+"
+    .replace("DEEP", &format!("{}{}", "[".repeat(80), "]".repeat(80)));
+    let document = read(&text, Format::Toml);
+    assert_reformats(&document, Format::Toml, 120, &text);
+    assert!(document.write(Format::Native, 120).is_err());
+}
+
+#[test]
+fn a_remote_that_the_short_form_would_change_is_kept_apart() {
+    for fields in [
+        r#"{ remote = "core/x" }"#,
+        r#"{ remote = "core/x", path = "" }"#,
+        r#"{ remote = "core/x", path = "y" }"#,
+        r#"{ remote = "", path = "y" }"#,
+        r#"{ remote = "core", path = "y", ref = "z" }"#,
+    ] {
+        let action = |source: &str| {
+            format!("[[actions]]\ntype = \"symlink\"\nsource = {source}\ndest = \"~/a\"\n")
+        };
+        let text = action(fields);
+        let document = read(&text, Format::Toml);
+        assert_reformats(&document, Format::Toml, 120, &text);
+        assert_eq!(write(&document, Format::Toml, 120), text);
+        let error = document.write(Format::Native, 120).expect_err(fields);
+        let action_path = FieldPath::default().key("actions").index(0);
+        assert_eq!(error.path, action_path.key("source"), "{error:?}");
+        for other in ["\"@core/x\"", "\"@core/x/y\"", "\"@core/y\"", "\"@/y\""] {
+            let other = read(&action(other), Format::Toml);
+            assert!(!document.says_the_same_as(&other), "{fields} {other:?}");
+        }
+    }
+}
+
+#[test]
+fn a_control_character_in_a_comment_of_an_expression_is_escaped_where_it_moves() {
+    for (expression, expected) in [
+        (r"1 // } x\u001By", ["# } x\\u001By", "a = ${1}"]),
+        (r"1 // x\u001By", ["# x\\u001By", "a = ${1}"]),
+        (r"1 // x\ry }", ["# x\\ry }", "a = ${1}"]),
+    ] {
+        let value = format!("{{ path = [\"a\"], expression = \"{expression}\" }}");
+        assert_eq!(edited(&[&value]), expected);
+        // TOML can hold it where it is.
+        let text = editing(&[&value]);
+        assert_eq!(write(&read(&text, Format::Toml), Format::Toml, 120), text);
+    }
+}
+
+#[test]
+fn a_comment_after_the_last_field_of_an_inline_table_is_kept() {
+    for text in [
+        "vars = {\n  profile = \"work\",\n  # keep\n}\n",
+        "vars = {\n  # keep\n}\n",
+        "vars = {\n  profile = \"work\", # keep\n  # keep\n\n  # keep\n} # keep\n# keep\n[data]\n",
+        "remotes = {\n  a = { type = \"git\", url = \"x\" },\n  # keep\n}\n",
+        "remotes = {\n  # keep\n}\n",
+        "remotes.a = {\n  type = \"git\",\n  url = \"x\",\n  # keep\n}\n",
+        "forges = {\n  a = { origin = \"x\", api = \"y\" }, # keep\n  # keep\n}\nvars.a = \"b\"\n",
+        "default-disabled = {\n  groups = [\n    \"a\",\n    # keep\n  ],\n  # keep\n}\n",
+        "default-disabled = {\n  # keep\n}\n[vars]\n",
+        "data = {\n  a = 1,\n  # keep\n}\n",
+        "data = {\n  # keep\n}\n",
+        "actions = [\n  { type = \"run\", command = \"a\" },\n  # keep\n]\n",
+    ] {
+        let kept = text.matches("# keep").count();
+        for written in [
+            native_of(text),
+            write(&read(text, Format::Toml), Format::Toml, 120),
+        ] {
+            assert_eq!(written.matches("# keep").count(), kept, "{text}{written}");
+        }
+    }
+}
+
+#[test]
+fn a_comment_within_a_small_table_settles_at_once() {
+    let action = |field: &str| format!("[[actions]]\ntype = \"run\"\ncommand = \"a\"\n{field}\n");
+    for (field, expected) in [
+        (
+            "env = {\n  FOO = \"bar\",\n  # keep\n}",
+            "# keep\nenv = { FOO = \"bar\" }",
+        ),
+        (
+            "trigger = { # one\n  every = \"1d\", # two\n  # keep\n} # three",
+            "# one\n# keep\n# three\ntrigger = { every = \"1d\" } # two",
+        ),
+        (
+            "env = {\n  A = \"b\",\n  C = \"d\",\n  # keep\n}",
+            "env.A = \"b\"\n# keep\nenv.C = \"d\"",
+        ),
+    ] {
+        let text = action(field);
+        let document = read(&text, Format::Toml);
+        assert_eq!(write(&document, Format::Toml, 120), action(expected));
+        assert_round_trips(&document, 120, &text);
+    }
+}
+
+#[test]
+fn columns_are_as_wide_as_they_show() {
+    let text = "[actions]
+symlink \u{6587}\u{6863} ~/a
+symlink code ~/b
+symlink e\u{301}    ~/c
+";
+    assert_eq!(
+        write(&read(text, Format::Native), Format::Native, 120),
+        text
+    );
+    // Each of these takes two columns, so that the list is 25 wide.
+    let text =
+        "[data]\n[[actions]]\ntype = \"run\"\ncommand = [\"\u{6587}\u{6863}\", \"e\u{301}\"]\n";
+    let document = read(text, Format::Toml);
+    let line = "command = [\"\u{6587}\u{6863}\", \"e\u{301}\"]\n";
+    assert!(write(&document, Format::Toml, 23).contains(line));
+    assert!(!write(&document, Format::Toml, 22).contains(line));
+}
+
+#[test]
+fn a_table_that_does_not_fit_has_a_line_for_each_field() {
+    let value = "{ first = true, second = [1, 2], third = { a = 1 }, fourth = false }";
+    let toml = editing(&[
+        &format!("{{ path = [\"a\"], value = {value} }}"),
+        r#"{ path = ["b"], value = { c = 1, d = 2 } }"#,
+    ]);
+    let document = read(&toml, Format::Toml);
+    assert_eq!(write(&document, Format::Toml, 120), toml);
+    assert_eq!(
+        write(&document, Format::Toml, 50),
+        r#"[[actions]]
+type = "edit-config"
+dest = "~/a.json"
+values = [
+  { path = ["a"], value = {
+    first = true,
+    second = [1, 2],
+    third = { a = 1 },
+    fourth = false,
+  } },
+  { path = ["b"], value = { c = 1, d = 2 } },
+]
+"#
+    );
+    let native = r#"[actions]
+edit-config ~/a.json {
+  a = {
+    first = true,
+    second = [1, 2],
+    third = { a = 1 },
+    fourth = false,
+  }
+  b = { c = 1, d = 2 }
+}
+"#;
+    assert_eq!(write(&document, Format::Native, 50), native);
+    // A comment in it breaks the lines alike.
+    let noted = native.replace("  second", "  # note\n    second");
+    assert_eq!(
+        write(&read(&noted, Format::Native), Format::Native, 120),
+        noted
+    );
+    assert_round_trips(&document, 50, &toml);
+}
+
+#[test]
+fn a_control_character_in_a_string_of_an_expression_is_an_error_in_native() {
+    let text = editing(&[r#"{ path = ["key"], expression = "'a\rb'" }"#]);
+    let document = read(&text, Format::Toml);
+    assert_reformats(&document, Format::Toml, 120, &text);
+    let error = document.write(Format::Native, 120).expect_err("an error");
+    let values = FieldPath::default().key("actions").index(0).key("values");
+    assert_eq!(error.path, values.index(0).key("expression"));
+    assert!(error.message.contains("U+000D"), "{error:?}");
+    assert!(!error.message.contains("double quotes"), "{error:?}");
 }

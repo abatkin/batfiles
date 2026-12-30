@@ -1,6 +1,8 @@
 //! Lay out a value whose text is decided: on the rest of a line if it fits, and otherwise with each
 //! item of a list on a line of its own.
 
+use unicode_width::UnicodeWidthStr as _;
+
 use super::{Output, unspaced};
 use crate::document::{Comments, Line};
 
@@ -19,7 +21,8 @@ pub(super) struct ListNode {
     pub items: Vec<Item>,
     /// The lines after the last item.
     pub closing: Vec<Line>,
-    /// Whether each item has a line even if they all fit on one.
+    /// Whether each item has a line even if they all fit on one. A table there starts and ends on
+    /// its line, even if a value in it goes on to others.
     pub is_block: bool,
 }
 
@@ -29,9 +32,9 @@ pub(super) struct Item {
     pub comments: Comments,
 }
 
-/// How many columns `text` takes.
+/// How many columns of a terminal `text` takes.
 pub(super) fn columns(text: &str) -> usize {
-    text.chars().count()
+    text.width()
 }
 
 /// Whether there is more than blank lines among `comments`.
@@ -94,34 +97,52 @@ impl Node {
         let mut output = Output::default();
         match self {
             Self::Text(text) => return text.clone(),
-            Self::List(ListNode { items, closing, .. }) => {
+            Self::List(ListNode {
+                items,
+                closing,
+                is_block,
+            }) => {
                 output.line(0, "[", None);
                 let items = items.iter().map(|item| ("", item));
-                within(&mut output, items, closing, indent, width);
+                within(&mut output, items, closing, *is_block, indent, width);
                 output.text.push(']');
             }
             Self::Table(fields, closing) => {
-                let is_plain = unspaced(closing).is_empty()
-                    && fields.iter().all(|(_, item)| !has_comment(&item.comments));
-                if is_plain {
-                    return on_one_line(fields, indent, column, after, width);
+                if let [(key, item)] = fields.as_slice()
+                    && self.has_no_comments()
+                    && !matches!(item.node, Self::Text(_))
+                {
+                    let fields = [(key, item)];
+                    return on_one_line(fields.into_iter(), indent, column, after, width);
                 }
                 output.line(0, "{", None);
                 let fields = fields.iter().map(|(key, item)| (key.as_str(), item));
-                within(&mut output, fields, closing, indent, width);
+                within(&mut output, fields, closing, false, indent, width);
                 output.text.push('}');
             }
         }
         output.text
     }
+
+    /// Whether this has no comment right in it, for a table.
+    fn has_no_comments(&self) -> bool {
+        match self {
+            Self::Table(fields, closing) => {
+                let mut fields = fields.iter();
+                unspaced(closing).is_empty() && fields.all(|(_, item)| !has_comment(&item.comments))
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Write a line for each of `items`, with its key if it has one, and the lines of `closing`, up to
-/// the closing bracket.
+/// the closing bracket. In a block, only what is in a table is split.
 fn within<'n>(
     output: &mut Output,
     items: impl Iterator<Item = (&'n str, &'n Item)>,
     closing: &[Line],
+    is_block: bool,
     indent: usize,
     width: usize,
 ) {
@@ -140,7 +161,13 @@ fn within<'n>(
             key => format!("{key} = "),
         };
         let column = inner + columns(&line);
-        line.push_str(&item.node.laid_out(inner, column, 1, width));
+        line.push_str(&match &item.node {
+            Node::Table(fields, _) if is_block && item.node.has_no_comments() => {
+                let fields = fields.iter().map(|(key, item)| (key, item));
+                on_one_line(fields, inner, column, 1, width)
+            }
+            node => node.laid_out(inner, column, 1, width),
+        });
         line.push(',');
         output.line(inner, &line, item.comments.beside.as_deref());
     }
@@ -149,17 +176,21 @@ fn within<'n>(
     output.text.extend(std::iter::repeat_n(' ', indent));
 }
 
-/// A table whose fields have no comments, of which only the lists are split.
-fn on_one_line(
-    fields: &[(String, Item)],
+/// A table whose `fields` have no comments, with every one on the line where the last ended.
+fn on_one_line<'n>(
+    fields: impl ExactSizeIterator<Item = (&'n String, &'n Item)>,
     indent: usize,
     column: usize,
     after: usize,
     width: usize,
 ) -> String {
+    let count = fields.len();
+    if count == 0 {
+        return "{}".to_owned();
+    }
     let mut text = "{ ".to_owned();
-    for (index, (key, item)) in fields.iter().enumerate() {
-        let is_last = index + 1 == fields.len();
+    for (index, (key, item)) in fields.enumerate() {
+        let is_last = index + 1 == count;
         text.push_str(key);
         text.push_str(" = ");
         let at = match text.rsplit_once('\n') {

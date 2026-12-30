@@ -22,5 +22,8 @@ toml_parser = "1"
 # Where a native manifest's `${...}` ends, and whether it is an expression.
 simple-expressions.workspace = true
 
+# How many columns written text takes.
+unicode-width.workspace = true
+
 [dev-dependencies]
 serde = { workspace = true, features = ["derive"] }

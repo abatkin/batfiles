@@ -1,4 +1,4 @@
-mod generated;
+pub(crate) mod generated;
 
 use crate::document::{Content, Document, Line, Table, Value};
 use crate::path::{FieldPath, Part};
@@ -17,7 +17,7 @@ fn refused(text: &str) -> SyntaxError {
 }
 
 /// What a value holds, without its comments and places.
-fn content(value: &Value) -> String {
+pub(crate) fn content(value: &Value) -> String {
     match &value.content {
         Content::String(text) => format!("{text:?}"),
         Content::List(list) => {
@@ -30,7 +30,7 @@ fn content(value: &Value) -> String {
     }
 }
 
-fn fields(table: &Table) -> String {
+pub(crate) fn fields(table: &Table) -> String {
     let fields: Vec<String> = table
         .entries
         .iter()

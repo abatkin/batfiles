@@ -98,9 +98,9 @@ impl Record {
 
 /// How an error names the type of a record.
 fn shown(shape: &RecordType) -> String {
-    match shape.has_no_type() {
-        true => shape.name.to_owned(),
-        false => format!("`{}`", shape.name),
+    match shape.writes_type() {
+        true => format!("`{}`", shape.name),
+        false => shape.name.to_owned(),
     }
 }
 

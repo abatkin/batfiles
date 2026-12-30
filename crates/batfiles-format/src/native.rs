@@ -60,14 +60,23 @@ fn reader(text: &str) -> Reader<'_> {
     reader
 }
 
-/// Refuse the control characters that TOML does, so that either format can hold any text.
-fn check_characters(text: &str) -> Result<(), SyntaxError> {
-    let refused = text.char_indices().find(|(at, character)| match character {
+/// The first control character of `text` that a manifest cannot hold as it is.
+pub(crate) fn refused_character(text: &str) -> Option<char> {
+    refused_at(text).map(|(_, character)| character)
+}
+
+/// That character, and where it is.
+fn refused_at(text: &str) -> Option<(usize, char)> {
+    text.char_indices().find(|(at, character)| match character {
         '\t' | '\n' => false,
         '\r' => !text[at + 1..].starts_with('\n'),
         character => character.is_ascii_control(),
-    });
-    let Some((at, character)) = refused else {
+    })
+}
+
+/// Refuse the control characters that TOML does, so that either format can hold any text.
+fn check_characters(text: &str) -> Result<(), SyntaxError> {
+    let Some((at, character)) = refused_at(text) else {
         return Ok(());
     };
     let code = u32::from(character);
@@ -379,4 +388,4 @@ fn example(section: &str, name: Option<&str>) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

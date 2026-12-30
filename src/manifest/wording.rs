@@ -230,7 +230,7 @@ fn expected_in(shape: &RecordType, keys: &[&str], described: &str) -> String {
             _ => "one URL".to_owned(),
         },
         ["repository"] => "the URL or path of one Git repository".to_owned(),
-        ["source" | "source-dir"] => "a repository path or `@remote/path`".to_owned(),
+        _ if kind == Some(Kind::RepositoryPath) => "a repository path or `@remote/path`".to_owned(),
         [name] if matches!(kind, Some(Kind::Templates | Kind::Data)) => {
             format!("written an entry at a time, as `{name}.<name>=<value>`")
         }
@@ -275,9 +275,9 @@ fn unknown_attribute(shape: &RecordType, keys: &[&str]) -> String {
         .iter()
         .map(|field| format!("`{prefix}{}`", field.name))
         .collect();
-    let taker = match shape.name.starts_with("a ") {
-        true => shape.name.to_owned(),
-        false => format!("`{}`", shape.name),
+    let taker = match shape.writes_type() {
+        true => format!("`{}`", shape.name),
+        false => shape.name.to_owned(),
     };
     format!(
         "unknown attribute `{written}`: {taker} takes {}",

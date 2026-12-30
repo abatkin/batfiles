@@ -149,9 +149,11 @@ positions and quoting rules from `records.rs`. Text that is written, read, and
 written again does not change. A document that validation refuses can still be
 written in the format it was read from; a `WriteError` names the field that the
 other format has no way to say, or that nests deeper than its reader allows.
-`Document::says_the_same_as` compares two documents without their spelling,
-places, and comments, and `Document::comments` lists the comments for a
-comparison of their own.
+`Document::says_the_same_as` compares two documents without their places and
+comments, and `Document::comments` lists the comments for a comparison of their
+own. A caller checks a rewrite with these, so `write/same.rs` reads both
+documents as they are and names each pair of spellings that it takes as the same.
+It must not use the canonical form, or a mistake there would pass the check.
 
 `Manifest::parse` builds the manifest's types from a document through serde and
 validates them. A refused value or a broken rule is reported by the

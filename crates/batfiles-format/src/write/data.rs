@@ -4,17 +4,16 @@
 use toml_parser::Source;
 use toml_parser::lexer::TokenKind;
 
-use super::canonical::{lift_first, paragraphs_before};
+use super::canonical::{dotted, lift_first, paragraphs_before, settle};
 use super::layout::{Item, ListNode, Node};
 use super::toml::Statements;
-use super::{MAX_BRACKETS, MAX_KEY_PARTS, Output, WriteError, quote, unspaced};
+use super::{MAX_BRACKETS, MAX_KEY_PARTS, Output, WriteError, notes, quote, unspaced};
 use crate::document::{Content, Data, Table, Value};
 use crate::lines::line_around;
 use crate::native::{BYTE_ORDER_MARK, OPENER, as_template};
 use crate::path::FieldPath;
 use crate::records::DATA;
 use crate::toml;
-use crate::write::canonical::dotted;
 
 /// What a string of plain TOML values means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,8 +40,8 @@ pub(super) fn literal(
     Err(WriteError::new(
         path,
         format!(
-            "this value nests more than {MAX_BRACKETS} arrays and tables, which is more than fit \
-             in one value"
+            "this value nests more than {MAX_BRACKETS} arrays and tables where each has brackets of \
+             its own, which is more than can be read"
         ),
     ))
 }
@@ -71,7 +70,11 @@ fn node(value: &Value, strings: Strings, is_dotted: bool) -> Node {
             for entry in &table.entries {
                 let goes_on = |key: &[String], _: &Value| is_dotted && key.len() < MAX_KEY_PARTS;
                 let key = vec![entry.key.clone()];
-                dotted(key, entry.value.clone(), &goes_on, &mut fields);
+                let mut value = entry.value.clone();
+                if is_dotted {
+                    settle(&mut value);
+                }
+                dotted(key, value, &goes_on, &mut fields);
             }
             let fields = fields
                 .iter()
@@ -128,6 +131,7 @@ fn fields(
         return Ok(());
     };
     for entry in &mut table.entries {
+        settle(&mut entry.value);
         lift_first(&mut entry.value);
     }
     if let Some(first) = table.entries.first_mut() {
@@ -143,8 +147,12 @@ fn fields(
         is_dotted: goes_on,
     };
     statements.write_all(output, &table.entries)?;
-    output.lines(&table.closing, 0);
-    output.lines(&sections.closing, 0);
+    // These are read as what is above the next header.
+    let closing = [notes(&table.closing), notes(&sections.closing)].concat();
+    if !closing.is_empty() {
+        output.blank();
+        output.lines(&closing, 0);
+    }
     Ok(())
 }
 

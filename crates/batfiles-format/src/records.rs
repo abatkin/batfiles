@@ -4,7 +4,7 @@
 //! The types of the `batfiles` package decide which records are valid. Tests there hold these
 //! descriptions to those types.
 
-use crate::document::{Content, Document};
+use crate::document::{Content, Document, Value};
 use crate::path::{FieldPath, Step};
 
 /// The section that holds plain TOML, which a document keeps as text.
@@ -37,10 +37,14 @@ pub struct RecordType {
     pub block: Option<&'static str>,
 }
 
-/// Which file a record is written in.
+/// What a record starts with, after any label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordKind {
-    Manifest,
+    /// The type of a manifest's record.
+    Typed,
+    /// The first value of a manifest's record, whose section says what it is.
+    Untyped,
+    /// The first value of an entry of a clone list.
     CloneList,
 }
 
@@ -50,9 +54,10 @@ impl RecordType {
         self.kind == RecordKind::CloneList
     }
 
-    /// Whether a record like this writes no type, and `name` is only what an error calls it.
-    pub(crate) fn has_no_type(&self) -> bool {
-        self.name.starts_with("a ")
+    /// Whether a record like this writes `name` as its type. For any other, `name` is only what an
+    /// error calls it.
+    pub fn writes_type(&self) -> bool {
+        self.kind == RecordKind::Typed
     }
 
     /// The fields written as `key=value`, in any order.
@@ -67,17 +72,22 @@ impl RecordType {
     }
 }
 
+/// Which of `types` describes `record`, going by its `type`.
+pub(crate) fn typed(types: &'static [RecordType], record: &Value) -> Option<&'static RecordType> {
+    match &record.content.as_table()?.get("type")?.content {
+        Content::String(name) => types.iter().find(|shape| shape.name == name),
+        _ => None,
+    }
+}
+
 /// The record of `document` that `path` is in or leads to, as the number of its steps that lead
 /// there, and what the record is written with. None outside any record, in `[data]`, and in a
 /// record whose type is missing or unknown.
 pub fn record_at(document: &Document, path: &FieldPath) -> Option<(usize, &'static RecordType)> {
     let steps = path.steps();
-    let typed = |types: &'static [RecordType]| {
+    let typed = |types| {
         let record = FieldPath::from(steps.get(..2)?.to_vec());
-        let Content::String(name) = &document.get(&record.key("type"))?.content else {
-            return None;
-        };
-        types.iter().find(|shape| shape.name == name)
+        typed(types, document.get(&record)?)
     };
     let (Step::Key(section), Some(second)) = (steps.first()?, steps.get(1)) else {
         return None;
@@ -115,6 +125,9 @@ pub struct Field {
 pub enum Kind {
     /// Text in which `${...}` means nothing.
     Literal,
+    /// Literal text that names a file or directory of a repository, as `path` or `@remote/path`.
+    /// TOML can also write one in a remote as a table with `remote` and `path`.
+    RepositoryPath,
     /// Text that batfiles evaluates the `${...}` in.
     Template,
     Boolean,
@@ -134,6 +147,10 @@ const fn field(name: &'static str, kind: Kind) -> Field {
 
 const fn literal(name: &'static str) -> Field {
     field(name, Kind::Literal)
+}
+
+const fn repository_path(name: &'static str) -> Field {
+    field(name, Kind::RepositoryPath)
 }
 
 const fn template(name: &'static str) -> Field {
@@ -180,63 +197,63 @@ const CAPTURE: &[Field] = &[
 ];
 
 const ADDRESS: &[Field] = &[literal("id")];
-const FROM_REPOSITORY: &[Field] = &[literal("source"), template("dest")];
-const CHILDREN: &[Field] = &[literal("source-dir"), template("dest-dir")];
+const FROM_REPOSITORY: &[Field] = &[repository_path("source"), template("dest")];
+const CHILDREN: &[Field] = &[repository_path("source-dir"), template("dest-dir")];
 const FROM_ELSEWHERE: &[Field] = &[template("source"), template("dest")];
 
 /// Every type of `[actions]` record. An `id` comes before the type.
 pub const ACTIONS: &[RecordType] = &[
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "symlink",
         positional: FROM_REPOSITORY,
         attributes: &[GROUP, GATE],
         block: None,
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "symlink-dir",
         positional: CHILDREN,
         attributes: &[GROUP, GATE, &[boolean("dot-prefix")], FILTER],
         block: None,
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "create-dir",
         positional: &[template("dest")],
         attributes: &[GROUP, GATE],
         block: None,
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "copy",
         positional: FROM_REPOSITORY,
         attributes: &[GROUP, GATE, FILTER, TRIGGER],
         block: None,
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "copy-dir",
         positional: CHILDREN,
         attributes: &[GROUP, GATE, &[boolean("dot-prefix")], FILTER, TRIGGER],
         block: None,
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "template",
         positional: FROM_REPOSITORY,
         attributes: &[GROUP, GATE, &[literal("mode")], TRIGGER],
         block: None,
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "edit-config",
         positional: &[template("dest")],
         attributes: &[GROUP, GATE, &[literal("format")], TRIGGER],
         block: Some("values"),
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "fetch-file",
         positional: FROM_ELSEWHERE,
         attributes: &[
@@ -252,7 +269,7 @@ pub const ACTIONS: &[RecordType] = &[
         block: None,
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "fetch-archive",
         positional: FROM_ELSEWHERE,
         attributes: &[
@@ -269,21 +286,21 @@ pub const ACTIONS: &[RecordType] = &[
         block: None,
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "git-clone",
         positional: FROM_ELSEWHERE,
         attributes: &[GROUP, GATE, &[template("ref")]],
         block: None,
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "git-clone-list",
-        positional: &[literal("source"), template("dest-dir")],
+        positional: &[repository_path("source"), template("dest-dir")],
         attributes: &[GROUP, GATE],
         block: None,
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "include-remote",
         positional: &[literal("remote")],
         attributes: &[
@@ -302,7 +319,7 @@ pub const ACTIONS: &[RecordType] = &[
         block: None,
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "run",
         positional: &[template("command")],
         attributes: &[
@@ -323,7 +340,7 @@ pub const ACTIONS: &[RecordType] = &[
 /// Every type of `[remotes]` record.
 pub const REMOTES: &[RecordType] = &[
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "git",
         positional: &[template("url")],
         attributes: &[
@@ -338,7 +355,7 @@ pub const REMOTES: &[RecordType] = &[
         block: None,
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "file",
         positional: &[],
         attributes: &[
@@ -349,7 +366,7 @@ pub const REMOTES: &[RecordType] = &[
         block: None,
     },
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name: "archive",
         positional: &[],
         attributes: &[
@@ -364,7 +381,7 @@ pub const REMOTES: &[RecordType] = &[
 
 /// A `[forges]` record.
 pub const FORGE: RecordType = RecordType {
-    kind: RecordKind::Manifest,
+    kind: RecordKind::Untyped,
     name: "a forge",
     positional: &[literal("origin"), literal("api")],
     attributes: &[&[literal("credentials")]],
@@ -373,7 +390,7 @@ pub const FORGE: RecordType = RecordType {
 
 /// A `[vars]` record. One with only a value is that string, and not a table.
 pub const VARIABLE: RecordType = RecordType {
-    kind: RecordKind::Manifest,
+    kind: RecordKind::Untyped,
     name: "a variable",
     positional: &[template("value")],
     attributes: &[CAPTURE],
@@ -382,7 +399,7 @@ pub const VARIABLE: RecordType = RecordType {
 
 /// One line of a variable's block.
 pub const CASE: RecordType = RecordType {
-    kind: RecordKind::Manifest,
+    kind: RecordKind::Untyped,
     name: "a case",
     positional: &[template("value")],
     attributes: &[&[literal("when")], CAPTURE],
@@ -407,7 +424,7 @@ pub const CANDIDATES: &[(&str, RecordType)] = &[
 
 const fn candidate(name: &'static str) -> RecordType {
     RecordType {
-        kind: RecordKind::Manifest,
+        kind: RecordKind::Typed,
         name,
         positional: ADDRESS,
         attributes: &[GATE],

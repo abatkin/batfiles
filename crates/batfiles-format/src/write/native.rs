@@ -1,18 +1,18 @@
 //! Write a document in the native format: a line for each record, aligned with the ones around it,
 //! or several for one that does not fit.
 
-use super::canonical::{Dotted, dotted, typed};
+use super::canonical::{Dotted, dotted};
 use super::data::{self, Strings, literal};
 use super::layout::{INDENT, Item, ListNode, Node, columns};
 use super::{MAX_KEY_PARTS, Output, WriteError, notes, quote, unspaced};
 use crate::document::{Comments, Content, Entry, Line, Table, Value};
 use crate::native::{
     OPENER, Place, as_template, is_expression, is_label, is_template, is_word, kind_at,
-    literal_of_template,
+    literal_of_template, refused_character,
 };
 use crate::path::FieldPath;
 use crate::records::{
-    ACTIONS, CANDIDATES, CASE, FORGE, Kind, REMOTES, RecordType, SECTIONS, VARIABLE,
+    ACTIONS, CANDIDATES, CASE, FORGE, Kind, REMOTES, RecordType, SECTIONS, VARIABLE, typed,
 };
 
 /// The longest value that the ones below it are aligned past.
@@ -28,11 +28,23 @@ struct Record {
     /// here instead, since something has to come first.
     values: Vec<Word>,
     attributes: Vec<Word>,
-    /// The lines of its block through the closing brace, and the comment beside that.
-    block: Option<(String, Option<String>)>,
+    block: Option<Block>,
     comments: Comments,
     /// The comments after its last field.
     closing: Vec<Line>,
+}
+
+/// The lines of a record after the brace that opens its block, through the one that closes it.
+struct Block {
+    text: String,
+    /// The comment beside the closing brace.
+    beside: Option<String>,
+}
+
+/// One line of a record without its indentation, or as many as a value on it takes.
+struct RenderedLine {
+    text: String,
+    comments: Comments,
 }
 
 /// One value of a record.
@@ -164,7 +176,7 @@ fn record(
             Some(label) => self::label(label, path)?,
             None => String::new(),
         },
-        type_name: if shape.has_no_type() { "" } else { shape.name },
+        type_name: if shape.writes_type() { shape.name } else { "" },
         values: Vec::new(),
         attributes: Vec::new(),
         block: None,
@@ -183,6 +195,13 @@ fn record(
         });
         return Ok(written);
     };
+    // One that is only an ID is read as that ID, and this is not one that can be.
+    if is_candidate
+        && let [Entry { key, value, .. }] = table.entries.as_slice()
+        && key == "id"
+    {
+        return Err(unwritable(&path.clone().key(key), &value.content));
+    }
     written.closing = notes(&table.closing);
     for (index, field) in shape.positional.iter().enumerate() {
         // The only values that can be left out have a command in their place.
@@ -203,11 +222,11 @@ fn record(
         let path = path.clone().key(key);
         let position = shape.positional.iter().find(|field| field.name == key);
         match (key.as_str(), position) {
-            ("id", None) if label.is_none() && !shape.has_no_type() => match &value.content {
+            ("id", None) if label.is_none() && shape.writes_type() => match &value.content {
                 Content::String(id) => written.label = self::label(id, &path)?,
                 content => return Err(unwritable(&path, content)),
             },
-            ("type", None) if !shape.has_no_type() && !is_candidate => {}
+            ("type", None) if shape.writes_type() && !is_candidate => {}
             // A variable that is a table is never only a value.
             (_, Some(field)) if shape.name != VARIABLE.name => written.values.push(Word {
                 key: String::new(),
@@ -226,7 +245,7 @@ fn record(
         let message = format!("`{name}` is missing, which the native format writes as a block");
         return Err(WriteError::new(path, message));
     }
-    if shape.has_no_type() && written.values.is_empty() {
+    if !shape.writes_type() && written.values.is_empty() {
         if written.attributes.is_empty() && written.block.is_none() {
             return Err(WriteError::new(
                 path,
@@ -306,6 +325,13 @@ fn attribute(
 /// `content`, which is read as `kind` says, at `place`.
 fn word(content: &Content, kind: Kind, place: Place, path: &FieldPath) -> Result<Node, WriteError> {
     let text = match content {
+        Content::Table(_) if kind == Kind::RepositoryPath => {
+            return Err(WriteError::new(
+                path,
+                "the native format writes a remote's path as `@remote/path`, which cannot say what \
+                 this table does",
+            ));
+        }
         Content::List(list) if place != Place::Item => {
             let items = list.items.iter().enumerate().map(|(index, item)| {
                 let path = path.clone().index(index);
@@ -357,14 +383,8 @@ fn spellings(text: &str, is_template: bool) -> Vec<String> {
     bare.into_iter().chain(quoted).collect()
 }
 
-/// The lines of the block that the field `name` is written as, through its closing brace, and the
-/// comment beside that.
-fn block(
-    name: &str,
-    value: &Value,
-    path: &FieldPath,
-    width: usize,
-) -> Result<(String, Option<String>), WriteError> {
+/// The block that the field `name` is written as.
+fn block(name: &str, value: &Value, path: &FieldPath, width: usize) -> Result<Block, WriteError> {
     let Content::List(list) = &value.content else {
         return Err(unwritable(path, &value.content));
     };
@@ -397,7 +417,10 @@ fn block(
     };
     output.lines(closing, INDENT);
     output.text.push('}');
-    Ok((output.text, value.comments.beside.clone()))
+    Ok(Block {
+        text: output.text,
+        beside: value.comments.beside.clone(),
+    })
 }
 
 /// One line of an `edit-config` block, or as many as its value takes.
@@ -466,6 +489,14 @@ fn assignment(value: &Value, path: &FieldPath, width: usize) -> Result<String, W
             }
         }
         ("expression", Content::String(expression)) => {
+            // Only a string in the expression can have one. Its comments no longer do.
+            if let Some(character) = refused_character(expression) {
+                return Err(refused(&format!(
+                    "a string in it has the control character U+{:04X}, which neither format can \
+                     hold as it is and an expression has no escape for",
+                    u32::from(character)
+                )));
+            }
             let written = format!("{OPENER}{expression}}}");
             match is_expression(&written, expression) {
                 Ok(true) => Node::Text(written),
@@ -534,6 +565,15 @@ fn align(text: &mut String, column: usize, word: &str) {
     text.push_str(word);
 }
 
+impl RenderedLine {
+    fn plain(text: String) -> Self {
+        Self {
+            text,
+            comments: Comments::default(),
+        }
+    }
+}
+
 impl Record {
     fn write(&mut self, output: &mut Output, shared: &Columns, indent: usize, width: usize) {
         let inner = indent + INDENT;
@@ -546,30 +586,29 @@ impl Record {
         }
         let mut lines = match self.one_line(shared) {
             Some(line) if indent + columns(&line) + self.brace().len() <= width => {
-                vec![(Vec::new(), line, None)]
+                vec![RenderedLine::plain(line)]
             }
             _ => self.many_lines(shared, indent, width),
         };
-        if let Some((_, last, _)) = lines.last_mut() {
-            last.push_str(self.brace());
+        if let Some(last) = lines.last_mut() {
+            last.text.push_str(self.brace());
         }
         // A comment on the first line is the record's only while that line is not a longer value.
-        let (_, first, _) = &lines[0];
-        if first.contains('\n') {
+        if lines[0].text.contains('\n') {
             let beside = self.comments.beside.take().map(Line::Comment);
             self.comments.above.extend(beside);
         }
         output.lines(&self.comments.above, indent);
-        for (index, (above, line, beside)) in lines.iter().enumerate() {
+        for (index, RenderedLine { text, comments }) in lines.iter().enumerate() {
             let (indent, beside) = match index {
                 0 => (indent, &self.comments.beside),
-                _ => (inner, beside),
+                _ => (inner, &comments.beside),
             };
-            output.lines(above, inner);
-            output.line(indent, line, beside.as_deref());
+            output.lines(&comments.above, inner);
+            output.line(indent, text, beside.as_deref());
         }
-        if let Some((block, beside)) = &self.block {
-            output.line(0, block, beside.as_deref());
+        if let Some(Block { text, beside }) = &self.block {
+            output.line(0, text, beside.as_deref());
         }
         output.lines(&self.closing, inner);
     }
@@ -624,13 +663,8 @@ impl Record {
         Some(line)
     }
 
-    /// Each line with the comments above and beside it. The first one is not indented.
-    fn many_lines(
-        &self,
-        shared: &Columns,
-        indent: usize,
-        width: usize,
-    ) -> Vec<(Vec<Line>, String, Option<String>)> {
+    /// Every line up to the block, the first of which has only the record's comments.
+    fn many_lines(&self, shared: &Columns, indent: usize, width: usize) -> Vec<RenderedLine> {
         let inner = indent + INDENT;
         let brace = self.brace().len();
         let last_value = self.attributes.is_empty();
@@ -638,7 +672,7 @@ impl Record {
         let after = if last_value { brace } else { 0 };
         match self.first_line(shared) {
             Some(line) if indent + columns(&line) + after <= width => {
-                lines.push((Vec::new(), line, None));
+                lines.push(RenderedLine::plain(line));
             }
             _ => {
                 let mut line = self.start(shared);
@@ -653,11 +687,11 @@ impl Record {
                         let column = indent + columns(&line);
                         line.push_str(&word.node.laid_out(indent, column, after, width));
                     } else {
-                        lines.push((Vec::new(), std::mem::take(&mut line), None));
+                        lines.push(RenderedLine::plain(line));
                         line = word.node.laid_out(inner, inner, after, width);
                     }
                 }
-                lines.push((Vec::new(), line, None));
+                lines.push(RenderedLine::plain(line));
             }
         }
         for (index, word) in self.attributes.iter().enumerate() {
@@ -668,11 +702,13 @@ impl Record {
             };
             let column = inner + columns(&word.key);
             let value = word.node.laid_out(inner, column, after, width);
-            lines.push((
-                notes(&word.comments.above),
-                format!("{}{value}", word.key),
-                word.comments.beside.clone(),
-            ));
+            lines.push(RenderedLine {
+                text: format!("{}{value}", word.key),
+                comments: Comments {
+                    above: notes(&word.comments.above),
+                    beside: word.comments.beside.clone(),
+                },
+            });
         }
         lines
     }
