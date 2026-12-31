@@ -64,6 +64,18 @@ in machine-local configuration, outside the repository.
 **Disabling does not remove anything already installed.** It prevents future
 normal synchronization of the selected work.
 
+## Tidy the manifest
+
+```sh
+batfiles fmt --dry-run
+batfiles fmt
+```
+
+`fmt` rewrites `batfiles.conf` in one layout: aligned columns, and long records
+wrapped. It keeps every comment and runs nothing. In a pre-commit hook or CI,
+`batfiles fmt --check` changes nothing and fails if the file is not formatted.
+See [`fmt`](../commands/fmt.md#fmt).
+
 ## Remove something
 
 Batfiles has no uninstall command and keeps no record of what it installed.

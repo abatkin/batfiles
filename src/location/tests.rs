@@ -319,3 +319,55 @@ fn the_state_root_falls_back_to_the_os_home_whatever_home_is_selected() {
         Err(Error::HomeUnavailable)
     ));
 }
+
+#[test]
+fn the_repository_alone_is_the_one_every_root_is_resolved_with() {
+    let both = [
+        ("BATFILES_DIR", "/env-repo"),
+        ("BATFILES_HOME", "/env-home"),
+    ];
+    for (cli, env, working, expected) in [
+        (Some("/opt-repo"), &both[..], Some("/working"), "/opt-repo"),
+        (None, &both[..], Some("/working"), "/env-repo"),
+        (None, &both[1..], Some("/working"), "/working"),
+        (None, &both[1..], None, "/env-home/dotfiles"),
+        (None, &[][..], None, "/os-home/dotfiles"),
+    ] {
+        let cli = LocationInputs {
+            batfiles_dir: cli.map(PathBuf::from),
+            ..LocationInputs::default()
+        };
+        let env = Environment::from_pairs(env.iter().copied());
+        let working = || Ok(working.map(PathBuf::from));
+        let alone = resolve_repository(&cli, &env, working, os_home).expect("a repository");
+        assert_eq!(alone, PathBuf::from(expected));
+        let roots = resolve_roots(&cli, &env, working, os_home).expect("every root");
+        assert_eq!(roots.batfiles_repo, alone);
+    }
+}
+
+#[test]
+fn the_repository_alone_needs_the_os_home_only_for_the_last_fallback() {
+    let resolve =
+        |cli: LocationInputs| resolve_repository(&cli, &empty_env(), || Ok(None), unavailable);
+    let selected = LocationInputs {
+        batfiles_dir: Some(PathBuf::from("/opt-repo")),
+        ..LocationInputs::default()
+    };
+    assert_eq!(
+        resolve(selected).expect("a repository"),
+        PathBuf::from("/opt-repo")
+    );
+    let home = LocationInputs {
+        home_dir: Some(PathBuf::from("/opt-home")),
+        ..LocationInputs::default()
+    };
+    assert_eq!(
+        resolve(home).expect("a repository"),
+        PathBuf::from("/opt-home/dotfiles")
+    );
+    assert!(matches!(
+        resolve(LocationInputs::default()),
+        Err(Error::HomeUnavailable)
+    ));
+}

@@ -3,6 +3,7 @@
 mod actions;
 mod disabled;
 mod facts;
+mod fmt;
 mod init;
 mod options;
 mod update;
@@ -13,6 +14,7 @@ pub(crate) mod color;
 pub(crate) use actions::{ApplyActionArgs, ApplyGroupArgs, CloneArgs, SyncArgs};
 pub(crate) use disabled::{ActionAddresses, GroupAddresses};
 pub(crate) use facts::FactsCommand;
+pub(crate) use fmt::FmtArgs;
 pub(crate) use init::InitArgs;
 pub(crate) use options::{BootstrapOptions, ExecutionOptions};
 pub(crate) use update::UpdateArgs;
@@ -92,6 +94,9 @@ pub(crate) enum Command {
 
     /// Build and apply the desired installation plan
     Sync(SyncArgs),
+
+    /// Format the repository's batfiles.conf in place
+    Fmt(FmtArgs),
 
     /// Persistently disable one or more actions
     DisableAction(ActionAddresses),

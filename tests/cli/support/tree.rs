@@ -2,7 +2,7 @@
 
 use super::{BareRepo, Server, batfiles, canonical, copy_tree, display, fixture_tree};
 use assert_cmd::Command;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
@@ -167,6 +167,24 @@ impl Tree {
     /// Put a machine-local `data.toml` in place verbatim.
     pub(crate) fn write_machine_data(&self, document: &str) {
         fs::write(self.path("config").join("data.toml"), document).expect("a data document");
+    }
+
+    /// The lock file this tree's commands take.
+    pub(crate) fn run_lock(&self) -> PathBuf {
+        self.path("cache").join("run.lock")
+    }
+
+    /// Hold the tree's run lock, as another batfiles run would, until the file is dropped.
+    pub(crate) fn hold_run_lock(&self) -> File {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.run_lock())
+            .expect("the lock file");
+        file.try_lock().expect("the lock, which no run holds yet");
+        file
     }
 
     /// The names in the cache root, sorted.

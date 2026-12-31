@@ -1,5 +1,5 @@
 //! Read TOML documents, atomically replace them through owned temporary files,
-//! and remove them.
+//! and remove them. A manifest's text is read and replaced here too.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -59,11 +59,21 @@ pub(crate) fn write_private_text(path: &Path, text: &str) -> Result<(), Error> {
     replace(path, text, Access::OwnerOnly)
 }
 
+/// Atomically replace the document that is at `path`, which batfiles need not own, with `text`. The
+/// replacement has the document's permissions, and if they cannot be read or applied, the document
+/// is left as it was.
+pub(crate) fn replace_text(path: &Path, text: &str) -> Result<(), Error> {
+    publish(&temp_path(path), path, text.as_bytes(), Access::Preserved)
+        .map_err(Error::writing(path))
+}
+
 /// Who may read a replacement document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Access {
     /// The replaced document's permissions, or the umask's for a new one.
     Inherited,
+    /// The replaced document's permissions, which must be there to read.
+    Preserved,
     /// Only the owner, on Unix.
     OwnerOnly,
 }
@@ -108,11 +118,18 @@ fn publish(temp: &Path, dest: &Path, bytes: &[u8], access: Access) -> io::Result
     result
 }
 
-/// Exclusively create `temp` and, for [`Access::Inherited`], apply existing destination
-/// permissions before returning its empty handle; new documents retain the process umask.
+/// Exclusively create `temp` and, unless `access` is [`Access::OwnerOnly`], apply existing
+/// destination permissions before returning its empty handle; new documents retain the process
+/// umask, and [`Access::Preserved`] refuses to create one.
 /// [`Access::OwnerOnly`] creates it as `0600` on Unix, narrowed further by the umask.
 /// Permission failures remove the newly created file; occupied paths are untouched.
 fn create_guarded(temp: &Path, dest: &Path, access: Access) -> io::Result<fs::File> {
+    let permissions = match access {
+        Access::Inherited => fs::metadata(dest).ok(),
+        Access::Preserved => Some(fs::metadata(dest)?),
+        Access::OwnerOnly => None,
+    }
+    .map(|metadata| metadata.permissions());
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -121,9 +138,8 @@ fn create_guarded(temp: &Path, dest: &Path, access: Access) -> io::Result<fs::Fi
         options.mode(0o600);
     }
     let file = options.open(temp)?;
-    if access == Access::Inherited
-        && let Ok(metadata) = fs::metadata(dest)
-        && let Err(error) = file.set_permissions(metadata.permissions())
+    if let Some(permissions) = permissions
+        && let Err(error) = file.set_permissions(permissions)
     {
         drop(file);
         let _ = fs::remove_file(temp);
@@ -261,6 +277,16 @@ mod tests {
         assert!(path.is_dir());
         let leftovers = fs::read_dir(dir.path()).expect("read dir").count();
         assert_eq!(leftovers, 1, "the temporary file should have been removed");
+    }
+
+    #[test]
+    fn a_document_whose_permissions_cannot_be_read_is_not_replaced() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("batfiles.conf");
+
+        assert!(replace_text(&path, "[vars]\n").is_err());
+        let leftovers = fs::read_dir(dir.path()).expect("read dir").count();
+        assert_eq!(leftovers, 0, "nothing should have been created");
     }
 
     #[test]

@@ -2,32 +2,13 @@
 //! held lock produces, and a lock that cannot be created.
 
 use crate::support::*;
-use std::fs::{self, File, OpenOptions};
-use std::path::PathBuf;
-
-/// The lock file a tree's commands take.
-fn lock_path(tree: &Tree) -> PathBuf {
-    tree.path("cache").join("run.lock")
-}
-
-/// Hold the tree's run lock, as another batfiles run would, until the file is dropped.
-fn hold_lock(tree: &Tree) -> File {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock_path(tree))
-        .expect("the lock file");
-    file.try_lock().expect("the lock, which no run holds yet");
-    file
-}
+use std::fs;
 
 /// What a command refused by a held lock prints.
 fn refusal(tree: &Tree) -> String {
     format!(
         "error: another batfiles run holds {}; try again once it finishes\n",
-        display(&lock_path(tree))
+        display(&tree.run_lock())
     )
 }
 
@@ -36,7 +17,7 @@ fn a_held_lock_refuses_a_sync_until_it_is_released() {
     let tree = Tree::new();
     tree.write_manifest(&one_create_dir("~/.config"));
 
-    let held = hold_lock(&tree);
+    let held = tree.hold_run_lock();
     let assertion = tree.batfiles().arg("sync").assert().code(1);
     assert_eq!(stderr_of(&assertion), refusal(&tree));
     assert!(
@@ -47,13 +28,13 @@ fn a_held_lock_refuses_a_sync_until_it_is_released() {
     drop(held);
     tree.batfiles().arg("sync").assert().success();
     assert!(tree.home(".config").is_dir());
-    assert!(lock_path(&tree).exists(), "the lock file is left in place");
+    assert!(tree.run_lock().exists(), "the lock file is left in place");
 }
 
 #[test]
 fn every_state_writer_is_refused_before_it_reads_anything() {
     let tree = Tree::new();
-    let _held = hold_lock(&tree);
+    let _held = tree.hold_run_lock();
 
     let commands: [&[&str]; 13] = [
         &["sync", "--dry-run"],
@@ -89,7 +70,7 @@ fn origin() -> BareRepo {
 fn a_clone_is_kept_but_not_synchronized_while_the_lock_is_held() {
     let tree = Tree::roots();
     let origin = origin();
-    let _held = hold_lock(&tree);
+    let _held = tree.hold_run_lock();
 
     let assertion = tree
         .batfiles()
@@ -128,7 +109,7 @@ fn readers_run_while_the_lock_is_held() {
         .args(["vars", "set", "editor", "vim"])
         .assert()
         .success();
-    let _held = hold_lock(&tree);
+    let _held = tree.hold_run_lock();
 
     let assertion = tree
         .batfiles()
@@ -211,10 +192,10 @@ fn an_eval_that_may_refresh_holds_the_lock_until_it_has_printed() {
     // The first byte means the value is being written, and the rest cannot fit in the pipe.
     let mut first = [0_u8; 1];
     stdout.read_exact(&mut first).expect("the value begins");
-    let file = OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(lock_path(&tree))
+        .open(tree.run_lock())
         .expect("the lock file");
     assert!(
         file.try_lock().is_err(),

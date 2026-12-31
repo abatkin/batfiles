@@ -31,6 +31,7 @@ fn help_lists_every_documented_command() {
         "update",
         "clone",
         "sync",
+        "fmt",
         "disable-action",
         "enable-action",
         "disable-group",

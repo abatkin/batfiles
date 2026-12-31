@@ -1,6 +1,6 @@
 //! Location-root resolution.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::env::Environment;
 use crate::error::Error;
@@ -124,6 +124,24 @@ pub(crate) fn resolve_state_dir(
     }
 }
 
+/// Resolve the leaf repository alone, by the rules [`resolve_roots`] finds it by. Consult the OS
+/// home only if nothing selects a repository or a destination home.
+pub(crate) fn resolve_repository(
+    cli: &LocationInputs,
+    env: &Environment,
+    working_repository: impl FnOnce() -> Result<Option<PathBuf>, Error>,
+    os_home: impl FnOnce() -> Result<PathBuf, Error>,
+) -> Result<PathBuf, Error> {
+    if let Some(repository) = selected_repository(cli, env, working_repository)? {
+        return Ok(repository);
+    }
+    let home = match home_option(cli, env) {
+        Some(home) => home,
+        None => os_home()?,
+    };
+    Ok(default_repository(&home))
+}
+
 /// Resolve every root, for a command that works from the leaf repository.
 pub(crate) fn resolve_roots(
     cli: &LocationInputs,
@@ -131,18 +149,8 @@ pub(crate) fn resolve_roots(
     working_repository: impl FnOnce() -> Result<Option<PathBuf>, Error>,
     os_home: impl FnOnce() -> Result<PathBuf, Error>,
 ) -> Result<Roots, Error> {
-    let home = cli
-        .home_dir
-        .clone()
-        .or_else(|| env.path_var("BATFILES_HOME"));
-    let batfiles_repo = match cli
-        .batfiles_dir
-        .clone()
-        .or_else(|| env.path_var("BATFILES_DIR"))
-    {
-        Some(path) => Some(path),
-        None => working_repository()?,
-    };
+    let home = home_option(cli, env);
+    let batfiles_repo = selected_repository(cli, env, working_repository)?;
     let config_dir = config_option(cli, env);
     let cache_dir = cache_option(cli, env);
 
@@ -152,9 +160,8 @@ pub(crate) fn resolve_roots(
         None
     };
 
-    // The repository default follows the selected home.
     let home = home.unwrap_or_else(|| os_home.as_ref().expect(RESOLVED).clone());
-    let batfiles_repo = batfiles_repo.unwrap_or_else(|| home.join("dotfiles"));
+    let batfiles_repo = batfiles_repo.unwrap_or_else(|| default_repository(&home));
 
     Ok(Roots {
         home,
@@ -180,6 +187,34 @@ fn machine_roots(
         cache_dir: cache_dir
             .unwrap_or_else(|| os_home.expect(RESOLVED).join(".cache").join("batfiles")),
     }
+}
+
+/// The destination home an invocation supplied directly, if any.
+fn home_option(cli: &LocationInputs, env: &Environment) -> Option<PathBuf> {
+    cli.home_dir
+        .clone()
+        .or_else(|| env.path_var("BATFILES_HOME"))
+}
+
+/// The leaf repository an invocation supplied directly, or else the one it runs in, if any.
+fn selected_repository(
+    cli: &LocationInputs,
+    env: &Environment,
+    working_repository: impl FnOnce() -> Result<Option<PathBuf>, Error>,
+) -> Result<Option<PathBuf>, Error> {
+    match cli
+        .batfiles_dir
+        .clone()
+        .or_else(|| env.path_var("BATFILES_DIR"))
+    {
+        Some(path) => Ok(Some(path)),
+        None => working_repository(),
+    }
+}
+
+/// The leaf repository if nothing selects one, which follows the selected home.
+fn default_repository(home: &Path) -> PathBuf {
+    home.join("dotfiles")
 }
 
 /// The config root an invocation supplied directly, if any.

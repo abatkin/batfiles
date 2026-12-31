@@ -16,7 +16,7 @@ These docs follow `main`. Check your installed version with `batfiles version`.
 | Task | Reference |
 | --- | --- |
 | Run or preview a command | [Commands and options](cmdline.md), [output](cmdline.md#output-streams), [exit statuses](cmdline.md#exit-statuses) |
-| Write a manifest | [Manifest and actions](repoformat.md), [action types](repoformat.md#actions) |
+| Write a manifest | [Manifest and actions](repoformat.md), [action types](repoformat.md#actions), [formatting](commands/fmt.md#fmt) |
 | Choose what runs on a machine | [Selection](cmdline.md#selecting-what-a-run-does), [conditions](variables.md#conditions) |
 | Compose repositories | [Guide](guides/composition.md), [Remotes](remotes.md#remotes), [include-remote](actions/include-remote.md#include-remote) |
 | Vary values and paths by machine | [Variables](variables.md#variables), [cases](variables.md#variables-chosen-by-case), [templates](variables.md#templates) |

@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::{ColorChoice, CommandFactory, FromArgMatches};
 
 use crate::cli::{Cli, Command, FactsCommand, VarsCommand, color};
-use crate::commands::{Session, apply, clone, disabled, facts, init, sync, update, vars};
+use crate::commands::{Session, apply, clone, disabled, facts, fmt, init, sync, update, vars};
 use crate::env::Environment;
 use crate::error::Error;
 use crate::manifest::disabled::Change;
@@ -66,6 +66,7 @@ fn dispatch(command: &Command, session: &Session<'_>) -> Result<(), Error> {
         Command::Init(args) => init::run(args, session),
         Command::Clone(args) => clone::run(args, session),
         Command::Sync(args) => sync::run(args, session),
+        Command::Fmt(args) => fmt::run(args, session),
         Command::ApplyAction(args) => apply::action(args, session),
         Command::ApplyGroup(args) => apply::group(args, session),
         Command::DisableAction(args) => {

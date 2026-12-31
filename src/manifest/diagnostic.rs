@@ -94,7 +94,7 @@ impl LoadError {
         }
     }
 
-    pub(super) fn syntax(text: &str, error: SyntaxError) -> Self {
+    pub fn syntax(text: &str, error: SyntaxError) -> Self {
         Self::Malformed {
             location: ManifestLocation::new(text, &error.span, error.first.as_ref()),
             message: error.message,

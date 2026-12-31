@@ -7,12 +7,13 @@ pub(crate) mod apply;
 pub(crate) mod clone;
 pub(crate) mod disabled;
 pub(crate) mod facts;
+pub(crate) mod fmt;
 pub(crate) mod init;
 pub(crate) mod sync;
 pub(crate) mod update;
 pub(crate) mod vars;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::cli::{ExecutionOptions, GlobalOptions};
 use crate::env::Environment;
@@ -21,7 +22,7 @@ use crate::filesystem::mode::RunMode;
 use crate::filesystem::replace::ConflictPolicy;
 use crate::location::{
     LocationInputs, MachineRoots, Roots, RunRoots, detect_os_home, discover_working_repository,
-    resolve_machine_roots, resolve_roots, resolve_state_dir,
+    resolve_machine_roots, resolve_repository, resolve_roots, resolve_state_dir,
 };
 use crate::output::Reporter;
 use crate::run::Invocation;
@@ -50,6 +51,18 @@ impl Session<'_> {
         let machine = self.machine_roots()?;
         let lock = RunLock::acquire(&machine.cache_dir)?;
         Ok((machine, lock))
+    }
+
+    /// Resolve the leaf repository and no other root, and report it at `-v`.
+    pub fn repository(&self) -> Result<PathBuf, Error> {
+        let repository = resolve_repository(
+            &self.location_inputs(),
+            self.env,
+            discover_working_repository,
+            detect_os_home,
+        )?;
+        self.report_root("repository:", &repository);
+        Ok(repository)
     }
 
     /// Resolve every root, for a command that reads the leaf repository.
@@ -109,12 +122,8 @@ impl Session<'_> {
             working_repository,
             detect_os_home,
         )?;
-        self.reporter.detail(
-            1,
-            &format!("{:<12}{}", "repository:", roots.batfiles_repo.display()),
-        );
-        self.reporter
-            .detail(1, &format!("{:<12}{}", "home:", roots.home.display()));
+        self.report_root("repository:", &roots.batfiles_repo);
+        self.report_root("home:", &roots.home);
         self.report_machine_roots(&roots.machine);
         Ok(roots)
     }
@@ -122,8 +131,7 @@ impl Session<'_> {
     /// Add the state root to resolved repository roots, and report it at `-v`.
     fn run_roots(&self, repository: Roots) -> Result<RunRoots, Error> {
         let state_dir = resolve_state_dir(&self.location_inputs(), self.env, detect_os_home)?;
-        self.reporter
-            .detail(1, &format!("{:<12}{}", "state:", state_dir.display()));
+        self.report_root("state:", &state_dir);
         Ok(RunRoots {
             repository,
             state_dir,
@@ -143,12 +151,13 @@ impl Session<'_> {
 
     /// Report the config and cache paths at `-v`.
     fn report_machine_roots(&self, machine: &MachineRoots) {
-        for (label, path) in [
-            ("config:", &machine.config_dir),
-            ("cache:", &machine.cache_dir),
-        ] {
-            self.reporter
-                .detail(1, &format!("{label:<12}{}", path.display()));
-        }
+        self.report_root("config:", &machine.config_dir);
+        self.report_root("cache:", &machine.cache_dir);
+    }
+
+    /// Report one resolved root at `-v`.
+    fn report_root(&self, label: &str, path: &Path) {
+        self.reporter
+            .detail(1, &format!("{label:<12}{}", path.display()));
     }
 }

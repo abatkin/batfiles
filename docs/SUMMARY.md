@@ -23,6 +23,7 @@
   - [init](commands/init.md)
   - [clone](commands/clone.md)
   - [sync](commands/sync.md)
+  - [fmt](commands/fmt.md)
   - [apply-action](commands/apply-action.md)
   - [apply-group](commands/apply-group.md)
   - [enable-\*, disable-\*](commands/enable-disable.md)
