@@ -698,6 +698,33 @@ w: x
     let error = document.write(120).expect_err("an unknown section");
     assert_eq!(error.path, path("nope"));
 
+    // `[data]` under a name that is another section's, or no section's.
+    for name in ["vars", "nope"] {
+        let mut document = read("[data]\na = 1\n");
+        document.sections.entries[0].key = name.to_owned();
+        let error = document.write(120).expect_err("data by another name");
+        assert_eq!(error.path, path(name));
+    }
+
+    // A clone list's one section is not a manifest's.
+    let entries = Document::from_clone_list("https://example.org/x.git\n", |_| true);
+    let error = entries.expect("a clone list").write(120);
+    assert_eq!(error.expect_err("a clone list").path, path("entries"));
+
+    // Only an action has an `id` for a label.
+    let mut document = read("[vars]\nv: {\n  abc when=x\n}\n");
+    let Some(Value {
+        content: Content::Table(case),
+        ..
+    }) = document.get_mut(&path("vars.v.cases.0"))
+    else {
+        panic!("a case");
+    };
+    let when = case.entries.iter_mut().find(|entry| entry.key == "when");
+    when.expect("a condition").key = "id".to_owned();
+    let error = document.write(120).expect_err("a case with an ID");
+    assert_eq!(error.path, path("vars.v.cases.0.id"));
+
     // Two sources, of which an assignment has one.
     let mut document = read(text);
     let assignment = document.get_mut(&path("actions.1.values.0"));

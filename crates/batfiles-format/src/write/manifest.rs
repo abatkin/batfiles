@@ -11,7 +11,7 @@ use crate::manifest::{
     kind_at, literal_of_template,
 };
 use crate::path::FieldPath;
-use crate::records::{CASE, Kind, RecordType, is_list, section_types, shape_of};
+use crate::records::{CASE, DATA, Kind, RecordType, SECTIONS, is_list, section_types, shape_of};
 
 /// Why something in an `edit-config` block cannot be written.
 const NOT_ASSIGNMENT: &str = "an assignment has a `path` of one key or more, and then one of `value`, \
@@ -76,7 +76,9 @@ pub(super) fn write(document: &Document, width: usize) -> Result<String, WriteEr
 fn section(output: &mut Output, section: &Entry, width: usize) -> Result<(), WriteError> {
     let Entry { key, value, .. } = section;
     output.blank();
-    if let Content::Data(data) = &value.content {
+    if let Content::Data(data) = &value.content
+        && key == DATA
+    {
         output.text.push_str(&data::tidy(data.text()));
         return Ok(());
     }
@@ -95,7 +97,9 @@ fn records(
     path: &FieldPath,
     width: usize,
 ) -> Result<Vec<Record>, WriteError> {
-    let types = section_types(name).ok_or_else(|| {
+    // A clone list has a section of its own, which no manifest has.
+    let types = section_types(name).filter(|_| SECTIONS.contains(&name));
+    let types = types.ok_or_else(|| {
         let message = format!("a manifest has no `{name}` section of records");
         WriteError::new(path, message)
     })?;
@@ -182,7 +186,7 @@ fn record(
         let is_block = shape.block == Some(key);
         if is_block {
             written.block = Some(block(key, value, &path, width)?);
-        } else if key == "id" && !is_positional && label.is_none() {
+        } else if key == "id" && !is_positional && label.is_none() && shape.writes_type() {
             let Content::String(id) = &value.content else {
                 return Err(unwritable(&path, &value.content));
             };
