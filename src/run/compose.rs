@@ -60,7 +60,7 @@ pub(super) fn compose(
             reporter.warn(&format!(
                 "not included: {}; an included repository does not reach \
                  further repositories",
-                record.describe(number, by, included.format)
+                record.describe(number, by)
             ));
             continue;
         }
@@ -201,25 +201,21 @@ impl Filter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::read_action;
 
     /// Parse an inclusion with the supplied filters.
     fn inclusion(filters: &str) -> IncludeRemoteAction {
-        toml::from_str(&format!("id = \"corp\"\nremote = \"corporate\"\n{filters}"))
-            .expect("the record should parse")
+        match read_action(&format!("corp: include-remote corporate {filters}")) {
+            Ok(Action::IncludeRemote(inclusion)) => inclusion,
+            other => panic!("{other:?}"),
+        }
     }
 
     /// Build an included action with optional ID and group.
     fn action(id: Option<&str>, group: Option<&str>) -> Action {
-        let named = |field: &str, value: Option<&str>| match value {
-            Some(value) => format!("{field} = \"{value}\"\n"),
-            None => String::new(),
-        };
-        crate::manifest::read_record(&format!(
-            "type = \"create-dir\"\ndest = \"~/x\"\n{}{}",
-            named("id", id),
-            named("group", group)
-        ))
-        .expect("the record should parse")
+        let label = id.map_or("-".to_owned(), |id| format!("{id}:"));
+        let group = group.map_or(String::new(), |group| format!("group={group}"));
+        read_action(&format!("{label} create-dir ~/x {group}")).expect("the record should parse")
     }
 
     /// Return the fixture record labels selected by `filters`.
@@ -256,9 +252,9 @@ mod tests {
 
     #[test]
     fn an_allow_list_takes_only_what_it_names() {
-        assert_eq!(selected("install-actions = [\"zshrc\"]"), ["zshrc"]);
+        assert_eq!(selected("install-actions=[zshrc]"), ["zshrc"]);
         assert_eq!(
-            selected("install-groups = [\"shell\"]"),
+            selected("install-groups=[shell]"),
             ["zshrc", "<unnamed in shell>"]
         );
     }
@@ -266,41 +262,41 @@ mod tests {
     #[test]
     fn a_deny_list_leaves_out_only_what_it_names() {
         assert_eq!(
-            selected("exclude-actions = [\"p10k\"]"),
+            selected("exclude-actions=[p10k]"),
             ["zshrc", "seeds", "<unnamed in shell>", "<unnamed>"]
         );
         assert_eq!(
-            selected("exclude-groups = [\"shell\"]"),
+            selected("exclude-groups=[shell]"),
             ["p10k", "seeds", "<unnamed>"]
         );
     }
 
     #[test]
     fn a_record_a_filter_cannot_name_is_taken_only_by_a_deny_list() {
-        assert!(!selected("install-actions = [\"zshrc\"]").contains(&"<unnamed>"));
-        assert!(!selected("install-groups = [\"shell\"]").contains(&"seeds"));
-        assert!(selected("exclude-actions = [\"zshrc\"]").contains(&"<unnamed>"));
-        assert!(selected("exclude-groups = [\"shell\"]").contains(&"seeds"));
+        assert!(!selected("install-actions=[zshrc]").contains(&"<unnamed>"));
+        assert!(!selected("install-groups=[shell]").contains(&"seeds"));
+        assert!(selected("exclude-actions=[zshrc]").contains(&"<unnamed>"));
+        assert!(selected("exclude-groups=[shell]").contains(&"seeds"));
     }
 
     #[test]
     fn excluded_actions_narrow_what_a_group_filter_selected() {
         assert_eq!(
-            selected("install-groups = [\"shell\"]\nexclude-actions = [\"zshrc\"]"),
+            selected("install-groups=[shell] exclude-actions=[zshrc]"),
             ["<unnamed in shell>"]
         );
         assert_eq!(
-            selected("exclude-groups = [\"prompt\"]\nexclude-actions = [\"zshrc\"]"),
+            selected("exclude-groups=[prompt] exclude-actions=[zshrc]"),
             ["seeds", "<unnamed in shell>", "<unnamed>"]
         );
     }
 
     #[test]
     fn an_empty_list_is_not_an_absent_one() {
-        assert!(selected("install-actions = []").is_empty());
-        assert!(selected("install-groups = []").is_empty());
-        assert_eq!(selected("exclude-actions = []"), selected(""));
-        assert_eq!(selected("exclude-groups = []"), selected(""));
+        assert!(selected("install-actions=[]").is_empty());
+        assert!(selected("install-groups=[]").is_empty());
+        assert_eq!(selected("exclude-actions=[]"), selected(""));
+        assert_eq!(selected("exclude-groups=[]"), selected(""));
     }
 
     /// Return unmatched filter names formatted as diagnostic labels.
@@ -324,13 +320,13 @@ mod tests {
 
     #[test]
     fn a_filter_name_the_manifest_does_not_declare_is_reported_once() {
-        assert!(unmatched("install-actions = [\"zshrc\", \"p10k\"]").is_empty());
+        assert!(unmatched("install-actions=[zshrc, p10k]").is_empty());
         assert_eq!(
-            unmatched("install-actions = [\"zshrc\", \"seeds\"]"),
+            unmatched("install-actions=[zshrc, seeds]"),
             ["install-actions `seeds` matched no action"]
         );
         assert_eq!(
-            unmatched("exclude-groups = [\"prompt\", \"gui\"]"),
+            unmatched("exclude-groups=[prompt, gui]"),
             [
                 "exclude-groups `prompt` matched no group",
                 "exclude-groups `gui` matched no group"
@@ -340,13 +336,13 @@ mod tests {
 
     #[test]
     fn each_filter_is_matched_against_the_namespace_it_names() {
-        assert!(unmatched("install-groups = [\"shell\"]").is_empty());
+        assert!(unmatched("install-groups=[shell]").is_empty());
         assert_eq!(
-            unmatched("install-actions = [\"shell\"]"),
+            unmatched("install-actions=[shell]"),
             ["install-actions `shell` matched no action"]
         );
         assert_eq!(
-            unmatched("exclude-groups = [\"zshrc\"]"),
+            unmatched("exclude-groups=[zshrc]"),
             ["exclude-groups `zshrc` matched no group"]
         );
     }

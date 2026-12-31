@@ -2,33 +2,82 @@
 
 Manifest syntax and action fields. Start with the [README example](https://github.com/abatkin/batfiles/blob/main/README.md#example).
 
-[Layout](#repository-layout) · [Schema](#top-level-schema) · [Names](#names-and-ids) ·
+[Layout](#repository-layout) · [Syntax](#manifest-syntax) · [Schema](#top-level-schema) · [Names](#names-and-ids) ·
 [Paths](#sources-and-destinations) · [Filters](#entry-filters) ·
 [Actions](#actions) · [Clone lists](#the-clone-list-format) ·
 [Bootstrap defaults](#default-disabled-bootstrap-entries)
 
 ## Repository layout
 
-A repository is an ordinary file tree with a manifest at its root, in either of
-two formats:
-
-| File | Format |
-| --- | --- |
-| `batfiles.conf` | Native: one line per record, as [`init`](commands/init.md#init) writes it |
-| `batfiles.toml` | TOML, as the references show it |
-
-Both hold the same data and work the same way, here and in an included
-repository. A repository has exactly one of them. One with both is refused,
-naming both files, before either is read; anything with the name counts, a
-directory or a broken symlink included. Which file is there decides the format,
-so neither is a fallback for the other.
-
-Other files matter only when an action references them. Batfiles owns generated
-`remotes/`; add it to `.gitignore`.
+A repository is an ordinary file tree with a manifest, `batfiles.conf`, at its
+root. [`init`](commands/init.md#init) creates one. Other files matter only when
+an action references them. Batfiles owns generated `remotes/`; add it to
+`.gitignore`.
 
 The **leaf repository** is selected by [location precedence](environment.md#location-selection).
 A remote's manifest is optional until an [`include-remote`](actions/include-remote.md#include-remote)
 asks to read it. See [how batfiles handles an included manifest's own remotes](actions/include-remote.md#an-included-manifests-own-remotes).
+
+## Manifest syntax
+
+A manifest is a list of sections, and each section a list of records:
+
+```conf
+[remotes]
+core: git https://git.example.com/me/core.git ref=main
+
+[vars]
+work: false
+
+# Installed in this order.
+[actions]
+zshrc:  symlink shell/zshrc ~/.zshrc group=shell
+-       copy seed/gitconfig ~/.gitconfig
+theme:  fetch-file https://downloads.example.com/editor/theme.toml ~/.config/editor/theme.toml
+  trigger.every=24h
+```
+
+```text
+[<id>:] [<type>] [<value> ...] [<key>=<value> ...] [# <comment>]
+```
+
+- A section starts with its name in brackets, and is written once. The order of
+  the sections means nothing. The records of `[actions]` run in their order.
+- A record starts at the left margin, and an indented line continues it. Extra
+  spaces and blank lines mean nothing.
+- The ID is the first word and ends with a colon and a space. A record of
+  `[remotes]`, `[forges]`, or `[vars]` needs one. An action may have `-` in its
+  place, which only aligns the columns.
+- A [variable](variables.md#variables) and a [forge](remotes.md#forges) have no type.
+- The values without a key are the fields that the record's reference lists as
+  required, in that order. They come before every field with a key.
+- Other fields are written `key=value`, in any order, with no space around the `=`
+  and each at most once.
+- A field with parts of its own is written one part at a time, as in
+  `trigger.every=24h` or `env.PREFIX=/usr`.
+- A list is written `[a, b]`, on one line or several. A field that takes one value
+  or a list takes `a` and `[a]` alike.
+- An [`edit-config`](actions/edit-config.md#assignments) action and a variable
+  [chosen by case](variables.md#variables-chosen-by-case) end their first lines
+  with `{` and hold one entry on each line up to a `}`.
+- `[data]` holds [TOML](https://toml.io) up to the next section, headers such as
+  `[data.models]` included.
+
+### Quotes
+
+- Text needs no quotes, whatever a field holds: `true`, `24h`, and `0600` are
+  written as they are. It needs quotes if it has a space, a comma, or a quote
+  character in it, outside of a `${...}`, or starts with a bracket, a brace, or
+  `#`. The quotes go around all of a value, as in `when="facts.os == 'linux'"`.
+- Text without quotes has no escapes: `C:\src\tools` keeps its backslashes.
+- Double quotes take TOML's escapes, such as `\"` and `\\`. Single quotes take
+  none and keep their contents exactly.
+- `${...}` is an [expression](variables.md#templates) in the fields that are
+  template strings, quoted or not, but not in single quotes. In any other field, a
+  `${` outside single quotes fails: write `'${name}'` or `$${name}` for the text
+  `${name}`.
+- A `#` at the start of a word begins a comment. Inside a word it is text, so
+  `https://example.com/a.git#part` keeps `#part`.
 
 ## Reading the manifest
 
@@ -43,8 +92,7 @@ when its inclusion opens, after the leaf's variables have resolved.
   untouched. Action diagnostics use one-based positions in the manifest;
   default-disabled candidates are named by kind and address, such as
   ``default-disabled group `gui` ``.
-- A load error is worded for the manifest's own format, and names the file,
-  line, and column: those of the field or list item that is wrong, or of the
+- A load error names the file, line, and column: those of the field or list item that is wrong, or of the
   record that lacks a required field. For fields that conflict, or an ID or key
   used twice, they are those of the later one in the file, and the error adds
   the line and column of the first. For a repeated key, the first is left out if
@@ -53,7 +101,7 @@ when its inclusion opens, after the leaf's variables have resolved.
 - A load error also quotes the line it points to, values included.
 - Diagnostics may quote any part of a manifest, including URLs, commands, literal
   environment values, and comments. Keep secrets out of the manifest. For private
-  forge releases, use `credentials = "git"` and store the token in a Git
+  forge releases, use `credentials=git` and store the token in a Git
   credential helper, as [Forges](remotes.md#forges) shows. Batfiles never prints
   the token it retrieves.
 - An empty manifest is valid. Commands that do not read the repository are
@@ -63,20 +111,13 @@ when its inclusion opens, after the leaf's variables have resolved.
 
 All six sections are optional. There is no format-version field.
 
-```toml
-[remotes]                  # map<ID, Remote>
-
-[forges]                   # map<ID, Forge>
-
-[[actions]]                # ordered list<Action>
-
-[vars]                     # map<variable name, string | dynamic variable | case declaration>
-
-[data]                     # map<key, any value but dates, times, NaN, and infinities>
-
-[default-disabled]         # leaf bootstrap policy
-actions = []               # list<address | Candidate>
-groups = []                # list<address | Candidate>
+```text
+[remotes]             # <ID>: git | file | archive ...
+[forges]              # <ID>: <origin> <api> ...
+[actions]             # [<ID>:] <action type> ...
+[vars]                # <variable name>: <value>, a command, or cases
+[data]                # TOML: any value but dates, times, NaN, and infinities
+[default-disabled]    # leaf bootstrap policy: action <address> | group <address>
 ```
 
 Records are closed. Only documented fields and variants are accepted. `[data]`
@@ -112,18 +153,15 @@ declared remote. `symlink`, `copy`, `template`, and `git-clone-list` use one as
 `source`; `symlink-dir` and `copy-dir` use one as `source-dir`. Fetching actions
 and `git-clone` have their own source syntax.
 
-```toml
-source = "files/zshrc"                             # declaring repository
-source = "@core/files/zshrc"                       # declared remote
-source = { remote = "core", path = "files/zshrc" } # same remote path
+```text
+files/zshrc          # declaring repository
+@core/files/zshrc    # declared remote
+@pathogen            # the whole of a remote
 ```
-
-The structured form is closed and requires `remote`; omitting `path` means
-`@<remote>`. Both remote spellings resolve and appear in diagnostics identically.
 
 - A remote reference must name a remote in the same manifest. Undeclared
   references fail at load time; absent materializations fail at execution.
-- A file remote is named whole (`@pathogen` or `{ remote = "pathogen" }`).
+- A file remote is named whole, as `@pathogen`.
   A path within it or a `source-dir` naming it is invalid.
 - Tree paths must be nonempty, relative, and remain strictly inside the tree.
   `.` and `..` are allowed only within that constraint. `.`, `./`, `shell/..`,
@@ -133,8 +171,8 @@ The structured form is closed and requires `remote`; omitting `path` means
   and `files/~/foo`.
 - Use `/` separators. Anchored paths and drive prefixes are rejected according
   to the host's path syntax. Symlinks within a repository may point outside it.
-- An initial `@` is reserved with no escape, including inside a structured
-  `path`. Elsewhere it is ordinary text, as in `files/@work/zshrc`.
+- An initial `@` is reserved with no escape, including after `@core/`. Elsewhere
+  it is ordinary text, as in `files/@work/zshrc`.
 
 Diagnostics identify the source tree. Sources are checked when an action runs,
 including dry runs. A final broken symlink counts as present for linking; copies
@@ -163,10 +201,13 @@ containment, conflicts, and staging.
 `copy-dir`, `fetch-archive`, and archive remotes. Each accepts one glob or a list;
 archive `executable` patterns use the same matching rules.
 
-```toml
-include = "*rc"
-exclude = ["private", "**/*.bak"]
+```text
+include=*rc
+exclude=[private, **/*.bak]
 ```
+
+A pattern with a comma, or that starts with `[` or `{`, needs [quotes](#quotes),
+as does one with a `[` inside a list.
 
 Paths are relative to the root specified by the action, with `/` separators on
 every platform. Patterns match the whole path, case-sensitively.
@@ -186,7 +227,7 @@ miss `é.txt`; use the literal character or `*`.
 
 An entry is selected when it or an ancestor directory matches `include`, or
 `include` is absent, and neither it nor an ancestor matches `exclude`.
-Exclusion wins. `include = []` selects nothing. Unselected, nonexcluded
+Exclusion wins. `include=[]` selects nothing. Unselected, nonexcluded
 directories are created only when needed to hold selected descendants.
 For example, including `bin` and excluding `bin/secret` installs the rest of
 `bin`; including `scripts/lib` creates `scripts` holding only `lib`.
@@ -203,8 +244,8 @@ and malformed globs are load errors. Patterns matching nothing are not errors;
 [git-clone-list](actions/git-clone-list.md#git-clone-list) · [include-remote](actions/include-remote.md#include-remote) ·
 [run](actions/run.md#run)
 
-`[[actions]]` is an ordered list. Each entry is a closed record selected by its
-required `type` field.
+`[actions]` is an ordered list. Each entry is a closed record selected by its
+type, the first word after any ID.
 
 | Field   | Type               | Required | Description                                                            |
 |---------|--------------------|:--------:|------------------------------------------------------------------------|
@@ -284,7 +325,7 @@ Missing or unreadable files fail when the action runs, naming the path.
 ## The clone list format
 
 A `git-clone-list` source is a text file with one entry per repository, written
-the same way whichever format the manifest is in:
+like a manifest's [records](#manifest-syntax) but with no section or type:
 
 ```text
 # vim plugins
@@ -341,17 +382,8 @@ for evaluation timing.
 
 ### Quotes in a clone list
 
-- A `#` at the start of a word begins a comment. Inside a word it is text, so
-  `https://example.com/a.git#part` keeps `#part`.
-- Text without quotes has no escapes: `C:\src\tools` keeps its backslashes. Text
-  needs quotes if it has a space, a comma, or a quote character in it, or starts
-  with a bracket, a brace, or `#`. The quotes go around all of a repository or
-  value, as in `dest-name="my plugin"`.
-- Double quotes take TOML's escapes, such as `\"` and `\\`. Single quotes take
-  none and keep their contents exactly.
-- Batfiles evaluates nothing in a repository, `ref`, or `dest-name`. An unescaped
-  `${` outside single quotes fails: write `'${name}'` or `$${name}` for the text
-  `${name}`.
+The [manifest's rules](#quotes) apply. Batfiles evaluates nothing in a repository,
+`ref`, or `dest-name`, so an unescaped `${` outside single quotes fails there.
 
 ### What a clone is called
 
@@ -372,44 +404,21 @@ the line, as [manifest errors](#reading-the-manifest) do.
 
 `[default-disabled]` proposes initial disables for a fresh machine:
 
-```toml
+```conf
 [default-disabled]
-actions = [
-  "p10k",
-  "corp.zshrc",
-  { id = "gui-app", unless = "facts.os == 'macos'" },
-]
-groups = ["gui"]
+action p10k
+action corp.zshrc
+action gui-app unless="facts.os == 'macos'"
+group  gui
 ```
-
-| Key | Elements |
-| --- | --- |
-| `actions` | Actions or clone-list entries to disable |
-| `groups` | Groups to disable |
-
-Each element is either a bare address, which is an unconditional candidate, or
-a candidate record. Addresses and records mix freely within one list.
-
-### Candidate record
 
 | Field | Type | Required | Description |
 | --- | --- | :---: | --- |
-| `id` | address | yes | Action, clone-list entry, or group to disable, by the list holding the record |
+| `id` | address | yes | The action or clone-list entry, or the group, to disable |
 | `when` / `unless` | condition | no | Offer the candidate only when its gate passes; at most one |
 
-A list may instead be written as an array of tables, one record per table:
-
-```toml
-[[default-disabled.groups]]
-id = "gui"
-unless = "facts.os == 'macos'"
-```
-
-The two spellings cannot be combined for one list: declaring both
-`actions = [...]` and `[[default-disabled.actions]]` is a TOML duplicate-key
-error. A long record can use a multi-line inline table.
-
-Records are closed and [address syntax](cmdline.md#addresses) is validated, but
+Each record is a candidate: `action` or `group`, and then its address. Actions and
+groups may be written in any order. Records are closed and [address syntax](cmdline.md#addresses) is validated, but
 names are never resolved. Candidates may name included content or actions a
 later repository revision introduces. The same address may appear more than
 once, such as with a different condition per operating system.

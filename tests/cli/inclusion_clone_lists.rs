@@ -3,49 +3,40 @@
 
 use crate::support::*;
 
-/// A remote holding `manifest` as its `batfiles.toml` and `list` as
-/// `plugins.txt`.
-fn remote(manifest: &str, list: &str) -> BareRepo {
+/// A remote whose manifest holds `actions`, with `list` as its `plugins.txt`.
+fn remote(actions: &str, list: &str) -> BareRepo {
     let origin = BareRepo::new();
     origin.publish("plugins.txt", list, "a plugin list");
-    origin.publish("batfiles.toml", manifest, "the remote's actions");
+    origin.publish(
+        "batfiles.conf",
+        &format!("[actions]\n{actions}"),
+        "the remote's actions",
+    );
     origin
 }
 
-/// A leaf that declares `corporate`, then writes `before` (tables, such as
-/// `[vars]`, and actions), includes the remote as `corp` with `fields` on the
-/// inclusion, and writes the actions in `after`.
-fn leaf(origin: &BareRepo, before: &str, fields: &str, after: &str) -> Tree {
+/// A leaf where `work` is `work` that declares `corporate` and holds `actions`.
+fn leaf(origin: &BareRepo, work: bool, actions: &str) -> Tree {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.corporate]
-type = "git"
-url = "{{origin}}"
+        "[remotes]
+corporate: git \"{{origin}}\"
 
-{before}
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-{fields}
-{after}"#
+[vars]
+work: {work}
+
+[actions]
+{actions}"
     ));
     tree.point_at_origin(origin);
     tree
 }
 
-/// A `create-dir` of `~/.<id>`, as a manifest writes one.
-fn create_dir(id: &str) -> String {
-    format!("[[actions]]\ntype = \"create-dir\"\nid = \"{id}\"\ndest = \"~/.{id}\"\n")
-}
+/// The inclusion of `corporate`.
+const CORP: &str = "corp: include-remote corporate\n";
 
-/// The `plugins` list a remote declares, with `fields` added to the record.
-fn plugins(fields: &str) -> String {
-    format!(
-        "[[actions]]\ntype = \"git-clone-list\"\nid = \"plugins\"\nsource = \"plugins.txt\"\n\
-         dest-dir = \"~/.plugins\"\n{fields}"
-    )
-}
+/// The `plugins` list a remote declares.
+const PLUGINS: &str = "plugins: git-clone-list plugins.txt ~/.plugins\n";
 
 #[test]
 fn an_inclusions_actions_and_list_run_where_the_inclusion_is_written() {
@@ -53,10 +44,8 @@ fn an_inclusions_actions_and_list_run_where_the_inclusion_is_written() {
     let plugin = upstream.another("zsh-z");
     let origin = remote(
         &format!(
-            "{}{}{}",
-            create_dir("corp-first"),
-            plugins(""),
-            create_dir("corp-last")
+            "corp-first: create-dir ~/.corp-first\n{PLUGINS}\
+             corp-last: create-dir ~/.corp-last\n"
         ),
         &format!(
             "{plugin}\n{plugin} dest-name=only-at-work when=\"work\"\n",
@@ -65,9 +54,8 @@ fn an_inclusions_actions_and_list_run_where_the_inclusion_is_written() {
     );
     let tree = leaf(
         &origin,
-        &format!("[vars]\nwork = \"false\"\n\n{}", create_dir("first")),
-        "",
-        &create_dir("last"),
+        false,
+        &format!("first: create-dir ~/.first\n{CORP}last: create-dir ~/.last\n"),
     );
 
     let assertion = tree.batfiles().args(["sync", "-v"]).assert().success();
@@ -122,10 +110,10 @@ fn an_inclusions_actions_and_list_run_where_the_inclusion_is_written() {
 #[test]
 fn a_malformed_list_in_a_late_inclusion_stops_the_run_before_the_first_action() {
     let origin = remote(
-        &plugins(""),
+        PLUGINS,
         "https://e.example/a.git\nhttps://e.example/b.git colour=blue\n",
     );
-    let tree = leaf(&origin, &create_dir("first"), "", "");
+    let tree = leaf(&origin, false, &format!("create-dir ~/.first\n{CORP}"));
 
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
     let stderr = stderr_of(&assertion);
@@ -143,7 +131,7 @@ fn a_malformed_list_in_a_late_inclusion_stops_the_run_before_the_first_action() 
 fn applying_an_included_list_waives_its_condition_and_not_its_entries() {
     let upstream = BareRepo::new();
     let origin = remote(
-        &plugins("when = \"work\"\n"),
+        "plugins: git-clone-list plugins.txt ~/.plugins when=work\n",
         &format!(
             "{origin} dest-name=everywhere\n{origin} dest-name=only-at-work when=\"work\"\n",
             origin = display(&upstream.origin())
@@ -151,9 +139,8 @@ fn applying_an_included_list_waives_its_condition_and_not_its_entries() {
     );
     let tree = leaf(
         &origin,
-        "[vars]\nwork = \"true\"\n",
-        "vars = { work = \"false\" }\n",
-        "",
+        true,
+        "corp: include-remote corporate vars.work=false\n",
     );
 
     tree.batfiles().arg("sync").assert().success();
@@ -183,8 +170,8 @@ fn an_included_list_with_nothing_to_clone_still_makes_its_directory() {
         String::new(),
         format!("{} when=\"work\"\n", display(&upstream.origin())),
     ] {
-        let origin = remote(&plugins(""), &list);
-        let tree = leaf(&origin, "[vars]\nwork = \"false\"\n", "", "");
+        let origin = remote(PLUGINS, &list);
+        let tree = leaf(&origin, false, CORP);
         tree.batfiles().arg("sync").assert().success();
         std::fs::remove_dir(tree.home(".plugins")).expect("the directory sync made");
 
@@ -204,18 +191,22 @@ fn an_included_list_with_nothing_to_clone_still_makes_its_directory() {
 }
 
 /// A remote whose `plugins` list names `zsh-z` and `p10k`, both with IDs, and
-/// a leaf including it as `corp` with `fields`, synchronized once with
+/// a leaf including it as `corp` with `attributes`, synchronized once with
 /// `plugins.p10k` disabled by its qualified address. Returns the repositories
 /// the list names, the remote, and the leaf.
-fn addressed(fields: &str) -> (BareRepo, BareRepo, Tree) {
+fn addressed(attributes: &str) -> (BareRepo, BareRepo, Tree) {
     let upstream = BareRepo::new();
     let list = format!(
         "zsh-z: {}\np10k:\n  {}\n",
         display(&upstream.another("zsh-z")),
         display(&upstream.another("p10k")),
     );
-    let origin = remote(&plugins(""), &list);
-    let tree = leaf(&origin, "", fields, "");
+    let origin = remote(PLUGINS, &list);
+    let tree = leaf(
+        &origin,
+        false,
+        &format!("corp: include-remote corporate {attributes}\n"),
+    );
     tree.batfiles()
         .args(["disable-action", "corp.plugins.p10k"])
         .assert()
@@ -268,7 +259,7 @@ fn naming_an_entry_inside_an_excluded_inclusion_names_the_inclusion() {
 
 #[test]
 fn naming_an_entry_in_a_list_the_filters_left_out_names_the_list() {
-    let (_upstream, _origin, tree) = addressed("exclude-actions = \"plugins\"");
+    let (_upstream, _origin, tree) = addressed("exclude-actions=plugins");
 
     let assertion = tree
         .batfiles()

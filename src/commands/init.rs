@@ -12,7 +12,7 @@ use crate::cli::InitArgs;
 use crate::commands::Session;
 use crate::error::Error;
 use crate::filesystem::paths;
-use crate::manifest::file::{ManifestFile, ManifestFormat};
+use crate::manifest::file;
 use crate::output::Reporter;
 use crate::release::ReleaseBase;
 use crate::source::git;
@@ -94,24 +94,21 @@ pub(crate) fn run(args: &InitArgs, session: &Session<'_>) -> Result<(), Error> {
 
     reporter.info(&format!(
         "add files under files/ or bin/, then edit {}",
-        STARTER_FORMAT.file_name()
+        file::FILE_NAME
     ));
     Ok(())
 }
 
 /// Write the stubs a repository in `dir` lacks, leaving everything else as it is.
 fn add_stubs(dir: &Path, base: &ReleaseBase, reporter: &Reporter) -> Result<(), Error> {
-    let Some(manifest) = ManifestFile::find(dir)? else {
+    let Some(manifest) = file::find(dir)? else {
         return Err(InitError::NotARepository {
             directory: dir.to_path_buf(),
         }
         .into());
     };
-    if occupant(&manifest.path, SkeletonKind::File)? != Occupant::Matching {
-        return Err(InitError::ManifestNotAFile {
-            path: manifest.path,
-        }
-        .into());
+    if occupant(&manifest, SkeletonKind::File)? != Occupant::Matching {
+        return Err(InitError::ManifestNotAFile { path: manifest }.into());
     }
     let stubs = Stub::ALL.map(SkeletonEntry::Stub);
     let missing = missing_from(dir, &stubs)?;
@@ -143,14 +140,11 @@ enum SkeletonEntry {
     Stub(Stub),
 }
 
-/// The format a new repository's manifest is in.
-const STARTER_FORMAT: ManifestFormat = ManifestFormat::Native;
-
 /// Initial repository entries in creation order. `remotes/` is created on materialization and
 /// excluded by `.gitignore`.
 const SKELETON: [SkeletonEntry; 6] = [
     SkeletonEntry::File {
-        name: STARTER_FORMAT.file_name(),
+        name: file::FILE_NAME,
         content: STARTER_MANIFEST,
     },
     SkeletonEntry::File {
@@ -216,12 +210,9 @@ fn validate(
     dir: &Path,
     os_home: impl FnOnce() -> Result<PathBuf, Error>,
 ) -> Result<Vec<SkeletonEntry>, Error> {
-    // Refuse any existing manifest node of either name, including a directory or broken symlink.
-    if let Some(manifest) = ManifestFile::find(dir)? {
-        return Err(InitError::AlreadyInitialized {
-            path: manifest.path,
-        }
-        .into());
+    // Refuse any existing node with the manifest's name, including a directory or broken symlink.
+    if let Some(manifest) = file::find(dir)? {
+        return Err(InitError::AlreadyInitialized { path: manifest }.into());
     }
 
     if is_os_home(dir, os_home) {
@@ -376,7 +367,7 @@ fn ignores_remotes(document: &str) -> bool {
 /// write errors.
 #[derive(Debug, ThisError)]
 pub(crate) enum InitError {
-    /// Something with a manifest's name is already here.
+    /// Something with the manifest's name is already here.
     #[error("{} already exists; this is already a batfiles repository", .path.display())]
     AlreadyInitialized { path: PathBuf },
 
@@ -385,7 +376,7 @@ pub(crate) enum InitError {
         "{} has no {}; `init --stubs` adds the stubs to an existing batfiles repository, \
          and plain `init` creates one",
         .directory.display(),
-        ManifestFormat::either_file()
+        file::FILE_NAME
     )]
     NotARepository { directory: PathBuf },
 
@@ -526,12 +517,9 @@ mod tests {
 
     #[test]
     fn a_manifest_of_any_kind_refuses_the_command() {
-        for (format, directory) in ManifestFormat::ALL
-            .into_iter()
-            .flat_map(|format| [(format, false), (format, true)])
-        {
+        for directory in [false, true] {
             let dir = temp();
-            let manifest = dir.path().join(format.file_name());
+            let manifest = dir.path().join(file::FILE_NAME);
             if directory {
                 fs::create_dir(&manifest).expect("fixture");
             } else {
@@ -543,7 +531,7 @@ mod tests {
                 matches!(error, Error::Init(InitError::AlreadyInitialized { .. })),
                 "unexpected error: {error}"
             );
-            assert!(error.to_string().contains(format.file_name()), "{error}");
+            assert!(error.to_string().contains(file::FILE_NAME), "{error}");
         }
     }
 
@@ -618,7 +606,7 @@ mod tests {
     fn the_report_marks_directories_and_lists_only_new_paths() {
         let created = [
             SkeletonEntry::File {
-                name: STARTER_FORMAT.file_name(),
+                name: file::FILE_NAME,
                 content: "",
             },
             SkeletonEntry::Directory { name: "bin" },
@@ -647,7 +635,7 @@ mod tests {
 
     #[test]
     fn the_starter_manifest_declares_nothing_at_all() {
-        let manifest = Manifest::parse(STARTER_MANIFEST, STARTER_FORMAT, ReadAs::Leaf)
+        let manifest = Manifest::parse(STARTER_MANIFEST, ReadAs::Leaf)
             .expect("the starter manifest should parse");
         assert!(manifest.actions.is_empty());
         assert!(manifest.remotes.is_empty());
@@ -671,7 +659,7 @@ mod tests {
                 _ => line,
             })
             .collect();
-        let manifest = Manifest::parse(&uncommented.join("\n"), STARTER_FORMAT, ReadAs::Leaf)
+        let manifest = Manifest::parse(&uncommented.join("\n"), ReadAs::Leaf)
             .expect("the examples should parse");
         assert_eq!(manifest.actions.len(), 5);
         assert_eq!(manifest.vars.len(), 1);

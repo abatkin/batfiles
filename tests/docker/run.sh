@@ -60,7 +60,7 @@ fi
 context=$(mktemp -d)
 trap 'rm -rf "$context"' EXIT
 
-install -m 0644 "$here/Dockerfile" "$here/overlay.toml" "$context/"
+install -m 0644 "$here/Dockerfile" "$here/overlay.conf" "$context/"
 install -m 0755 "$here/origins.sh" "$here/scenario.sh" "$here/stub-scenario.sh" \
     "$here/tls-scenario.sh" "$context/"
 mkdir "$context/fixtures"

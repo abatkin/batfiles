@@ -9,15 +9,12 @@ fn filtering(filters: &str) -> (BareRepo, Tree) {
     let origin = BareRepo::from_fixture("corporate");
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.corporate]
-type = "git"
-url = "{{origin}}"
+        "[remotes]
+corporate: git \"{{origin}}\"
 
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-{filters}"#
+[actions]
+corp: include-remote corporate {filters}
+"
     ));
     tree.point_at_origin(&origin);
     (origin, tree)
@@ -38,7 +35,7 @@ fn an_inclusion_writing_no_filter_takes_the_whole_manifest() {
 // Symlink actions, which are Unix-only.
 #[cfg(unix)]
 fn an_allow_list_takes_what_it_names_and_leaves_the_rest() {
-    let (_origin, tree) = filtering("install-groups = [\"shell\"]\n");
+    let (_origin, tree) = filtering("install-groups=[shell]");
 
     let assertion = tree.batfiles().args(["sync", "-v"]).assert().success();
     let stderr = stderr_of(&assertion);
@@ -54,7 +51,7 @@ fn an_allow_list_takes_what_it_names_and_leaves_the_rest() {
 // Symlink actions, which are Unix-only.
 #[cfg(unix)]
 fn a_deny_list_leaves_out_what_it_names_and_takes_the_rest() {
-    let (_origin, tree) = filtering("exclude-actions = [\"p10k\"]\n");
+    let (_origin, tree) = filtering("exclude-actions=[p10k]");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -65,8 +62,7 @@ fn a_deny_list_leaves_out_what_it_names_and_takes_the_rest() {
 // Symlink actions, which are Unix-only.
 #[cfg(unix)]
 fn excluded_actions_narrow_what_a_group_filter_selected() {
-    let (_origin, tree) =
-        filtering("exclude-groups = [\"prompt\"]\nexclude-actions = [\"seeds\"]\n");
+    let (_origin, tree) = filtering("exclude-groups=[prompt] exclude-actions=[seeds]");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -75,7 +71,7 @@ fn excluded_actions_narrow_what_a_group_filter_selected() {
 
 #[test]
 fn an_empty_allow_list_takes_nothing_and_is_not_an_absent_one() {
-    let (_origin, tree) = filtering("install-actions = []\n");
+    let (_origin, tree) = filtering("install-actions=[]");
 
     let assertion = tree.batfiles().args(["sync", "-v"]).assert().success();
     let stderr = stderr_of(&assertion);
@@ -94,7 +90,7 @@ fn an_empty_allow_list_takes_nothing_and_is_not_an_absent_one() {
 // Symlink actions, which are Unix-only.
 #[cfg(unix)]
 fn a_record_the_filters_left_out_says_so_rather_than_going_unmentioned() {
-    let (_origin, tree) = filtering("install-groups = [\"shell\"]\n");
+    let (_origin, tree) = filtering("install-groups=[shell]");
 
     let assertion = tree.batfiles().args(["sync", "-v"]).assert().success();
     let stderr = stderr_of(&assertion);
@@ -117,14 +113,11 @@ fn an_inclusion_with_no_id_is_named_by_where_it_was_written() {
     let origin = BareRepo::from_fixture("corporate");
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[remotes.corporate]
-type = "git"
-url = "{origin}"
+        r#"[remotes]
+corporate: git "{origin}"
 
-[[actions]]
-type = "include-remote"
-remote = "corporate"
-exclude-actions = ["p10k"]
+[actions]
+include-remote corporate exclude-actions=[p10k]
 "#,
     );
     tree.point_at_origin(&origin);
@@ -143,7 +136,7 @@ exclude-actions = ["p10k"]
 // Symlink actions, which are Unix-only.
 #[cfg(unix)]
 fn naming_a_record_the_filters_left_out_does_not_bring_it_back() {
-    let (_origin, tree) = filtering("exclude-actions = [\"p10k\"]\n");
+    let (_origin, tree) = filtering("exclude-actions=[p10k]");
     tree.batfiles().arg("sync").assert().success();
 
     let assertion = tree
@@ -167,7 +160,7 @@ fn naming_a_record_the_filters_left_out_does_not_bring_it_back() {
 // Symlink actions, which are Unix-only.
 #[cfg(unix)]
 fn a_command_that_named_one_record_says_when_it_carried_nothing_out() {
-    let (_origin, tree) = filtering("exclude-actions = [\"p10k\"]\n");
+    let (_origin, tree) = filtering("exclude-actions=[p10k]");
     tree.batfiles().arg("sync").assert().success();
 
     let assertion = tree
@@ -187,7 +180,7 @@ fn a_command_that_named_one_record_says_when_it_carried_nothing_out() {
 // Symlink actions, which are Unix-only.
 #[cfg(unix)]
 fn a_skip_naming_a_record_the_filters_left_out_matched_something() {
-    let (_origin, tree) = filtering("exclude-actions = [\"p10k\"]\n");
+    let (_origin, tree) = filtering("exclude-actions=[p10k]");
 
     let assertion = tree
         .batfiles()
@@ -206,7 +199,7 @@ fn a_skip_naming_a_record_the_filters_left_out_matched_something() {
 // Symlink actions, which are Unix-only.
 #[cfg(unix)]
 fn a_filter_name_the_remote_does_not_declare_warns_and_the_run_carries_on() {
-    let (_origin, tree) = filtering("install-actions = [\"zshrc\", \"nowhere\"]\n");
+    let (_origin, tree) = filtering("install-actions=[zshrc, nowhere]");
 
     let assertion = tree.batfiles().arg("sync").assert().success();
     let stderr = stderr_of(&assertion);
@@ -228,7 +221,7 @@ fn a_filter_name_the_remote_does_not_declare_warns_and_the_run_carries_on() {
 // Symlink actions, which are Unix-only.
 #[cfg(unix)]
 fn a_group_filter_is_answered_by_a_group_and_not_by_an_action_of_that_name() {
-    let (_origin, tree) = filtering("exclude-groups = [\"zshrc\"]\n");
+    let (_origin, tree) = filtering("exclude-groups=[zshrc]");
 
     let assertion = tree.batfiles().arg("sync").assert().success();
     let stderr = stderr_of(&assertion);
@@ -242,8 +235,7 @@ fn a_group_filter_is_answered_by_a_group_and_not_by_an_action_of_that_name() {
 
 #[test]
 fn an_inclusion_may_not_describe_its_selection_twice() {
-    let (_origin, tree) =
-        filtering("install-actions = [\"zshrc\"]\nexclude-groups = [\"prompt\"]\n");
+    let (_origin, tree) = filtering("install-actions=[zshrc] exclude-groups=[prompt]");
 
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
     let stderr = stderr_of(&assertion);
@@ -259,7 +251,7 @@ fn an_inclusion_may_not_describe_its_selection_twice() {
 
 #[test]
 fn a_filter_names_a_record_as_the_remote_declares_it() {
-    let (_origin, tree) = filtering("install-actions = [\"corp.zshrc\"]\n");
+    let (_origin, tree) = filtering("install-actions=[corp.zshrc]");
 
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
     let stderr = stderr_of(&assertion);

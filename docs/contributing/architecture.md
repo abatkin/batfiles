@@ -119,42 +119,35 @@ policy differs from seeds.
 | Package | Owns |
 | --- | --- |
 | `batfiles`, at the root | The binary, and everything the other package does not: file access, output, the manifest types under `src/manifest/`, and their validation. Its `Cargo.toml` holds the version the release scripts read. |
-| `crates/batfiles-format` | Manifest text in TOML or the native format, the document either is read into, how the native format writes each record type, and the writers of a document as text in either format. Also the text of clone lists and `data.toml`, and the nesting guard for TOML that `toml_edit` parses. It takes text from its caller, touches no files, and prints nothing. |
+| `crates/batfiles-format` | Manifest text, the document it is read into, how each record type is written, and the writer of a document as text. Also the text of clone lists and `data.toml`, and the nesting guard for TOML that `toml_edit` parses. It takes text from its caller, touches no files, and prints nothing. |
 
 `batfiles-format` reads the text of a leaf or included manifest into a
 `Document`: its sections, records, and fields in the order they were written,
 each with its typed value, its comments and blank lines, and its place in the
-text. Both formats read into the same document: where they say the same thing,
-only the comments and places differ. A document knows nothing of what batfiles
-accepts, so it holds any manifest that parses, including one that validation
-refuses. `[data]` also keeps its original text, and cannot be edited.
-`data.toml` is read into a document too, in which every top-level key is data.
-So is a clone list, whose entries are native records with no section header or
-type.
+text. A document knows nothing of what batfiles accepts, so it holds any manifest
+that parses, including one that validation refuses. `[data]` also keeps its
+original text, and cannot be edited. `data.toml` is read into a document too, in
+which every top-level key is data. So is a clone list, whose entries are records
+with no section header or type.
 
-A native record gives its required fields without their names, and what quotes
-mean in a value depends on its field, so the native reader has to know each
-record type. `records.rs` describes them: the fields that have a position, in
+A record gives its required fields without their names, and what quotes mean in a
+value depends on its field, so the reader has to know each record type. `records.rs` describes them: the fields that have a position, in
 order, the attributes, and which are booleans, templates, or tables. A new field
 or type goes there as well as in the manifest types, and a test beside those
-types fails until the two agree. The reader applies the native format's quotes
-and escapes, and hands on each template as TOML would hold it. It parses every
-interpolation in the text for its end and its errors, but evaluates nothing.
+types fails until the two agree. The reader applies quotes and escapes, and hands on each template as its text. It
+parses every interpolation for its end and its errors, but evaluates nothing.
 
-`Document::write` writes a document as text in either format, for a width that it
-wraps to where it can. `write/canonical.rs` first settles what does not depend on
-syntax: one spelling for what has several, the order of a record's fields, and a
-place for each comment. The writers then only lay the result out, taking
-positions and quoting rules from `records.rs`. Text that is written, read, and
-written again does not change. A document that validation refuses can still be
-written in the format it was read from; a `WriteError` names the field that the
-other format has no way to say, or that [nests
-deeper](../variables.md#nesting-limit) than its reader allows.
+`Document::write` writes a document as text, for a width that it wraps to where
+it can, taking positions and quoting rules from `records.rs`. Text that is
+written, read, and written again does not change. Every manifest that was read
+can be written, including one that validation refuses. A `WriteError` names a
+field that was edited to hold what the syntax cannot say, or that [nests
+deeper](../variables.md#nesting-limit) than the reader allows.
 `Document::says_the_same_as` compares two documents without their places and
 comments, and `Document::comments` lists the comments for a comparison of their
 own. A caller checks a rewrite with these, so `write/same.rs` reads both
-documents as they are and names each pair of spellings that it takes as the same.
-It must not use the canonical form, or a mistake there would pass the check.
+documents as they are. It must share nothing with the writer, or a mistake there
+would pass the check.
 
 `Manifest::parse` builds the manifest's types from a document through serde and
 validates them. A refused value or a broken rule is reported by the
@@ -164,11 +157,9 @@ excerpt, and `Manifest::load_as` adds the file's path. `DataTable::parse` does
 the same for `data.toml`, and `MachineData::load` adds its path. The other TOML
 documents batfiles keeps on each machine stay with `filesystem/tomlfile.rs`.
 
-`manifest/file.rs` finds a directory's manifest and tells its format from its
-name, without reading it. A manifest keeps its format after it is read, because
-messages use it: errors display in TOML's terms, and `manifest/wording.rs` says
-them in the native format's where those differ. A hint names the file its reader
-should edit, which for an included record is often the leaf's.
+`manifest/file.rs` finds a directory's manifest without reading it. An error from
+serde names fields of the document, so `manifest/wording.rs` says it in terms of
+the records and attributes that the author wrote.
 
 The TOML parsers' limits on brackets and on the parts of one key do not bound the
 two together, so dotted keys within nested inline tables can overflow the stack.
@@ -213,7 +204,7 @@ command), and the shared `env`, `error`, `facts`, `location`, `output`,
 Code names follow these terms beside the user-facing ones:
 
 - **Action**: a configured operation, as a manifest declares it. The everyday
-  word, since users write `[[actions]]` and run `apply-action`.
+  word, since users write `[actions]` and run `apply-action`.
 - **Declaration**: an entry as a manifest writes it, before any run: an action,
   a remote, or a bootstrap candidate. Validation errors name one
   (`DeclarationName`).
@@ -407,10 +398,8 @@ and checks.
 
 ### Acceptance repositories
 
-Every manifest in `tests/fixtures` has a twin of the same name in
-`tests/fixtures-native`, in the native format. Tests check that both load as the
-same manifest, so change the two together. They, and every manifest in the
-documentation, are also checked to mean the same once written in either format.
+Every manifest in `tests/fixtures` and in the documentation is checked to mean the
+same, with the same comments, once it is read and written again.
 
 Two fixture repositories stand in for real dotfiles under rule 8. The personal
 one, `tests/fixtures/leaf`, holds symlinks, seeded copies, and a tree with files
@@ -449,7 +438,7 @@ no working container runtime reports that it did not run rather than failing.
 The Markdown book and its link check run under `task docs:check`, part of
 `task ci`, through `dist/docs.sh` and the pinned mdBook and lychee. The
 `tests/dist` suite exercises the checks' failure cases with small fixtures. The
-CLI documentation tests read TOML examples directly from the guides, failing
+CLI documentation tests read examples directly from the guides, failing
 when a guide's examples are added or removed, and run them through the binary
 on isolated roots. The Pages assembler's tests use generated page fixtures, not
 a real book; they cover complete publication, invalid links, project prefixes,

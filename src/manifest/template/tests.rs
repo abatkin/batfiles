@@ -20,7 +20,7 @@ fn vars(bindings: &[(&str, &str)]) -> Rc<VarScope> {
         })
         .collect();
     VarScope::layered(
-        crate::vars::scope::ManifestVars::leaf(manifest),
+        Some(manifest),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
@@ -229,7 +229,7 @@ fn a_contributed_template_reads_env_only_with_permission() {
             "{source}: {message}"
         );
         assert!(
-            message.contains("`[remotes.corporate]` sets `allow-env-templates = true`"),
+            message.contains("the leaf's `corporate` remote sets `allow-env-templates=true`"),
             "{source}: {message}"
         );
         assert!(!message.contains("hunter2"), "{source}: {message}");

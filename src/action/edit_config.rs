@@ -7,7 +7,7 @@ mod json;
 mod toml;
 mod yaml;
 
-use std::borrow::Cow;
+use std::fmt;
 
 use self::document::{Change, Document};
 use crate::error::Error;
@@ -16,7 +16,6 @@ use crate::manifest::actions::EditConfigAction;
 use crate::manifest::assignment::{AssignmentSource, ConfigFormat, ConfigPath};
 use crate::manifest::check::ValueRule;
 use crate::manifest::data::DataValue;
-use crate::manifest::file::ManifestFormat;
 use crate::manifest::template::Resolver;
 use crate::run::context::RunContext;
 
@@ -24,7 +23,6 @@ use crate::run::context::RunContext;
 /// and read back, before anything is written.
 pub(super) fn edit_config(
     action: &EditConfigAction,
-    declared_in: ManifestFormat,
     fields: &Resolver<'_, '_>,
     context: &RunContext,
 ) -> Result<SeedOutcome, Error> {
@@ -32,7 +30,6 @@ pub(super) fn edit_config(
     let refused = |refusal| Error::Edit {
         path: dest.clone(),
         refusal: Box::new(refusal),
-        manifest: declared_in,
     };
     let format = action
         .format
@@ -52,23 +49,12 @@ pub(super) fn edit_config(
             if present && !seeding.refresh_content {
                 continue;
             }
-            let source = assignment
-                .source()
-                .expect("a validated assignment has one source");
-            // A native assignment has no field names: its author knows it by its key.
-            let named = |field: &'static str| match declared_in {
-                ManifestFormat::Native => {
-                    Cow::Owned(format!("`{}`", path.written_in(ManifestFormat::Native)))
-                }
-                ManifestFormat::Toml => Cow::Borrowed(field),
-            };
-            let value = match source {
+            let named = || format!("`{path}`");
+            let value = match &assignment.source {
                 AssignmentSource::Value(value) => value.clone(),
-                AssignmentSource::Expression(expression) => {
-                    fields.value(named("expression"), expression)?
-                }
+                AssignmentSource::Expression(expression) => fields.value(named(), expression)?,
                 AssignmentSource::Template(template) => {
-                    let text = fields.field(named("template"), template, ValueRule::Text)?;
+                    let text = fields.field(named(), template, ValueRule::Text)?;
                     DataValue::String(text.into_owned())
                 }
             };
@@ -91,7 +77,6 @@ pub(super) fn edit_config(
             false => "would assign",
         };
         for path in assigned {
-            let path = path.written_in(declared_in);
             context.reporter().detail(1, &format!("{verb} {path}"));
         }
     }
@@ -141,17 +126,16 @@ pub(crate) enum EditError {
     NotIsolated,
 }
 
-impl EditError {
-    /// The refusal, to follow "cannot edit <path>: ", naming paths and fields as a manifest in
-    /// `manifest` writes them.
-    pub fn message(&self, manifest: ManifestFormat) -> String {
-        let shown = |path: &ConfigPath| path.written_in(manifest);
+/// The refusal, to follow "cannot edit <path>: ".
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::FormatUnknown => "its name does not end in `.json`, `.jsonc`, `.toml`, `.yaml`, \
-                 or `.yml`; name its format with `format`"
-                .to_owned(),
+            Self::FormatUnknown => f.write_str(
+                "its name does not end in `.json`, `.jsonc`, `.toml`, `.yaml`, or `.yml`; name \
+                 its format with `format`",
+            ),
             Self::NotText { offset } => {
-                format!("it is not UTF-8 text, from byte offset {offset}")
+                write!(f, "it is not UTF-8 text, from byte offset {offset}")
             }
             Self::Malformed {
                 format,
@@ -159,40 +143,38 @@ impl EditError {
                 column,
                 comments,
             } => {
-                let remedy = match (comments, manifest) {
-                    (false, _) => String::new(),
-                    (true, ManifestFormat::Native) => jsonc_remedy("format=jsonc"),
-                    (true, ManifestFormat::Toml) => jsonc_remedy("format = \"jsonc\""),
-                };
-                format!("it is not valid {format} at line {line}, column {column}{remedy}")
+                write!(
+                    f,
+                    "it is not valid {format} at line {line}, column {column}"
+                )?;
+                match comments {
+                    true => f.write_str(
+                        "; for a file with comments or trailing commas, set `format=jsonc`",
+                    ),
+                    false => Ok(()),
+                }
             }
-            Self::Unsupported { what, line } => {
-                format!("it has {what} at line {line}, which `edit-config` does not edit around")
+            Self::Unsupported { what, line } => write!(
+                f,
+                "it has {what} at line {line}, which `edit-config` does not edit around"
+            ),
+            Self::RootNotAnObject => f.write_str("it does not hold an object at its top level"),
+            Self::NotAnObject { path, at } => {
+                write!(f, "`{path}` leads through `{at}`, which is not an object")
             }
-            Self::RootNotAnObject => "it does not hold an object at its top level".to_owned(),
-            Self::NotAnObject { path, at } => format!(
-                "`{}` leads through `{}`, which is not an object",
-                shown(path),
-                shown(at)
+            Self::RepeatedKey { path, at } => write!(
+                f,
+                "it writes the key `{at}` more than once, so what `{path}` names is ambiguous"
             ),
-            Self::RepeatedKey { path, at } => format!(
-                "it writes the key `{}` more than once, so what `{}` names is ambiguous",
-                shown(at),
-                shown(path)
+            Self::KeyNotAString { at } => write!(
+                f,
+                "it writes the key `{at}` unquoted, which YAML does not read as a string"
             ),
-            Self::KeyNotAString { at } => format!(
-                "it writes the key `{}` unquoted, which YAML does not read as a string",
-                shown(at)
+            Self::NotSeparable { path, why } => write!(
+                f,
+                "`{path}` cannot be assigned without rewriting other settings: {why}"
             ),
-            Self::NotSeparable { path, why } => format!(
-                "`{}` cannot be assigned without rewriting other settings: {why}",
-                shown(path)
-            ),
-            Self::NotIsolated => "the edit would change more than the assigned values".to_owned(),
+            Self::NotIsolated => f.write_str("the edit would change more than the assigned values"),
         }
     }
-}
-
-fn jsonc_remedy(setting: &str) -> String {
-    format!("; for a file with comments or trailing commas, set `{setting}`")
 }

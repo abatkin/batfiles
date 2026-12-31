@@ -9,11 +9,7 @@ use crate::support::*;
 /// needs after it.
 fn declaring(origin: &BareRepo, rest: &str) -> String {
     format!(
-        r#"[remotes.core]
-type = "git"
-url = "{}"
-
-{rest}"#,
+        "[remotes]\ncore: git {}\n\n{rest}",
         display(&origin.origin())
     )
 }
@@ -76,11 +72,7 @@ fn a_declared_ref_is_what_the_materialization_follows() {
     origin.publish_on("topic", "TOPIC.md", "on the branch\n", "topic work");
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.core]
-type = "git"
-url = "{}"
-ref = "topic"
-"#,
+        "[remotes]\ncore: git {} ref=topic\n",
         display(&origin.origin())
     ));
 
@@ -117,13 +109,8 @@ fn a_materialization_is_named_and_reported_before_the_first_action() {
 fn a_remote_that_cannot_be_materialized_stops_the_run() {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.core]
-type = "git"
-url = "{}"
-
-{}"#,
-        written(&tree.path("nowhere.git")),
-        one_create_dir("~/.cache/zsh")
+        "[remotes]\ncore: git {}\n\n[actions]\ncreate-dir ~/.cache/zsh\n",
+        written(&tree.path("nowhere.git"))
     ));
 
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
@@ -145,11 +132,7 @@ fn an_apply_command_materializes_nothing() {
     let tree = Tree::new();
     tree.write_manifest(&declaring(
         &origin,
-        r#"[[actions]]
-type = "create-dir"
-id = "cache"
-dest = "~/.cache/zsh"
-"#,
+        "[actions]\ncache: create-dir ~/.cache/zsh\n",
     ));
 
     tree.batfiles()
@@ -160,7 +143,7 @@ dest = "~/.cache/zsh"
     assert!(tree.home(".cache/zsh").is_dir(), "the action did not run");
     assert_eq!(
         entries(&tree.path("repo")),
-        ["batfiles.toml"],
+        ["batfiles.conf"],
         "an apply command materialized a remote"
     );
 }
@@ -168,9 +151,8 @@ dest = "~/.cache/zsh"
 #[test]
 fn a_url_is_whatever_git_accepts_but_never_nothing() {
     let stderr = rejected(
-        r#"[remotes.core]
-type = "git"
-url = ""
+        r#"[remotes]
+core: git ""
 "#,
     );
     assert!(
@@ -183,10 +165,8 @@ url = ""
 #[test]
 fn a_ref_written_with_nothing_in_it_is_refused() {
     let stderr = rejected(
-        r#"[remotes.core]
-type = "git"
-url = "https://e.example/a.git"
-ref = ""
+        r#"[remotes]
+core: git https://e.example/a.git ref=""
 "#,
     );
     assert!(stderr.contains("remote `core`"), "{stderr}");
@@ -195,14 +175,7 @@ ref = ""
 
 #[test]
 fn a_remote_writes_one_condition_or_none() {
-    let stderr = rejected(
-        r#"[remotes.core]
-type = "git"
-url = "https://e.example/a.git"
-when = "work"
-unless = "gui"
-"#,
-    );
+    let stderr = rejected("[remotes]\ncore: git https://e.example/a.git when=work unless=gui\n");
     assert!(stderr.contains("remote `core`"), "{stderr}");
     assert!(
         stderr.contains("writes both `when` and `unless`"),
@@ -213,10 +186,8 @@ unless = "gui"
 #[test]
 fn a_remotes_condition_is_parsed_where_the_manifest_is_read() {
     let stderr = rejected(
-        r#"[remotes.core]
-type = "git"
-url = "https://e.example/a.git"
-when = "work &&"
+        r#"[remotes]
+core: git https://e.example/a.git when="work &&"
 "#,
     );
     assert!(stderr.contains("not a valid condition"), "{stderr}");
@@ -234,12 +205,7 @@ fn conditioned(
     rest: &str,
 ) -> String {
     format!(
-        r#"{vars}[remotes.core]
-type = "git"
-url = "{}"
-{spelling} = "{condition}"
-
-{rest}"#,
+        "{vars}[remotes]\ncore: git {} {spelling}=\"{condition}\"\n\n{rest}",
         display(&origin.origin())
     )
 }
@@ -252,7 +218,7 @@ fn a_remote_whose_condition_closes_is_not_materialized() {
         &origin,
         "when",
         "work",
-        "[vars]\nwork = \"false\"\n\n",
+        "[vars]\nwork: false\n",
         &one_create_dir("~/.cache/zsh"),
     ));
 
@@ -260,7 +226,7 @@ fn a_remote_whose_condition_closes_is_not_materialized() {
 
     assert_eq!(
         entries(&tree.path("repo")),
-        ["batfiles.toml"],
+        ["batfiles.conf"],
         "an excluded remote was brought down anyway"
     );
     assert!(tree.home(".cache/zsh").is_dir(), "the run stopped");
@@ -279,7 +245,7 @@ fn an_excluded_remote_says_nothing_without_detail() {
         &origin,
         "when",
         "work",
-        "[vars]\nwork = \"false\"\n\n",
+        "[vars]\nwork: false\n",
         "",
     ));
 
@@ -297,18 +263,18 @@ fn unless_decides_a_remote_the_other_way_round() {
         &origin,
         "unless",
         "work",
-        "[vars]\nwork = \"true\"\n\n",
+        "[vars]\nwork: true\n",
         "",
     ));
     closed.batfiles().arg("sync").assert().success();
-    assert_eq!(entries(&closed.path("repo")), ["batfiles.toml"]);
+    assert_eq!(entries(&closed.path("repo")), ["batfiles.conf"]);
 
     let open = Tree::new();
     open.write_manifest(&conditioned(
         &origin,
         "unless",
         "work",
-        "[vars]\nwork = \"false\"\n\n",
+        "[vars]\nwork: false\n",
         "",
     ));
     open.batfiles().arg("sync").assert().success();
@@ -332,7 +298,7 @@ fn a_remotes_condition_that_cannot_be_decided_closes_it_and_warns() {
 
     assert_eq!(
         entries(&tree.path("repo")),
-        ["batfiles.toml"],
+        ["batfiles.conf"],
         "a remote batfiles could not decide about was cloned"
     );
     assert!(
@@ -353,7 +319,7 @@ fn a_condition_flipped_on_the_command_line_decides_the_remote() {
         &origin,
         "when",
         "work",
-        "[vars]\nwork = \"false\"\n\n",
+        "[vars]\nwork: false\n",
         "",
     ));
 
@@ -367,19 +333,16 @@ fn a_condition_flipped_on_the_command_line_decides_the_remote() {
 
 #[test]
 fn a_git_remote_is_closed_over_the_fields_it_accepts() {
-    for (document, unknown) in [
-        ("branch = \"main\"\n", "branch"),
-        // A field belonging to a remote type that is not this one.
-        ("archive-root = \"*\"\n", "archive-root"),
+    for (attribute, unknown) in [
+        ("branch=main", "branch"),
+        // One belonging to a remote type that is not this one.
+        ("archive-root=*", "archive-root"),
     ] {
         let stderr = rejected(&format!(
-            r#"[remotes.core]
-type = "git"
-url = "https://e.example/a.git"
-{document}"#
+            "[remotes]\ncore: git https://e.example/a.git {attribute}\n"
         ));
         assert!(
-            stderr.contains(&format!("unknown field `{unknown}`")),
+            stderr.contains(&format!("unknown attribute `{unknown}`")),
             "`{unknown}` was accepted:\n{stderr}"
         );
     }
@@ -388,14 +351,7 @@ url = "https://e.example/a.git"
 #[test]
 fn two_remote_keys_may_not_differ_only_in_case() {
     let stderr = rejected(
-        r#"[remotes.core]
-type = "git"
-url = "https://e.example/a.git"
-
-[remotes.Core]
-type = "git"
-url = "https://e.example/b.git"
-"#,
+        "[remotes]\ncore: git https://e.example/a.git\nCore: git https://e.example/b.git\n",
     );
     assert!(
         stderr.contains("`core`") && stderr.contains("`Core`"),
@@ -406,13 +362,8 @@ url = "https://e.example/b.git"
 
 #[test]
 fn a_remote_key_is_an_id() {
-    for key in ["\"core.extra\"", "_hidden", "\"two words\""] {
-        let stderr = rejected(&format!(
-            r#"[remotes.{key}]
-type = "git"
-url = "https://e.example/a.git"
-"#
-        ));
+    for key in ["core.extra", "_hidden"] {
+        let stderr = rejected(&format!("[remotes]\n{key}: git https://e.example/a.git\n"));
         assert!(
             stderr.contains("is not a valid ID"),
             "`{key}` was accepted:\n{stderr}"
@@ -422,7 +373,7 @@ url = "https://e.example/a.git"
 
 #[test]
 fn a_remote_needs_a_type_to_be_one() {
-    let stderr = rejected("[remotes.core]\nurl = \"https://e.example/a.git\"\n");
+    let stderr = rejected("[remotes]\ncore: https://e.example/a.git\n");
     assert!(stderr.contains("type"), "{stderr}");
 }
 
@@ -466,11 +417,7 @@ fn both_spellings_of_a_reference_reach_the_same_file() {
     let tree = Tree::new();
     tree.write_manifest(&declaring(
         &origin,
-        r#"[[actions]]
-type = "symlink"
-source = { remote = "core", path = "files/zshrc" }
-dest = "~/.zshrc"
-"#,
+        "[actions]\nsymlink @core/files/zshrc ~/.zshrc\n",
     ));
 
     tree.batfiles().arg("sync").assert().success();
@@ -531,11 +478,7 @@ fn a_clone_list_may_live_in_a_materialization() {
     let tree = Tree::new();
     tree.write_manifest(&declaring(
         &origin,
-        r#"[[actions]]
-type = "git-clone-list"
-source = "@core/plugins.txt"
-dest-dir = "~/.plugins"
-"#,
+        "[actions]\ngit-clone-list @core/plugins.txt ~/.plugins\n",
     ));
 
     tree.batfiles().arg("sync").assert().success();
@@ -557,11 +500,7 @@ fn a_list_held_by_a_remote_is_named_the_way_the_manifest_wrote_it() {
     );
     tree.write_manifest(&declaring(
         &origin,
-        r#"[[actions]]
-type = "git-clone-list"
-source = "@core/plugins.txt"
-dest-dir = "~/.plugins"
-"#,
+        "[actions]\ngit-clone-list @core/plugins.txt ~/.plugins\n",
     ));
 
     let assertion = tree.batfiles().arg("sync").assert().success();
@@ -576,7 +515,7 @@ dest-dir = "~/.plugins"
 #[test]
 fn a_source_naming_an_undeclared_remote_is_refused_when_the_manifest_is_read() {
     let stderr = rejected(&one_symlink("@work/zshrc", "~/.zshrc"));
-    for expected in ["@work/zshrc", "does not declare", "[remotes.work]"] {
+    for expected in ["@work/zshrc", "does not declare", "`work: git <url>`"] {
         assert!(stderr.contains(expected), "no `{expected}` in:\n{stderr}");
     }
 }
@@ -587,12 +526,7 @@ fn a_source_in_a_remote_this_machine_has_not_cloned_says_to_sync() {
     let tree = Tree::new();
     tree.write_manifest(&declaring(
         &origin,
-        r#"[[actions]]
-type = "copy"
-id = "gitconfig"
-source = "@core/seed/gitconfig"
-dest = "~/.gitconfig"
-"#,
+        "[actions]\ngitconfig: copy @core/seed/gitconfig ~/.gitconfig\n",
     ));
 
     let assertion = tree
@@ -620,7 +554,7 @@ fn a_source_in_a_remote_this_machine_excludes_is_refused_by_name() {
         &origin,
         "when",
         "work",
-        "[vars]\nwork = \"false\"\n\n",
+        "[vars]\nwork: false\n",
         &one_copy("@core/seed/gitconfig", "~/.gitconfig"),
     ));
 
@@ -647,7 +581,7 @@ fn a_materialization_left_by_an_earlier_run_is_kept_and_not_read() {
         &origin,
         "when",
         "work",
-        "[vars]\nwork = \"false\"\n\n",
+        "[vars]\nwork: false\n",
         &one_copy("@core/seed/gitconfig", "~/.gitconfig"),
     ));
 
@@ -809,7 +743,7 @@ fn an_excluded_remote_is_passed_over_in_both_modes() {
             &origin,
             "when",
             "work",
-            "[vars]\nwork = \"false\"\n\n",
+            "[vars]\nwork: false\n",
             &one_create_dir("~/.cache/zsh"),
         ));
 
@@ -822,7 +756,7 @@ fn an_excluded_remote_is_passed_over_in_both_modes() {
         );
         assert_eq!(
             entries(&tree.path("repo")),
-            ["batfiles.toml"],
+            ["batfiles.conf"],
             "{arguments:?} brought an excluded remote down"
         );
     }
@@ -836,7 +770,7 @@ fn a_dry_run_reads_no_more_of_an_excluded_remote_than_a_real_run_does() {
         &origin,
         "when",
         "work",
-        "[vars]\nwork = \"false\"\n\n",
+        "[vars]\nwork: false\n",
         &one_copy("@core/seed/gitconfig", "~/.gitconfig"),
     ));
     tree.batfiles()

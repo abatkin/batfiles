@@ -15,7 +15,7 @@ fn vars(bindings: &[(&str, &str)]) -> Rc<VarScope> {
         })
         .collect();
     VarScope::layered(
-        crate::vars::scope::ManifestVars::leaf(manifest),
+        Some(manifest),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
@@ -130,7 +130,7 @@ fn a_bare_identifier_nothing_declares_is_an_error() {
         failure("undeclared", &bindings),
         EvalError::Undeclared {
             name: "undeclared".to_owned(),
-            leaf: Some(ManifestFormat::Toml),
+            leaf: true,
         }
     );
 }
@@ -194,7 +194,7 @@ fn the_vars_namespace_reads_the_layers_rather_than_a_copy_of_them() {
         "emacs".to_owned(),
     )];
     let vars = VarScope::layered(
-        crate::vars::scope::ManifestVars::leaf(manifest),
+        Some(manifest),
         BTreeMap::new(),
         BTreeMap::new(),
         &command_line,
@@ -404,7 +404,7 @@ fn an_undeclared_identifier_names_all_three_fixes() {
         line.contains(&quoted_value("work && facts.os == 'macos'")),
         "{line}"
     );
-    assert!(line.contains("`work = \"false\"`"), "{line}");
+    assert!(line.contains("`work: false`"), "{line}");
     assert!(line.contains("`batfiles vars set work <value>`"), "{line}");
     assert!(line.contains("`vars.work`"), "{line}");
 }

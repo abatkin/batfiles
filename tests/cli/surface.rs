@@ -146,7 +146,7 @@ fn an_invalid_var_key_fails_before_any_file_is_read() {
         assert!(stderr.contains(expected), "no `{expected}` in:\n{stderr}");
     }
     assert!(
-        !stderr.contains("batfiles.toml"),
+        !stderr.contains("batfiles.conf"),
         "the manifest was read after all:\n{stderr}"
     );
 }
@@ -157,7 +157,7 @@ fn the_same_run_without_the_var_does_read_the_repository() {
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
     let stderr = stderr_of(&assertion);
     assert!(
-        stderr.contains("batfiles.toml"),
+        stderr.contains("batfiles.conf"),
         "unexpected stderr:\n{stderr}"
     );
 }

@@ -1,11 +1,12 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use batfiles_format::{Content, Format, Line, Table, Value};
+use batfiles_format::{Content, Line, Value};
 
 use super::*;
 
-mod native;
+mod records;
+mod rewriting;
 
 /// The path spelled `a.b.0.c`, where a number is an index.
 fn path(written: &str) -> FieldPath {
@@ -18,58 +19,61 @@ fn path(written: &str) -> FieldPath {
 }
 
 fn document(text: &str) -> Document {
-    Document::from_toml(text).unwrap_or_else(|error| panic!("{}\n{text}", error.message))
+    Document::from_manifest(text)
+        .unwrap_or_else(|error| panic!("{} at {:?}\n{text}", error.message, error.span))
 }
 
-/// What `document` declares, for comparison. It is taken as TOML whatever it was read from, since
-/// the format changes only messages.
+/// What `document` declares, for comparison, or what it is refused with.
+fn declaration(document: &Document) -> Result<String, String> {
+    let fields: ManifestFields = document.read().map_err(|error| error.to_string())?;
+    match Manifest::from_fields(fields, ReadAs::Leaf) {
+        Ok(manifest) => Ok(format!("{manifest:#?}")),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// What `document` declares, or none if it is refused.
+fn declared(document: &Document) -> Option<String> {
+    declaration(document).ok()
+}
+
+/// What a valid `document` declares.
 fn built(document: &Document) -> String {
-    match Manifest::from_document(document, ManifestFormat::Toml, ReadAs::Leaf) {
-        Ok(manifest) => format!("{manifest:#?}"),
-        Err(Refusal::Schema(error)) => panic!("{error}"),
-        Err(Refusal::Invalid(error)) => panic!("{error}"),
-    }
+    declaration(document).unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// `document` as TOML.
 fn write(document: &Document) -> String {
-    match document.write(Format::Toml, 120) {
-        Ok(text) => text,
-        Err(error) => panic!("{error:?}"),
-    }
+    document
+        .write(120)
+        .unwrap_or_else(|error| panic!("{error:?}"))
 }
 
 const TWO_ACTIONS: &str = r##"# variables
 [vars]
-work = "false"
+work: false
 
 # data stays as written
 [data]
 tokens = [ 1,2 ]   # spaced
 
+[actions]
 # installs tools
-[[actions]] # first
-type = "run"
-id = "tools"
-# where they come from
-command = [
-  "mise", # the manager
-  # everything
-  "install",
-]
+tools: run
+  [
+    mise, # the manager
+    # everything
+    install,
+  ]
 
 # edits settings
-[[actions]]
-type = "edit-config"
-id = "editor"
-# the editor's own file
-dest = "~/.config/editor.json"
-trigger.after = ["tools"] # once they are there
-values = [
-  { path = ["theme"], value = "dark" },
+editor: edit-config
+  # the editor's own file
+  ~/.config/editor.json
+  trigger.after=tools {
+  theme = "dark"
   # who I am
-  { path = ["name"], template = "${work}" }, # a template
-]
+  name = "${work}" # a template
+}
 # the end
 "##;
 
@@ -90,82 +94,41 @@ fn an_edited_document_is_built_and_written_alike_and_keeps_its_comments() {
     assert_eq!(after, before.replace("${work}", "${work} again"));
     assert_eq!(built(&read), after);
 
-    // Everything but the edit, in the same order and beside the same records and fields.
-    assert_eq!(write(&read), written);
-    for comment in TWO_ACTIONS
-        .lines()
-        .filter_map(|line| line.find('#').map(|start| &line[start..]))
-    {
-        assert_eq!(written.matches(comment).count(), 1, "{comment}\n{written}");
-    }
-    for (path_of, above, beside) in [
-        (
-            "actions.0",
-            vec![Line::Blank, Line::Comment("# installs tools".to_owned())],
-            Some("# first"),
-        ),
-        (
-            "actions.0.command",
-            vec![Line::Comment("# where they come from".to_owned())],
-            None,
-        ),
-        (
-            "actions.1",
-            vec![Line::Blank, Line::Comment("# edits settings".to_owned())],
-            None,
-        ),
-        (
-            "actions.1.dest",
-            vec![Line::Comment("# the editor's own file".to_owned())],
-            None,
-        ),
-        (
-            "actions.1.values.1",
-            vec![Line::Comment("# who I am".to_owned())],
-            Some("# a template"),
-        ),
-    ] {
-        for document in [&document, &read] {
-            let mut document = document.clone();
-            let value = document.get_mut(&path(path_of)).expect(path_of);
-            assert_eq!(value.comments.above, above, "{path_of}");
-            assert_eq!(value.comments.beside.as_deref(), beside, "{path_of}");
-        }
-    }
-    assert!(written.contains("# data stays as written\n[data]\ntokens = [ 1,2 ]   # spaced\n"));
-}
-
-#[test]
-fn an_assignment_with_two_sources_is_kept_by_the_document_and_refused_by_the_manifest() {
-    let text = "[[actions]]\n\
-                type = \"edit-config\"\n\
-                dest = \"~/a.json\"\n\
-                values = [{ path = [\"a\"], value = 1, template = \"x\" }]\n";
-    let written = write(&document(text));
-    let read = document(&written);
-    assert_eq!(write(&read), written);
-    for (field, content) in [
-        ("value", Content::Integer(1)),
-        ("template", Content::String("x".to_owned())),
-    ] {
-        let mut read = read.clone();
-        let value = read.get_mut(&path("actions.0.values.0").key(field));
-        assert_eq!(value.expect(field).content, content);
-    }
     assert_eq!(
-        located(text),
-        "action 1: the assignment to `[\"a\"]` must have exactly one of `value`, `expression`, and \
-         `template`; it has `value` and `template` at 4:38 first 4:27"
+        written,
+        r##"# variables
+[vars]
+work: false
+
+# data stays as written
+[data]
+tokens = [ 1,2 ]   # spaced
+
+[actions]
+# installs tools
+tools: run [
+  mise, # the manager
+  # everything
+  install,
+]
+
+# edits settings
+# the editor's own file
+editor: edit-config ~/.config/editor.json trigger.after=tools {
+  theme = "dark"
+  # who I am
+  name = "${work} again" # a template
+}
+# the end
+"##
     );
-    let error =
-        Manifest::parse(&written, ManifestFormat::Toml, ReadAs::Leaf).expect_err("two sources");
-    assert!(error.to_string().contains("it has `value` and `template`"));
+    assert_eq!(write(&read), written);
 }
 
 /// Why `text` is refused as a leaf manifest, and where: `<message> at L:C`, then
 /// ` first L:C` for a conflict.
 fn located(text: &str) -> String {
-    let error = Manifest::parse(text, ManifestFormat::Toml, ReadAs::Leaf).expect_err(text);
+    let error = Manifest::parse(text, ReadAs::Leaf).expect_err(text);
     let shown = error.in_file(Path::new("m"));
     let (_, rest) = shown.split_once("at line ").expect("a place");
     let place = rest.split('\n').next().expect("a line");
@@ -203,20 +166,13 @@ fn refused_at_mark(text: &str, message: &str) {
     );
 }
 
-/// [`refused_at_mark`] for a second action of the type `kind` holding `fields`.
+/// [`refused_at_mark`] for `record` as the second action.
 #[track_caller]
-fn action_refused(kind: &str, fields: &str, message: &str) {
-    let (header, fields) = match fields.strip_prefix('!') {
-        Some(fields) => ("▶[[actions]]", fields),
-        None => ("[[actions]]", fields),
-    };
+fn action_refused(record: &str, message: &str) {
     refused_at_mark(
         &format!(
-            "[remotes.core]\ntype = \"git\"\nurl = \"u\"\n\
-             [remotes.file]\ntype = \"file\"\nurl = \"https://e.example\"\n\
-             [[actions]]\ntype = \"create-dir\"\nid = \"one\"\ndest = \"~/a\"\n\n\
-             {header}\ntype = \"{kind}\"\n{fields}\n\n\
-             [[actions]]\ntype = \"create-dir\"\nid = \"three\"\ndest = \"~/a\"\n"
+            "[remotes]\ncore: git u\nfile: file url=https://e.example\n\n\
+             [actions]\none: create-dir ~/a\n{record}\nthree: create-dir ~/a\n"
         ),
         message,
     );
@@ -224,283 +180,171 @@ fn action_refused(kind: &str, fields: &str, message: &str) {
 
 #[test]
 fn a_bad_action_field_is_located_at_its_value() {
-    for (kind, fields, message) in [
-        ("create-dir", "dest = ▶3", "expected a string"),
-        ("create-dir", "dest = ▶\"\"", "dest is empty"),
-        ("create-dir", "id = ▶\"a.b\"\ndest = \"~\"", "`a.b`"),
-        ("create-dir", "dest = \"~\"\nwhen = ▶\"a &&\"", "when"),
-        ("create-dir", "dest = \"~\"\n▶wehn = \"a\"", "unknown field"),
+    for (record, message) in [
+        ("- create-dir ▶[a]", "`dest` must be a string, not a list"),
+        ("- create-dir ▶''", "dest is empty"),
+        ("▶-a: create-dir ~", "`-a`"),
+        ("- create-dir ~ when=▶'a &&'", "when"),
+        ("- create-dir ~ ▶wehn=a", "unknown attribute `wehn`"),
         (
-            "create-dir",
-            "dest = \"~\"\n▷unless = \"a\"\n▶when = \"b\"",
+            "- create-dir ~ ▷group=a ▶group=b",
+            "`group` is written twice",
+        ),
+        (
+            "- create-dir ~ ▷unless=a ▶when=b",
             "both `when` and `unless`",
         ),
-        ("copy", "source = ▶\"../a\"\ndest = \"~/a\"", "outside"),
         (
-            "copy",
-            "source = { remote = \"core\", path = ▶\"../a\" }\ndest = \"~/a\"",
-            "outside",
+            "- create-dir ~ ▷unless=a\n  ▶when=b",
+            "both `when` and `unless`",
         ),
+        ("- copy ▶../a ~/a", "outside"),
+        ("- copy ▶@core/../a ~/a", "outside"),
+        ("- copy ▶@none/a ~/a", "does not declare"),
+        ("- copy a ~/a include=[a, ▶/b]", "starts with `/`"),
+        ("- symlink-dir a ~/a exclude=[a, ▶b/c]", "contains `/`"),
+        ("- symlink-dir a ~/a exclude=▶b/c", "contains `/`"),
+        ("- symlink-dir ▶@file ~/a", "single file"),
         (
-            "copy",
-            "source = { path = \"a\", remote = ▶\"none\" }\ndest = \"~/a\"",
-            "does not declare",
-        ),
-        (
-            "copy",
-            "source = ▶\"@none/a\"\ndest = \"~/a\"",
-            "does not declare",
-        ),
-        (
-            "copy",
-            "source = { remote = \"core\", ▶file = \"a\" }\ndest = \"~/a\"",
-            "unknown field `file`",
-        ),
-        (
-            "copy",
-            "source = ▶{ path = \"a\" }\ndest = \"~/a\"",
-            "missing field `remote`",
-        ),
-        (
-            "copy",
-            "source = \"a\"\ndest = \"~/a\"\ninclude = [\"a\", ▶\"/b\"]",
-            "starts with `/`",
-        ),
-        (
-            "symlink-dir",
-            "source-dir = \"a\"\ndest-dir = \"~/a\"\nexclude = [\"a\", ▶\"b/c\"]",
-            "contains `/`",
-        ),
-        (
-            "symlink-dir",
-            "source-dir = \"a\"\ndest-dir = \"~/a\"\nexclude = ▶\"b/c\"",
-            "contains `/`",
-        ),
-        (
-            "symlink-dir",
-            "source-dir = ▶\"@file\"\ndest-dir = \"~/a\"",
-            "single file",
-        ),
-        (
-            "fetch-archive",
-            "source = \"https://e.example\"\ndest = \"~/a\"\narchive-root = ▶\"/\"",
+            "- fetch-archive https://e.example ~/a archive-root=▶/",
             "archive-root",
         ),
-        ("run", "command = [\"a\", ▶\"${\"]", "command"),
-        ("run", "command = [\"a\", ▶2]", "expected a string"),
-        ("run", "command = ▶\"${\"", "command"),
-        ("run", "command = ▶[]", "nothing to run"),
         (
-            "run",
-            "command = \"a\"\nenv = { A = \"\", B = ▶\"${\" }",
-            "env",
+            "- fetch-file https://e.example/é ~/a executable=▶yes",
+            "must be `true` or `false`",
         ),
-        (
-            "run",
-            "command = \"a\"\nenv = { ▶\"A=\" = \"\" }",
-            "variable name",
-        ),
-        (
-            "run",
-            "command = \"a\"\ncommand-timeout = ▶\"0s\"",
-            "greater than zero",
-        ),
-        (
-            "run",
-            "command = \"a\"\ntrigger = ▶\"missing\"",
-            "cannot be `missing`",
-        ),
-        (
-            "run",
-            "command = \"a\"\ntrigger = ▶\"daily\"",
-            "not a trigger",
-        ),
-        (
-            "run",
-            "!command = \"a\"\ntrigger = \"once\"",
-            "needs an `id`",
-        ),
-        ("run", "!id = \"two\"", "missing field `command`"),
+        ("- run [a, \"▶${\"]", "unclosed interpolation"),
+        ("- run [a, ▶[b]]", "a list cannot hold another"),
+        ("- run \"▶${\"", "unclosed interpolation"),
+        ("- run ▶[]", "nothing to run"),
+        ("- run a env.A='' env.B=\"▶${\"", "unclosed interpolation"),
+        ("- run a env.▶'A='=x", "variable name"),
+        ("- run a command-timeout=▶0s", "greater than zero"),
+        ("- run a trigger=▶missing", "cannot be `missing`"),
+        ("- run a trigger=▶daily", "must be one of `trigger=always`"),
+        ("▶- run a trigger=once", "needs an ID"),
+        ("▶two: run", "`command` is missing"),
+        ("- ▶ran a", "`ran`"),
+        ("▶two:", "type"),
+        ("▷two: run a\n▶two: run b", "`two`"),
     ] {
-        action_refused(kind, fields, message);
+        action_refused(record, message);
     }
-    refused_at_mark("[[actions]]\ntype = ▶\"ran\"\n", "unknown variant `ran`");
-    refused_at_mark("▶[[actions]]\nid = \"a\"\n", "missing field `type`");
-    refused_at_mark("actions = [▶{ id = \"a\" }]\n", "missing field `type`");
 }
 
 #[test]
 fn a_bad_trigger_is_located_at_the_target_or_field() {
     for (trigger, message) in [
-        ("trigger.after = [\"one\", ▶\"-\"]", "`after` target `-`"),
-        ("trigger.after = ▶\"-\"", "`after` target `-`"),
-        ("trigger.after = [\"one\", ▶\"three\"]", "is action 3"),
-        ("trigger.after = [\"one\", ▶\"two\"]", "the action itself"),
-        ("trigger = { after = [\"one\", ▶\"four\"] }", "no action"),
-        ("trigger = { after = ▶\"four\" }", "no action"),
-        (
-            "trigger.after = [\"@core\", ▶\"@none\"]",
-            "`[remotes.none]`",
-        ),
-        ("trigger = { after = ▶[] }", "follows nothing"),
-        ("trigger = { every = ▶\"soon\" }", "not a valid duration"),
-        (
-            "trigger = { ▷every = \"1h\", ▶after = \"one\" }",
-            "not both",
-        ),
-        (
-            "trigger = { ▷after = \"one\", ▶every = \"1h\" }",
-            "not both",
-        ),
-        ("trigger = ▶{}", "writes `every` or `after`"),
+        ("trigger.after=[one, ▶-]", "`after` target `-`"),
+        ("trigger.after=▶-", "`after` target `-`"),
+        ("trigger.after=[one, ▶three]", "is action 3"),
+        ("trigger.after=[one, ▶two]", "the action itself"),
+        ("trigger.after=[one, ▶four]", "no action"),
+        ("trigger.after=▶four", "no action"),
+        ("\n  trigger.after=[one,\n    ▶four]", "no action"),
+        ("trigger.after=[@core, ▶@none]", "`none: git <url>`"),
+        ("trigger.after=▶[]", "follows nothing"),
+        ("trigger.every=▶soon", "not a valid duration"),
+        ("trigger.▷every=1h trigger.▶after=one", "not both"),
+        ("trigger.▷after=one trigger.▶every=1h", "not both"),
     ] {
-        let fields = format!("id = \"two\"\ncommand = \"true\"\n{trigger}");
-        action_refused("run", &fields, message);
+        action_refused(&format!("two: run true {trigger}"), message);
     }
 }
 
 #[test]
 fn a_bad_assignment_is_located_inside_its_action() {
-    for (values, message) in [
-        ("values = ▶[]", "`values` is empty"),
-        ("values = [▶{ path = [\"a\"] }]", "none of them"),
-        ("values = [{ path = ▶[], value = 1 }]", "is empty"),
-        (
-            "values = [{ path = [\"a\", ▶1], value = 1 }]",
-            "expected a string",
-        ),
-        (
-            "values = [{ path = [\"a\"], ▷template = \"\", ▶value = 1, expression = \"1\" }]",
-            "`value` and `expression` and `template`",
-        ),
-        (
-            "values = [{ path = [\"a\"], value = 1 }, { path = [\"b\"], template = ▶\"${\" }]",
-            "template",
-        ),
-        (
-            "values = [{ path = [\"a\"], value = 1 }, { path = [\"b\"], expression = ▶\"1 +\" }]",
-            "expression",
-        ),
-        (
-            "values = [{ path = ▷[\"a\"], value = 1 }, { path = ▶[\"a\"], value = 2 }]",
-            "more than once",
-        ),
-        (
-            "values = [{ path = ▷[\"a\", \"b\"], value = 1 }, { path = ▶[\"a\"], value = 2 }]",
-            "which is inside it",
-        ),
-        (
-            "values = [{ path = [\"a\"], value = { b = [1, ▶nan] } }]",
-            "`value.b[1]` holds NaN",
-        ),
-        (
-            "[[actions.values]]\npath = [\"a\"]\nvalue = 1\n▶[[actions.values]]\nvalue = 1",
-            "missing field `path`",
-        ),
+    for (lines, message) in [
+        ("  k = 1\n  ▶k", "expected `key = value`"),
+        ("  k = 1\n  j = \"▶${\"", "unclosed interpolation"),
+        ("  k = 1\n  j = ${1 +▶}", "expected an expression"),
+        ("  k = 1\n  j = [1, ▶nan]", "`j[1]` holds NaN"),
+        ("  k = { b = [1, ▶nan] }", "`k.b[1]` holds NaN"),
+        ("  ▷k = 1\n  ▶k = 2", "`k` more than once"),
+        ("  ▷k.a = 1\n  k.b = 1\n  ▶k = {}", "which is inside it"),
     ] {
-        action_refused(
-            "edit-config",
-            &format!("dest = \"~/a.json\"\n{values}"),
-            message,
-        );
+        action_refused(&format!("- edit-config ~/a.json {{\n{lines}\n}}"), message);
     }
-    action_refused(
-        "edit-config",
-        "values = []\ndest = ▶\"~/a.ini\"",
-        "does not end in",
-    );
+    action_refused("- edit-config ~/a.json ▶{\n}", "the block is empty");
+    action_refused("- edit-config ▶~/a.ini {\n  k = 1\n}", "does not end in");
 }
 
 #[test]
 fn a_bad_inclusion_is_located_at_the_filter_or_override() {
     for (fields, message) in [
-        ("remote = ▶\"none\"", "not declared"),
-        ("remote = ▶\"file\"", "is of type `file`"),
+        ("▶none", "not declared"),
+        ("▶file", "is of type `file`"),
         (
-            "remote = \"core\"\n▷exclude-groups = []\n▶install-groups = []",
-            "writes both `install-groups` and `exclude-groups`",
+            "core ▷exclude-groups=[] ▶install-groups=[]",
+            "both `install-groups` and `exclude-groups`",
         ),
-        (
-            "remote = \"core\"\ninstall-groups = [\"a\", ▶\"b c\"]",
-            "`b c`",
-        ),
-        (
-            "remote = \"core\"\nvars = { a = \"\", b = ▶\"${\" }",
-            "for `b`",
-        ),
-        ("remote = \"core\"\nvars = { ▶facts = \"\" }", "reserved"),
-        (
-            "remote = \"core\"\npass-data = [▷\"a\", \"b\", ▶\"a\"]",
-            "more than once",
-        ),
-        (
-            "remote = \"core\"\npass-data = [\"a\", ▷\"b\"]\ndata = { ▶b = 1 }",
-            "`data` also writes",
-        ),
-        (
-            "remote = \"core\"\n[actions.data]\na.b = ▶nan",
-            "`a.b` holds NaN",
-        ),
+        ("core install-groups=[a, ▶'b c']", "`b c`"),
+        ("core vars.a='' vars.b=\"▶${\"", "unclosed interpolation"),
+        ("core vars.▶facts=''", "reserved"),
+        ("core pass-data=[▷a, b, ▶a]", "more than once"),
+        ("core pass-data=[a, ▷b] data.▶b=1", "`data` also writes"),
+        ("core data.x=[1, ▶nan]", "data key `x[1]` holds NaN"),
     ] {
-        action_refused("include-remote", fields, message);
+        action_refused(&format!("- include-remote {fields}"), message);
     }
 }
 
 #[test]
 fn a_bad_section_entry_is_located_at_its_field() {
     for (text, message) in [
-        ("[remotes.a]\ntype = \"git\"\nurl = ▶\"\"\n", "url is empty"),
-        ("remotes.a = ▶{ type = \"git\" }\n", "missing field `url`"),
+        ("[remotes]\na: git ▶''\n", "url is empty"),
+        ("[remotes]\n▶a: git\n", "`url` is missing"),
+        ("[remotes]\n▷a: git u\n▶A: git u\n", "differ only in case"),
         (
-            "[remotes.▷a]\ntype = \"git\"\nurl = \"u\"\n[remotes.▶A]\ntype = \"git\"\nurl = \"u\"\n",
-            "differ only in case",
+            "[remotes]\n▷a: git u\n\n# again\n▶a: git y\n",
+            "already in `[remotes]`",
         ),
-        ("[remotes.▶\"a b\"]\ntype = \"git\"\nurl = \"u\"\n", "`a b`"),
+        ("[remotes]\n▶a: file\n", "neither `url` nor `release`"),
         (
-            "▶[remotes.a]\ntype = \"file\"\n",
-            "neither `url` nor `release`",
+            "[remotes]\na: file ▶release.tag=v1\n",
+            "`release.repo` is missing",
         ),
         (
-            "[remotes.a]\ntype = \"file\"\n▷release = \"a/b\"\n▶url = \"u\"\n",
+            "[remotes]\na: file ▷url=u ▶release=a/b\n",
             "both `url` and `release`",
         ),
+        ("[remotes]\na: file release=▶a\n", "OWNER/REPO"),
         (
-            "[remotes.a]\ntype = \"file\"\nrelease = ▶\"a\"\n",
-            "OWNER/REPO",
-        ),
-        (
-            "[remotes.a]\ntype = \"file\"\nrelease = { repo = \"a/b\", tag = ▶\"\" }\n",
+            "[remotes]\na: file release.repo=a/b release.tag=▶''\n",
             "tag is empty",
         ),
         (
-            "[remotes.a]\ntype = \"file\"\nrelease = { repo = \"a/b\", forge = ▶\"c\" }\n",
-            "`[forges.c]`",
+            "[remotes]\na: file release.repo=a/b release.forge=▶c\n",
+            "`[forges]`",
         ),
         (
-            "[remotes.a]\ntype = \"file\"\nrelease = { repo = \"a/b\", ▷libc = \"gnu\", ▶asset = \"c\" }\n",
+            "[remotes]\na: file release.repo=a/b release.▷libc=gnu release.▶asset=c\n",
             "`libc` and `asset`",
         ),
-        ("[forges.▶github]\norigin = \"\"\napi = \"\"\n", "built in"),
         (
-            "[forges.a]\norigin = \"https://a.example\"\napi = ▶\"ftp://a.example\"\n",
+            "[forges]\n▶github: https://a.example https://a.example\n",
+            "built in",
+        ),
+        (
+            "[forges]\na: https://a.example ▶ftp://a.example\n",
             "not an http",
         ),
         (
-            "[forges.a]\norigin = \"https://a.example\"\napi = ▶\"https://b.example\"\ncredentials = \"git\"\n",
+            "[forges]\na: https://a.example ▶https://b.example credentials=git\n",
             "elsewhere",
         ),
+        ("[default-disabled]\naction a\naction ▶b..c\n", "`b..c`"),
         (
-            "[default-disabled]\nactions = [\"a\", ▶\"b..c\"]\n",
-            "`b..c`",
-        ),
-        (
-            "[default-disabled]\ngroups = [\"a\", { id = \"b\", when = ▶\"(\" }]\n",
+            "[default-disabled]\ngroup a\ngroup b when=▶'('\n",
             "group `b`",
         ),
-        ("data = { a = [1, ▶2026-01-01] }\n", "`a[1]` holds a date"),
-        ("vars.a = \"\"\n▶actoins = []\n", "unknown field `actoins`"),
+        (
+            "[data]\na = 1\nb = [1, ▶2026-01-01]\n",
+            "`b[1]` holds a date",
+        ),
         ("[data]\n▷a = 1\n▶a = 2\n", "duplicate key"),
-        ("a = ▶\n", "string values must be quoted"),
+        ("[vars]\na: ''\n\n▶[actoins]\n", "actoins"),
+        ("[▷vars]\na: ''\n\n[▶vars]\n", "already a section"),
     ] {
         refused_at_mark(text, message);
     }
@@ -509,55 +353,51 @@ fn a_bad_section_entry_is_located_at_its_field() {
 #[test]
 fn a_bad_variable_is_located_in_its_case() {
     for (vars, message) in [
-        ("a = ▶3", "expected a string value"),
-        ("a = \"\"\nb = ▶\"${\"", "variable `b`"),
+        ("a: ▶[b]", "a variable holds one string"),
+        ("a: ''\nb: \"▶${\"", "unclosed interpolation"),
+        ("▶a: cache=1h", "needs a value, `command=`, or a block"),
+        ("a: b ▶cache=1h", "already has a value"),
+        ("a: command=b command-timeout=▶0s", "greater than zero"),
+        ("a: command=▶[]", "nothing to run"),
+        ("a: ▷cache=1h ▶{\n  b\n}", "beside a block of cases"),
+        ("a: ▶{\n}", "the block is empty"),
+        ("a: {\n  ▶b\n  c\n}", "case 1 has no `when`"),
         (
-            "a = ▶{ cache = \"1h\" }",
-            "needs `command`, or lists `cases`",
+            "a: {\n  b when=c\n  ▶when=d\n}",
+            "neither a value nor a `command=`",
         ),
+        ("a: {\n  b when=c\n  ▷d ▶cache=1h\n}", "beside a value"),
+        ("a: {\n  b when=c\n  \"▶${\"\n}", "unclosed interpolation"),
+        ("a: {\n  b when=c\n  d when=▶'('\n}", "case 2: when"),
         (
-            "a = { command = \"\", command-timeout = ▶\"0s\" }",
-            "greater than zero",
-        ),
-        ("a = { command = [\"\", ▶\"${\"] }", "command"),
-        (
-            "a = { ▷cache = \"1h\", ▶cases = [{ value = \"\" }] }",
-            "beside `cases`",
-        ),
-        ("a = { cases = ▶[] }", "`cases` is empty"),
-        (
-            "a = { cases = [▶{ value = \"\" }, { value = \"\" }] }",
-            "case 1 has no `when`",
-        ),
-        (
-            "a = { cases = [{ when = \"b\", value = \"\" }, ▶{ when = \"c\" }] }",
-            "case 2: a case needs",
-        ),
-        (
-            "[[vars.a.cases]]\nwhen = \"b\"\nvalue = \"\"\n▶[[vars.a.cases]]\nwhen = \"c\"",
-            "case 2: a case needs",
-        ),
-        (
-            "a = { cases = [{ when = \"b\", value = \"\" }, { ▷command = \"\", ▶value = \"\" }] }",
-            "beside `value`",
-        ),
-        (
-            "a = { cases = [{ when = \"b\", value = \"\" }, { value = ▶\"${\" }] }",
-            "case 2: value",
-        ),
-        (
-            "a = { cases = [{ when = \"b\", value = \"\" }, { when = ▶\"(\", value = \"\" }] }",
-            "case 2: when",
-        ),
-        (
-            "a = { cases = [{ command = \"\", cache = ▶\"XX\" }] }",
+            "a: {\n  command=b cache=▶XX\n}",
             "`XX` is not a valid duration",
         ),
-        (
-            "a = { cases = [{ value = \"\", ▶unless = \"\" }] }",
-            "unknown field `unless`",
-        ),
+        ("a: {\n  b ▶unless=c\n}", "a case takes no `unless`"),
     ] {
         refused_at_mark(&format!("[vars]\n{vars}\n"), message);
+    }
+}
+
+/// A placeholder that is only text is that text after the syntax's escapes.
+#[test]
+fn a_literal_placeholder_in_a_template_is_the_text_it_was_written_as() {
+    for (written, literal) in [
+        ("'${x}'", Some("${x}")),
+        ("\"$${x}\"", Some("${x}")),
+        ("$${x}", Some("${x}")),
+        ("'$${x}'", Some("$${x}")),
+        ("'${x'", Some("${x")),
+        ("'$$${'", Some("$$${")),
+        ("\"Sam's $${w}\"", Some("Sam's ${w}")),
+        ("\"$${x} ${y}\"", None),
+        ("${x}", None),
+    ] {
+        let manifest =
+            Manifest::parse(&format!("[vars]\na: {written}\n"), ReadAs::Leaf).expect(written);
+        let [VarSpec::Static(value)] = &manifest.vars.values().collect::<Vec<_>>()[..] else {
+            panic!("{written} is not a static value");
+        };
+        assert_eq!(value.literal(), literal, "{written}");
     }
 }

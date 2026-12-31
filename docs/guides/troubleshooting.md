@@ -66,7 +66,7 @@ never automatically deletes backups.
 The file's action has a [trigger](content.md#choose-when-a-file-is-checked) other
 than `missing`, or is an `edit-config` that assigns the setting you changed. Your
 version is in the backup beside the file. To keep local edits, change the value
-in the repository, or use `trigger = "missing"`.
+in the repository, or use `trigger=missing`.
 
 Actions with `once`, `every`, and `after` triggers also run again if
 [`runs.toml`](../state.md#runstoml-action-history) was deleted.
@@ -78,7 +78,7 @@ be sure of the result. The error names the line or setting:
 
 | Problem | What to do |
 | --- | --- |
-| A `.json` file has comments or trailing commas | Set `format = "jsonc"` on the action |
+| A `.json` file has comments or trailing commas | Set `format=jsonc` on the action |
 | The file is malformed or empty | Correct it, or restore a backup. An empty JSON file needs at least `{}`. |
 | The destination is a symlink | Name the file it leads to in `dest`, or remove the link |
 | Something on the way to the setting is not an object, such as `null` | Remove or correct it in the file |

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::env::Environment;
 use crate::error::Error;
 use crate::manifest::disabled::DisabledItems;
-use crate::manifest::file::ManifestFile;
+use crate::manifest::file;
 use crate::vars::data::MachineData;
 use crate::vars::dynamic::DynamicVarCache;
 use crate::vars::machine::MachineVars;
@@ -71,9 +71,9 @@ impl MachineRoots {
 }
 
 impl Roots {
-    /// The leaf repository's manifest file, which it must have exactly one of.
-    pub fn manifest_file(&self) -> Result<ManifestFile, Error> {
-        ManifestFile::require(&self.batfiles_repo)
+    /// The leaf repository's manifest file, which it must have.
+    pub fn manifest_file(&self) -> Result<PathBuf, Error> {
+        file::require(&self.batfiles_repo)
     }
 }
 
@@ -82,11 +82,10 @@ pub(crate) fn detect_os_home() -> Result<PathBuf, Error> {
     std::env::home_dir().ok_or(Error::HomeUnavailable)
 }
 
-/// Select the working directory when it contains a manifest. One in each format is an error
-/// rather than a reason to look elsewhere.
+/// Select the working directory when it contains a manifest.
 pub(crate) fn discover_working_repository() -> Result<Option<PathBuf>, Error> {
     let directory = std::env::current_dir().map_err(|source| Error::WorkingDirectory { source })?;
-    Ok(ManifestFile::find(&directory)?.map(|_| directory))
+    Ok(file::find(&directory)?.map(|_| directory))
 }
 
 /// Resolve config and cache roots without repository discovery. Consult the OS home only if an

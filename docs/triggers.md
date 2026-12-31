@@ -9,26 +9,22 @@ takes one for its command; [`copy`](actions/copy.md#copy),
 [`fetch-archive`](actions/fetch-archive.md#fetch-archive), the file actions
 below, take one for checking their destinations.
 
-```toml
-[[actions]]
-type = "fetch-file"
-id = "theme"
-source = "https://downloads.example.com/editor/theme.toml"
-dest = "~/.config/my-editor/theme.toml"
-trigger = { every = "24h" }
+```conf
+[actions]
+theme: fetch-file https://downloads.example.com/editor/theme.toml ~/.config/my-editor/theme.toml trigger.every=24h
 ```
 
 An action is [selected](cmdline.md#selecting-what-a-run-does) first, and then
 its trigger decides whether it is due:
 
-| `trigger` | The action is due when | Needs `id` |
+| Trigger | The action is due when | Needs `id` |
 | --- | --- | :---: |
-| `"missing"` | Every run that admits it, for vacant destinations only. The default for file actions but `edit-config`, and a load error on `run`. | no |
-| `"always"` | Every run that admits it. The default for `run` and `edit-config`. | no |
-| `"bootstrap"` | The run is [`clone`](commands/clone.md#clone) or [`sync --bootstrap`](commands/sync.md#sync) | no |
-| `"once"` | It has never [succeeded](#success) | yes |
-| `{ every = "24h" }` | It has never succeeded, or its last success is at least that old | yes |
-| `{ after = "mise" }`, `{ after = ["mise", "@tools"] }` | It has never succeeded, or a target it names [changed](#what-changed-means) since its last success | yes |
+| `trigger=missing` | Every run that admits it, for vacant destinations only. The default for file actions but `edit-config`, and a load error on `run`. | no |
+| `trigger=always` | Every run that admits it. The default for `run` and `edit-config`. | no |
+| `trigger=bootstrap` | The run is [`clone`](commands/clone.md#clone) or [`sync --bootstrap`](commands/sync.md#sync) | no |
+| `trigger=once` | It has never [succeeded](#success) | yes |
+| `trigger.every=24h` | It has never succeeded, or its last success is at least that old | yes |
+| `trigger.after=mise`, `trigger.after=[mise, @tools]` | It has never succeeded, or a target it names [changed](#what-changed-means) since its last success | yes |
 
 `once`, `every`, and `after` record each success in
 [`runs.toml`](state.md#runstoml-action-history), keyed by the action's
@@ -37,9 +33,8 @@ also needs its inclusion to have one, as in `corp.rebuild-cache`. A missing
 action `id` is a load error; a missing inclusion `id` fails the run that opens
 the inclusion, naming both.
 
-Any other trigger string, an empty `after` list, a table writing both or neither
-of `every` and `after`, or an invalid [duration](variables.md#duration-values)
-is a load error. A zero `every` behaves like `always` with a record kept.
+Any other trigger, an empty `after` list, both `every` and `after`, or an
+invalid [duration](variables.md#duration-values) is a load error. A zero `every` behaves like `always` with a record kept.
 
 A trigger that does not fire is not a failure. The action evaluates none of its
 [template fields](variables.md#when-a-template-is-evaluated), checks no source,
@@ -70,8 +65,8 @@ occupied one:
 same rule to each path it assigns: `missing` assigns the paths an existing file
 does not have, and any other trigger every path that differs.
 
-So `trigger = "always"` keeps a generated file current on every sync, and
-`trigger = "once"` installs a file that is not put back after you delete it.
+So `trigger=always` keeps a generated file current on every sync, and
+`trigger=once` installs a file that is not put back after you delete it.
 
 ## Commands that override a trigger
 
@@ -152,27 +147,14 @@ success, is one it has handled. So:
 
 `core` and `@core` ask different questions when both exist:
 
-```toml
-[remotes.core]
-type = "git"
-url = "https://git.example.com/dotfiles-core.git"
+```conf
+[remotes]
+core: git https://git.example.com/dotfiles-core.git
 
-[[actions]]
-type = "include-remote"
-id = "core"
-remote = "core"
-
-[[actions]]
-type = "run"
-id = "reload"
-command = "tmux source-file ~/.tmux.conf"
-trigger = { after = "core" }
-
-[[actions]]
-type = "run"
-id = "rebuild"
-command = ["make", "-C", "remotes/core"]
-trigger = { after = "@core" }
+[actions]
+core:    include-remote core
+reload:  run            "tmux source-file ~/.tmux.conf" trigger.after=core
+rebuild: run            [make, -C, remotes/core] trigger.after=@core
 ```
 
 `reload` runs when something the inclusion installed changed; `rebuild` when
@@ -182,26 +164,18 @@ Following a remote is what makes an upgrade run: a file remote fetched again
 for a new release changes the remote, while the symlink to it reports
 unchanged.
 
-```toml
+```conf
 [vars]
-mise_version = "2026.6.0"
+mise_version: 2026.6.0
 
-[remotes.mise]
-type = "file"
-url = "https://github.com/jdx/mise/releases/download/v${vars.mise_version}/mise-v${vars.mise_version}-${facts.os}-${facts.arch}"
-executable = true
+[remotes]
+mise: file
+  url=https://github.com/jdx/mise/releases/download/v${vars.mise_version}/mise-v${vars.mise_version}-${facts.os}-${facts.arch}
+  executable=true
 
-[[actions]]
-type = "symlink"
-id = "mise"
-source = "@mise"
-dest = "~/.local/bin/mise"
-
-[[actions]]
-type = "run"
-id = "mise-install"
-command = ["~/.local/bin/mise", "install"]
-trigger = { after = "@mise" }
+[actions]
+mise:         symlink @mise ~/.local/bin/mise
+mise-install: run     [~/.local/bin/mise, install] trigger.after=@mise
 ```
 
 ## Dry runs

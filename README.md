@@ -2,7 +2,7 @@
 
 A dotfiles manager built around plain files and explicit composition.
 
-Keep ordinary files in Git, declare where they belong in `batfiles.toml`, and
+Keep ordinary files in Git, declare where they belong in `batfiles.conf`, and
 run `batfiles sync`. Batfiles supports installation, repository composition,
 machine-specific configuration, bootstrap, and self-update. There is no hidden
 ownership database or per-repository install hook.
@@ -50,31 +50,20 @@ Start with `batfiles init` in an empty directory, or explore
 [Another](https://github.com/batfiles-samples/coding-agents) generates one file
 and manages a single setting in a second.
 
-`batfiles init` creates `batfiles.conf`. A repository needs exactly one manifest
-and the files it references. This example uses the alternative `batfiles.toml`
-format:
+A repository needs one manifest, `batfiles.conf`, which `batfiles init` creates,
+and the files it references:
 
 ```text
 dotfiles/
-├── batfiles.toml
+├── batfiles.conf
 ├── shell/zshrc
 └── editor/nvim/init.lua
 ```
 
-```toml
-[[actions]]
-type = "symlink"
-id = "zshrc"
-group = "shell"
-source = "shell/zshrc"
-dest = "~/.zshrc"
-
-[[actions]]
-type = "symlink"
-id = "nvim"
-group = "editor"
-source = "editor/nvim"
-dest = "~/.config/nvim"
+```conf
+[actions]
+zshrc: symlink shell/zshrc ~/.zshrc group=shell
+nvim:  symlink editor/nvim ~/.config/nvim group=editor
 ```
 
 From the repository root:
@@ -106,8 +95,8 @@ A dry run leaves installation content alone but can run dynamic-variable
 commands, ask a forge about a release, and write bookkeeping; see [dry-run behavior](docs/cmdline.md#dry-run-behavior).
 
 For machine-specific actions, declare `[vars]` defaults and add `when` or
-`unless` [conditions](docs/variables.md#conditions). For example, `work = "false"`
-with `when = "work"` is enabled by `batfiles vars set work true` or by
+`unless` [conditions](docs/variables.md#conditions). For example, `work: false`
+with `when=work` is enabled by `batfiles vars set work true` or by
 `batfiles sync --var work=true` for one run.
 
 Repository discovery and alternate locations follow
@@ -131,8 +120,8 @@ Supported actions: `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `
 | Compose repositories | `[remotes]` supplies content; `include-remote` includes actions |
 | Run a command once, on a schedule, or after something changes | `run`, with its success recorded in [`runs.toml`](docs/state.md#runstoml-action-history) |
 | Choose content per machine | Groups, persistent disables, run-only skips, variables and conditions |
-| Vary paths and URLs per machine | [Templates](docs/variables.md#templates) such as `dest = "~/.cache/${facts.os}"` |
-| Build one value from others | [`[vars]` values](docs/variables.md#variables) are templates too, such as `email = "me@${profile}.example.com"` |
+| Vary paths and URLs per machine | [Templates](docs/variables.md#templates) such as `~/.cache/${facts.os}` |
+| Build one value from others | [`[vars]` values](docs/variables.md#variables) are templates too, such as `email: me@${profile}.example.com` |
 | Choose a value by condition | A variable's [`cases`](docs/variables.md#variables-chosen-by-case) take the first whose `when` holds: a string or a command |
 | Hold lists and tables, not only strings | [`[data]`](docs/variables.md#data), with whole values replaced per machine in `data.toml` and handed to an inclusion by name |
 | Check a value before relying on it | [`vars eval`](docs/commands/vars.md#vars-eval) evaluates a template against this machine; [`facts list`](docs/commands/facts.md#facts-list) prints its host facts |

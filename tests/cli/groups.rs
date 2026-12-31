@@ -6,28 +6,12 @@ use crate::support::*;
 fn four_shapes(tree: &Tree) {
     tree.repo_file("seed/profile", "# profile\n");
     tree.write_manifest(
-        r#"[[actions]]
-type = "create-dir"
-id = "zsh-cache"
-group = "shell"
-dest = "~/.cache/zsh"
-
-[[actions]]
-type = "create-dir"
-group = "shell"
-dest = "~/.cache/other"
-
-[[actions]]
-type = "copy"
-id = "profile"
-source = "seed/profile"
-dest = "~/.profile"
-
-[[actions]]
-type = "copy-dir"
-source-dir = "seed"
-dest-dir = "~/.config/zsh"
-"#,
+        "[actions]
+zsh-cache: create-dir ~/.cache/zsh group=shell
+-          create-dir ~/.cache/other group=shell
+profile:   copy       seed/profile ~/.profile
+-          copy-dir   seed         ~/.config/zsh
+",
     );
 }
 
@@ -77,24 +61,11 @@ fn the_record_headings_are_detail_and_not_ordinary_output() {
 fn a_group_is_made_by_the_actions_that_name_it_wherever_they_sit() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[[actions]]
-type = "create-dir"
-id = "one"
-group = "shared"
-dest = "~/one"
-
-[[actions]]
-type = "create-dir"
-id = "two"
-group = "alone"
-dest = "~/two"
-
-[[actions]]
-type = "create-dir"
-id = "three"
-group = "shared"
-dest = "~/three"
-"#,
+        "[actions]
+one:   create-dir ~/one group=shared
+two:   create-dir ~/two group=alone
+three: create-dir ~/three group=shared
+",
     );
 
     let assertion = tree.batfiles().args(["sync", "-v"]).assert().success();

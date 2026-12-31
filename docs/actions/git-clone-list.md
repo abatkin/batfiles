@@ -2,12 +2,9 @@
 
 Declares every repository a list names, cloned under one directory.
 
-```toml
-[[actions]]
-type = "git-clone-list"
-id = "zsh-plugins"
-source = "manifests/zsh-plugins.txt"
-dest-dir = "~/.oh-my-zsh/custom/plugins"
+```conf
+[actions]
+zsh-plugins: git-clone-list manifests/zsh-plugins.txt ~/.oh-my-zsh/custom/plugins
 ```
 
 | Field      | Type   | Required | Description                                                        |

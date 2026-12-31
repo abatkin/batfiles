@@ -24,7 +24,6 @@ use crate::error::Error;
 use crate::manifest::check::{ValueError, ValueRule};
 use crate::manifest::condition::{self, Bindings, COERCIONS, EvalError, Position, SyntaxError};
 use crate::manifest::data::DataValue;
-use crate::manifest::file::ManifestFormat;
 use crate::manifest::item::ItemId;
 use crate::manifest::template::file::FileTemplate;
 use crate::manifest::template::typed::TypedExpression;
@@ -169,7 +168,7 @@ impl<'a, 'b> TemplateScope<'a, 'b> {
             EnvAccess::Allowed => None,
             EnvAccess::DeniedBy(remote) => Some(Value::Object(Rc::new(DeniedEnv {
                 remote: remote.clone(),
-                leaf: bindings.leaf_manifest(),
+                leaf: bindings.has_leaf_manifest(),
             }))),
         };
         Self {
@@ -192,8 +191,8 @@ impl VariableResolver for TemplateScope<'_, '_> {
 /// holds no environment, so nothing can be read through it, and every lookup in it fails.
 struct DeniedEnv {
     remote: ItemId,
-    /// The format of the leaf's manifest, where the permission would be written, if it was read.
-    leaf: Option<ManifestFormat>,
+    /// Whether the leaf's manifest, where the permission would be written, was read.
+    leaf: bool,
 }
 
 impl DeniedEnv {
@@ -201,12 +200,8 @@ impl DeniedEnv {
         const PERMISSION: &str = "allow-env-templates";
         let remote = &self.remote;
         let grant = match self.leaf {
-            Some(leaf) => format!(
-                "the leaf's {} sets `{}`",
-                leaf.remote(remote),
-                leaf.enabled(PERMISSION)
-            ),
-            None => format!("the leaf gives remote `{remote}` `{PERMISSION}`"),
+            true => format!("the leaf's `{remote}` remote sets `{PERMISSION}=true`"),
+            false => format!("the leaf gives remote `{remote}` `{PERMISSION}`"),
         };
         ErrorKind::Custom(format!(
             "reads `env`, which a template or expression in an included manifest may do only if \

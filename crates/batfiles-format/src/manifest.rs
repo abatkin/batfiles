@@ -1,4 +1,4 @@
-//! Read a native manifest into a [`Document`]: its sections, and what is in each. A clone list is
+//! Read a manifest into a [`Document`]: its sections, and what is in each. A clone list is
 //! read here too, as the records of one section with no header.
 
 mod block;
@@ -13,11 +13,11 @@ use toml_parser::Source;
 use toml_parser::lexer::TokenKind;
 
 use self::text::{KeyPart, Reader};
-use crate::document::{Comments, Content, Document, Entry, Line, List, Table, Value};
-use crate::records::{DATA, ENTRIES, SECTIONS};
+use crate::document::{Comments, Content, Data, Document, Entry, Line, List, Table, Value};
+use crate::lines;
+use crate::records::{DATA, ENTRIES, SECTIONS, is_list};
 use crate::syntax::SyntaxError;
 use crate::toml;
-use crate::write::Format;
 
 pub(crate) use self::quoted::{OPENER, as_template, literal_of_template};
 pub(crate) use self::record::MAX_KEY_PARTS;
@@ -27,8 +27,8 @@ pub(crate) use self::written::{Place, is_expression, is_label, is_template, is_w
 /// The byte order mark a file may start with.
 pub(crate) const BYTE_ORDER_MARK: &str = "\u{feff}";
 
-/// The section whose records are a list. Every other one is a table.
 const ACTIONS: &str = "actions";
+const CANDIDATES: &str = "default-disabled";
 
 pub(crate) fn read(text: &str) -> Result<Document, SyntaxError> {
     check_characters(text)?;
@@ -61,17 +61,6 @@ fn reader(text: &str) -> Reader<'_> {
     reader
 }
 
-/// The first control character of `text` that a manifest cannot hold as it is.
-pub(crate) fn refused_character(text: &str) -> Option<char> {
-    refused_at(text).map(|(_, character)| character)
-}
-
-/// That character, and where it is.
-fn refused_at(text: &str) -> Option<(usize, char)> {
-    let mut characters = text.char_indices();
-    characters.find(|(at, _)| starts_with_refused(&text[*at..]))
-}
-
 /// Whether the first character of `text` is a control character that a manifest cannot hold as it
 /// is.
 pub(crate) fn starts_with_refused(text: &str) -> bool {
@@ -79,9 +68,10 @@ pub(crate) fn starts_with_refused(text: &str) -> bool {
         && !text.starts_with("\r\n")
 }
 
-/// Refuse the control characters that TOML does, so that either format can hold any text.
+/// Refuse the control characters that TOML does.
 fn check_characters(text: &str) -> Result<(), SyntaxError> {
-    let Some((at, character)) = refused_at(text) else {
+    let mut characters = text.char_indices();
+    let Some((at, character)) = characters.find(|(at, _)| starts_with_refused(&text[*at..])) else {
         return Ok(());
     };
     let code = u32::from(character);
@@ -111,10 +101,7 @@ impl Reader<'_> {
             let above = self.margin("record or section")?;
             if self.next().is_none() {
                 sections.closing = above;
-                return Ok(Document {
-                    sections,
-                    format: Format::Native,
-                });
+                return Ok(Document { sections });
             }
             if self.next() != Some('[') {
                 match sections.entries.last_mut() {
@@ -165,10 +152,7 @@ impl Reader<'_> {
                     entries: vec![section],
                     closing: above,
                 };
-                return Ok(Document {
-                    sections,
-                    format: Format::Native,
-                });
+                return Ok(Document { sections });
             }
             entries.items.push(self.clone_list_entry(above)?);
         }
@@ -231,7 +215,8 @@ impl Reader<'_> {
                 example(name, inner)
             ));
         }
-        if name == ACTIONS {
+        section.value.comments.beside = lines::comment(self.line());
+        if is_list(name) {
             section.value.content = Content::List(List::default());
         }
         Ok(section)
@@ -312,7 +297,7 @@ impl Reader<'_> {
         self.end_line();
         let part = above_at..self.at;
         let document = toml::read_part(self.text, part.clone())?;
-        let mut data = None;
+        let mut section = None;
         for entry in document.sections.entries {
             if entry.key != DATA {
                 return Err(SyntaxError::new(
@@ -324,9 +309,35 @@ impl Reader<'_> {
                     ),
                 ));
             }
-            data = Some(entry);
+            section = Some(entry);
         }
-        data.ok_or_else(|| SyntaxError::new(part, "this holds no data"))
+        match section {
+            Some(Entry {
+                key,
+                value:
+                    Value {
+                        content: Content::Table(table),
+                        span,
+                        ..
+                    },
+                key_span,
+            }) => Ok(Entry {
+                key,
+                value: Value {
+                    content: Content::Data(Data {
+                        table: without_comments(table),
+                        text: self.text[part].to_owned(),
+                    }),
+                    comments: Comments::default(),
+                    span,
+                },
+                key_span,
+            }),
+            _ => Err(SyntaxError::new(
+                part,
+                "data is a table, so its header is `[data]` or, for a table in it, `[data.x]`",
+            )),
+        }
     }
 
     /// What is wrong with the line here, which no section comes before.
@@ -380,7 +391,27 @@ impl Reader<'_> {
     }
 }
 
-/// How the native format writes a record of `section`, called `name` if it has one.
+/// `table` with no comments at any depth.
+fn without_comments(mut table: Table) -> Table {
+    fn clear(value: &mut Value) {
+        value.comments = Comments::default();
+        match &mut value.content {
+            Content::List(list) => {
+                list.closing.clear();
+                list.items.iter_mut().for_each(clear);
+            }
+            Content::Table(table) => *table = without_comments(std::mem::take(table)),
+            _ => {}
+        }
+    }
+    table.closing.clear();
+    for entry in &mut table.entries {
+        clear(&mut entry.value);
+    }
+    table
+}
+
+/// How a manifest writes a record of `section`, called `name` if it has one.
 fn example(section: &str, name: Option<&str>) -> String {
     let named = |rest: &str| format!("`{}: {rest}`", name.unwrap_or("name"));
     match section {

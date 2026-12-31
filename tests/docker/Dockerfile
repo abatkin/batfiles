@@ -52,7 +52,7 @@ RUN useradd --create-home dev
 # live in the container's own layer, where a local clone behaves as it does on a
 # machine.
 COPY fixtures /usr/local/share/batfiles-fixtures
-COPY overlay.toml /usr/local/share/
+COPY overlay.conf /usr/local/share/
 COPY origins.sh /usr/local/bin/origins
 RUN chown dev:dev /srv
 

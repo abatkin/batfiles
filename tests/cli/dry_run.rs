@@ -2,6 +2,8 @@
 
 use std::fs;
 
+use batfiles_format::Document;
+
 use crate::support::*;
 
 /// Create an existing seed destination and a directory used by the leaf fixture.
@@ -34,9 +36,11 @@ fn a_dry_runs_lines_are_the_real_runs_lines_in_another_tense() {
     let tree = Tree::fixture("leaf");
     with_existing_content(&tree);
     let manifest = fs::read_to_string(tree.manifest()).expect("the fixture manifest");
+    let manifest = Document::from_manifest(&manifest).expect("a manifest");
+    let actions = manifest.sections.get("actions").expect("its actions");
     assert_eq!(
-        manifest.matches("[[actions]]").count(),
-        PARITY_ACTIONS,
+        actions.content.as_list().map(|list| list.items.len()),
+        Some(PARITY_ACTIONS),
         "the fixture's actions changed; see `PARITY_ACTIONS`"
     );
 

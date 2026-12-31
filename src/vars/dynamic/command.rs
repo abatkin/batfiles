@@ -22,7 +22,7 @@ const MIB: u64 = 1024 * 1024;
 /// The most captured stdout a value may hold.
 const MAX_OUTPUT: u64 = MIB;
 
-/// The two strings a `capture = "status"` variable can hold.
+/// The two strings a `capture=status` variable can hold.
 const TRUE: &str = "true";
 const FALSE: &str = "false";
 
@@ -133,7 +133,7 @@ pub(crate) enum CaptureError {
     TimedOut(Duration),
     /// Wrote more than [`MAX_OUTPUT`].
     TooLarge,
-    /// Exited non-zero under `capture = "stdout"`.
+    /// Exited non-zero under `capture=stdout`.
     Exited(ExitStatus),
     /// Exited zero, but its output was still open at its `command-timeout`:
     /// something it left running holds it.

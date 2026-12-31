@@ -12,10 +12,6 @@ use crate::syntax::SyntaxError;
 /// How many arrays and tables a value of data, or one that `edit-config` assigns, may nest.
 const MAX_DEPTH: usize = 128;
 
-/// The most arrays and tables that a manifest puts around such a value on one line, as in
-/// `actions = [{ values = [{ value = … }] }]`.
-const MAX_AROUND: usize = 4;
-
 /// Refuse `document` if an entry of its data or of an inclusion's, or a literal that `edit-config`
 /// assigns, nests more than [`MAX_DEPTH`] arrays and tables, however they are written.
 pub(crate) fn check(document: &Document) -> Result<(), SyntaxError> {
@@ -96,12 +92,11 @@ fn too_deep(span: Range<usize>) -> SyntaxError {
 /// Refuse TOML that nests so deep that parsing it could overflow the stack, whatever is in it and
 /// whether or not it is valid. Call this before giving `toml_edit` text from a file: its own
 /// limits on brackets and on the parts of one key do not bound the two together. Text that passes
-/// can still nest somewhat deeper than a value may.
+/// can still nest deeper than a value may, by one for each array of tables.
 pub fn guard(text: &str) -> Result<(), SyntaxError> {
-    // This counts the brackets and dotted keys around each place in the text. That is never more
-    // than `MAX_AROUND` past the depth that `check` finds, so it refuses nothing that would pass
-    // there. It can be less, by one for each array of tables that a header leads through, and a
-    // header has no more of those than a key has parts.
+    // This counts the brackets and dotted keys around each place in the text, which is never more
+    // than the depth that `check` finds. It can be less, by one for each array of tables that a
+    // header leads through, and a header has no more of those than a key has parts.
 
     /// The line or the brackets that a key is in.
     struct Level {
@@ -163,7 +158,7 @@ pub fn guard(text: &str) -> Result<(), SyntaxError> {
             }
             _ => {}
         }
-        if depth > MAX_DEPTH + MAX_AROUND {
+        if depth > MAX_DEPTH {
             return Err(too_deep(token.span().start()..token.span().end()));
         }
     }

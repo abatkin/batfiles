@@ -3,11 +3,9 @@
 use std::ops::Range;
 
 use super::text::{Continues, Gap, KeyPart, Named, Reader};
-use super::{ACTIONS, example};
+use super::{ACTIONS, CANDIDATES, example};
 use crate::document::{Comments, Content, Entry, Line, Table, Value};
-use crate::records::{
-    self, CANDIDATES, DATA, ENTRY, FORGE, Field, Kind, REMOTES, RecordType, VARIABLE,
-};
+use crate::records::{self, DATA, ENTRY, FORGE, Field, Kind, REMOTES, RecordType, VARIABLE};
 use crate::syntax::SyntaxError;
 use crate::toml;
 
@@ -74,26 +72,6 @@ impl Record {
             span: Some(self.header),
         }
     }
-
-    /// The value of `field` with every comment of the record, if that is the only field, and
-    /// otherwise the record.
-    fn into_only(mut self, field: &str) -> Value {
-        if self.table.entries.len() != 1 {
-            return self.into_value();
-        }
-        let Some(entry) = self.table.entries.pop_if(|entry| entry.key == field) else {
-            return self.into_value();
-        };
-        let mut value = entry.value;
-        let mut above = self.comments.above;
-        above.append(&mut value.comments.above);
-        above.append(&mut self.table.closing);
-        if let Some(beside) = self.comments.beside {
-            above.extend(value.comments.beside.replace(beside).map(Line::Comment));
-        }
-        value.comments.above = above;
-        value
-    }
 }
 
 /// How an error names the type of a record.
@@ -149,7 +127,7 @@ impl Reader<'_> {
         let start = self.at;
         let name = section.key.as_str();
         let label = match name {
-            "default-disabled" => None,
+            CANDIDATES => None,
             _ => self.label(),
         };
         let mut record = Record::new(
@@ -158,17 +136,19 @@ impl Reader<'_> {
         );
         let table = match &mut section.value.content {
             Content::Table(table) => table,
-            Content::List(actions) => {
-                let gap = self.identified(label, &mut record);
-                let record = self.typed("an action type", records::ACTIONS, start, record, gap)?;
-                actions.items.push(record.into_value());
+            Content::List(list) => {
+                let record = match name {
+                    CANDIDATES => self.candidate(record)?,
+                    _ => {
+                        let gap = self.identified(label, &mut record);
+                        self.typed("an action type", records::ACTIONS, start, record, gap)?
+                    }
+                };
+                list.items.push(record.into_value());
                 return Ok(());
             }
             _ => return Ok(()),
         };
-        if name == "default-disabled" {
-            return self.candidate(table, record);
-        }
         let Some(label) = label else {
             return Err(SyntaxError::new(
                 self.word(),
@@ -189,20 +169,18 @@ impl Reader<'_> {
             });
         }
         let gap = self.gap(Continues::Indented);
-        let value = match name {
-            "remotes" => self
-                .typed("a remote type", REMOTES, start, record, gap)?
-                .into_value(),
+        let record = match name {
+            "remotes" => self.typed("a remote type", REMOTES, start, record, gap)?,
             "forges" => {
                 let record = self.fields(&FORGE, Continues::Indented, start, record, gap)?;
                 self.require(&FORGE, &record)?;
-                record.into_value()
+                record
             }
             _ => self.variable(&label.name, start, record, gap)?,
         };
         table.entries.push(Entry {
             key: label.name,
-            value,
+            value: record.into_value(),
             key_span: Some(label.span),
         });
         Ok(())
@@ -793,7 +771,7 @@ impl Reader<'_> {
         start: usize,
         record: Record,
         gap: Gap,
-    ) -> Result<Value, SyntaxError> {
+    ) -> Result<Record, SyntaxError> {
         let record = self.fields(&VARIABLE, Continues::Indented, start, record, gap)?;
         if record.table.entries.is_empty() {
             return Err(SyntaxError::new(
@@ -821,42 +799,28 @@ impl Reader<'_> {
                 ),
             ));
         }
-        Ok(record.into_only(VALUE))
+        Ok(record)
     }
 
-    /// Pass the candidate here, and add it to its list in `lists`.
-    fn candidate(&mut self, lists: &mut Table, record: Record) -> Result<(), SyntaxError> {
-        let start = self.at;
+    /// Pass the bootstrap candidate here.
+    fn candidate(&mut self, record: Record) -> Result<Record, SyntaxError> {
         let word = self.word();
         let name = &self.text[word.clone()];
-        let Some((list, shape)) = CANDIDATES.iter().find(|(_, shape)| shape.name == name) else {
+        if !records::CANDIDATES.iter().any(|shape| shape.name == name) {
             return Err(SyntaxError::new(
                 word,
                 format!(
-                    "a record of `[default-disabled]` is `action <id>` or `group <id>`; if this \
-                     goes with the record above, {UNINDENTED}"
+                    "a record of `[{CANDIDATES}]` is `action <id>` or `group <id>`; if this goes \
+                     with the record above, {UNINDENTED}"
                 ),
             ));
-        };
-        self.at = word.end;
-        let gap = self.gap(Continues::Indented);
-        let record = self.fields(shape, Continues::Indented, start, record, gap)?;
-        self.require(shape, &record)?;
-        let value = record.into_only(ID);
-        if lists.entry(list).is_none() {
-            lists.entries.push(Entry {
-                key: (*list).to_owned(),
-                value: Value {
-                    content: Content::List(Default::default()),
-                    comments: Comments::default(),
-                    span: value.span.clone(),
-                },
-                key_span: None,
-            });
         }
-        if let Some(Content::List(list)) = lists.get_mut(list).map(|value| &mut value.content) {
-            list.items.push(value);
-        }
-        Ok(())
+        self.typed(
+            "a candidate type",
+            records::CANDIDATES,
+            self.at,
+            record,
+            HERE,
+        )
     }
 }

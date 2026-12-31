@@ -345,19 +345,16 @@ fn the_repository_and_the_disabled_lists_are_left_alone_by_the_commands() {
 fn with_two_documents() -> Tree {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[vars]
-editor = "vi"
-profile = "personal"
-rank = "3"
+        "[vars]
+editor:  vi
+profile: personal
+rank:    3
 
+[actions]
 # One action, so the commands that apply part of a manifest have
 # something to apply while they resolve the same set.
-[[actions]]
-type = "create-dir"
-id = "zsh-cache"
-group = "shell"
-dest = "~/.cache/zsh"
-"#,
+zsh-cache: create-dir ~/.cache/zsh group=shell
+",
     );
     tree.write_machine_vars("editor = 'nvim'\nprofile = 'work'\n");
     tree
@@ -377,9 +374,9 @@ fn every_layer_overrides_the_one_below_it() {
 
     let stderr = stderr_of(&assertion);
     for line in [
-        "  editor  = \"emacs\" (--var; over BATFILES_VAR_*, vars.toml, batfiles.toml)",
-        "  profile = \"work\" (vars.toml; over batfiles.toml)",
-        "  rank    = \"3\" (batfiles.toml)",
+        "  editor  = \"emacs\" (--var; over BATFILES_VAR_*, vars.toml, batfiles.conf)",
+        "  profile = \"work\" (vars.toml; over batfiles.conf)",
+        "  rank    = \"3\" (batfiles.conf)",
     ] {
         assert!(stderr.contains(line), "no `{line}` in:\n{stderr}");
     }
@@ -412,7 +409,7 @@ fn an_empty_value_still_overrides_the_layers_below_it() {
 
     let stderr = stderr_of(&assertion);
     assert!(
-        stderr.contains("  profile = \"\" (--var; over vars.toml, batfiles.toml)"),
+        stderr.contains("  profile = \"\" (--var; over vars.toml, batfiles.conf)"),
         "unexpected stderr:\n{stderr}"
     );
 }
@@ -428,7 +425,7 @@ fn every_command_that_executes_actions_resolves_the_same_set() {
         let assertion = tree.batfiles().args(args).assert().success();
         let stderr = stderr_of(&assertion);
         assert!(
-            stderr.contains("  editor  = \"nvim\" (vars.toml; over batfiles.toml)"),
+            stderr.contains("  editor  = \"nvim\" (vars.toml; over batfiles.conf)"),
             "no merged set for `{args:?}` in:\n{stderr}"
         );
     }
@@ -476,7 +473,7 @@ fn an_unusable_environment_name_is_warned_about_and_the_run_goes_on() {
         "ignoring \"BATFILES_VAR_1up\"",
         "ignoring \"BATFILES_VAR_env\"",
         "reserved",
-        "  rank    = \"9\" (BATFILES_VAR_*; over batfiles.toml)",
+        "  rank    = \"9\" (BATFILES_VAR_*; over batfiles.conf)",
     ] {
         assert!(stderr.contains(expected), "no `{expected}` in:\n{stderr}");
     }
@@ -507,7 +504,7 @@ fn a_warning_about_an_environment_name_never_echoes_its_value() {
 #[cfg(unix)]
 fn a_value_cannot_forge_a_line_of_batfiles_own() {
     let tree = Tree::new();
-    tree.write_manifest("[vars]\nmischief = \"ok\\nerror: forged\"\n");
+    tree.write_manifest("[vars]\nmischief: \"\"\"\nok\nerror: forged\"\"\"\n");
 
     let assertion = tree
         .batfiles()
@@ -518,7 +515,7 @@ fn a_value_cannot_forge_a_line_of_batfiles_own() {
 
     let stderr = stderr_of(&assertion);
     for line in [
-        "  mischief = \"ok\\nerror: forged\" (batfiles.toml)",
+        "  mischief = \"ok\\nerror: forged\" (batfiles.conf)",
         "  terminal = \"\\u{1b}[31mred\" (BATFILES_VAR_*)",
     ] {
         assert!(stderr.contains(line), "no `{line}` in:\n{stderr}");
@@ -581,9 +578,9 @@ fn a_listing_shows_every_layer_with_the_value_in_force_first() {
 
     assert_eq!(
         stdout_of(&assertion),
-        r#"editor  = "nvim" (vars.toml; over batfiles.toml)
-profile = "work" (vars.toml; over batfiles.toml)
-rank    = "9" (BATFILES_VAR_*; over batfiles.toml)
+        r#"editor  = "nvim" (vars.toml; over batfiles.conf)
+profile = "work" (vars.toml; over batfiles.conf)
+rank    = "9" (BATFILES_VAR_*; over batfiles.conf)
 "#
     );
 }
@@ -650,7 +647,7 @@ fn machine_only_reads_no_repository_and_a_normal_listing_needs_one() {
     let assertion = tree.batfiles().args(["vars", "list"]).assert().failure();
     assert_eq!(stdout_of(&assertion), "");
     assert!(
-        stderr_of(&assertion).contains("batfiles.toml"),
+        stderr_of(&assertion).contains("batfiles.conf"),
         "the missing manifest was not named"
     );
 }

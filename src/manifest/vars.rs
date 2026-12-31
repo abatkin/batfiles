@@ -1,11 +1,7 @@
 //! Static strings and dynamic-variable declarations in `[vars]`. See [variable
 //! syntax](../../docs/variables.md#variables).
 
-use std::fmt;
-
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{self, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use super::DeclarationName;
 use super::check::ManifestErrorKind;
@@ -46,48 +42,6 @@ pub(crate) enum CasePayload {
     Dynamic(DynamicVarSpec),
 }
 
-/// A `[vars]` entry as its schema reads it. [`into_spec`](Self::into_spec) decides its kind.
-pub(super) enum VarFields {
-    Static(TemplateString),
-    Table(DeclarationFields),
-}
-
-impl VarFields {
-    /// The declaration of the variable `name`, refusing a table that is neither a dynamic
-    /// declaration nor a list of cases, or that mixes the two.
-    pub fn into_spec(self, name: &VarName) -> Result<VarSpec, ManifestError> {
-        match self {
-            Self::Static(value) => Ok(VarSpec::Static(value)),
-            Self::Table(fields) => fields.into_var(name),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for VarFields {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct VarFieldsVisitor;
-
-        impl<'de> Visitor<'de> for VarFieldsVisitor {
-            type Value = VarFields;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a string value, a dynamic-variable table, or a table of `cases`")
-            }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<VarFields, E> {
-                Ok(VarFields::Static(TemplateString::from(value.to_owned())))
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<VarFields, A::Error> {
-                DeclarationFields::deserialize(MapAccessDeserializer::new(map))
-                    .map(VarFields::Table)
-            }
-        }
-
-        deserializer.deserialize_any(VarFieldsVisitor)
-    }
-}
-
 /// A dynamic variable: the command that captures its value, and how long a captured value is
 /// reused.
 ///
@@ -103,12 +57,13 @@ pub(crate) struct DynamicVarSpec {
     pub cache: Option<FriendlyDuration>,
 }
 
-/// Every field a `[vars]` table may hold, before its kind is decided. The fields are listed
-/// here rather than flattened from [`DynamicFields`], so that an invalid one is reported at its
-/// own line.
+/// Every field a `[vars]` record may hold. [`into_spec`](Self::into_spec) decides its kind. The
+/// fields are listed here rather than flattened from [`DynamicFields`], so that an invalid one is
+/// reported where it is written.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub(super) struct DeclarationFields {
+pub(super) struct VarFields {
+    value: Option<TemplateString>,
     cases: Option<Vec<CaseFields>>,
     command: Option<RunCommand>,
     capture: Option<CaptureMode>,
@@ -117,7 +72,7 @@ pub(super) struct DeclarationFields {
 }
 
 /// Every field one case may hold, before its kind is decided, listed as
-/// [`DeclarationFields`] lists them.
+/// [`VarFields`] lists them.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct CaseFields {
@@ -137,9 +92,14 @@ struct DynamicFields {
     cache: Option<FriendlyDuration>,
 }
 
-impl DeclarationFields {
-    /// Decide whether the table of the variable `name` lists cases or is a dynamic declaration.
-    fn into_var(self, name: &VarName) -> Result<VarSpec, ManifestError> {
+impl VarFields {
+    /// The declaration of the variable `name`: a static value, a list of cases, or a dynamic
+    /// declaration.
+    pub fn into_spec(self, name: &VarName) -> Result<VarSpec, ManifestError> {
+        // The syntax lets a variable with a value have nothing else.
+        if let Some(value) = self.value {
+            return Ok(VarSpec::Static(value));
+        }
         let record = DeclarationName::Var(name.clone());
         let dynamic = DynamicFields {
             command: self.command,
@@ -148,11 +108,7 @@ impl DeclarationFields {
             cache: self.cache,
         };
         let Some(cases) = self.cases else {
-            return dynamic
-                .into_spec(record, |record| ManifestErrorKind::VariableUnsourced {
-                    record,
-                })
-                .map(VarSpec::Dynamic);
+            return dynamic.into_spec(record).map(VarSpec::Dynamic);
         };
         let path = record.path();
         if let Some(field) = dynamic.first_present() {
@@ -202,9 +158,7 @@ impl CaseFields {
                 }
                 CasePayload::Value(value)
             }
-            None => CasePayload::Dynamic(
-                dynamic.into_spec(record, |record| ManifestErrorKind::CaseUnsourced { record })?,
-            ),
+            None => CasePayload::Dynamic(dynamic.into_spec(record)?),
         };
         Ok(CaseSpec {
             when: self.when,
@@ -226,16 +180,11 @@ impl DynamicFields {
         .find_map(|(field, present)| present.then_some(field))
     }
 
-    /// The declaration of `record`, refusing one with no `command` as `unsourced` and a zero
-    /// `command-timeout`.
-    fn into_spec(
-        self,
-        record: DeclarationName,
-        unsourced: impl FnOnce(DeclarationName) -> ManifestErrorKind,
-    ) -> Result<DynamicVarSpec, ManifestError> {
+    /// The declaration of `record`, refusing one with no `command` or a zero `command-timeout`.
+    fn into_spec(self, record: DeclarationName) -> Result<DynamicVarSpec, ManifestError> {
         let path = record.path();
         let Some(command) = self.command else {
-            return Err(unsourced(record).at(path));
+            return Err(ManifestErrorKind::VariableUnsourced { record }.at(path));
         };
         if self
             .command_timeout
@@ -277,7 +226,6 @@ pub(crate) enum CommandSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::file::ManifestFormat;
     use crate::manifest::{Manifest, ReadAs};
     use std::collections::BTreeMap;
 
@@ -285,9 +233,7 @@ mod tests {
 
     /// The variables of a manifest whose `[vars]` holds `document`, or its whole error message.
     fn parse(document: &str) -> Result<Vars, String> {
-        let document: toml::Table = toml::from_str(document).expect("valid TOML");
-        let manifest = toml::Table::from_iter([("vars".to_owned(), document.into())]);
-        Manifest::parse(&manifest.to_string(), ManifestFormat::Toml, ReadAs::Leaf)
+        Manifest::parse(&format!("[vars]\n{document}\n"), ReadAs::Leaf)
             .map(|manifest| manifest.vars)
             .map_err(|error| error.to_string())
     }
@@ -301,19 +247,17 @@ mod tests {
     }
 
     #[test]
-    fn a_string_is_a_static_value_and_a_table_is_a_declaration() {
+    fn text_is_a_static_value_and_a_command_is_a_declaration() {
         let vars = parse(
             r#"
-work = "false"
-email = { command = ["git", "config", "user.email"], cache = "24h" }
-
-[has_op]
-command = "command -v op >/dev/null"
-capture = "status"
-command-timeout = "5s"
+work: false
+email: command=[git, config, user.email] cache=24h
+has_op: command="command -v op >/dev/null"
+  capture=status
+  command-timeout=5s
 "#,
         )
-        .expect("both spellings should parse");
+        .expect("both kinds should parse");
 
         assert_eq!(
             var(&vars, "work"),
@@ -346,56 +290,43 @@ command-timeout = "5s"
     }
 
     #[test]
-    fn a_non_string_scalar_is_not_a_value() {
-        for document in ["rank = 3", "work = true", "ratio = 1.5", "list = ['a']"] {
-            let error = parse(document).expect_err("should not parse");
-            assert!(
-                error.to_string().contains(
-                    "expected a string value, a dynamic-variable table, or a table of `cases`"
-                ),
-                "{error}"
-            );
-        }
+    fn a_list_is_not_a_value() {
+        let error = parse("list: [a]").expect_err("should not parse");
+        assert!(error.contains("a variable holds one string"), "{error}");
     }
 
     #[test]
     fn a_declaration_needs_a_source() {
-        let error = parse("[email]\ncache = '1h'\n").expect_err("a source is required");
+        let error = parse("email: cache=1h").expect_err("a source is required");
         assert!(
-            error
-                .to_string()
-                .contains("needs `command`, or lists `cases`"),
+            error.contains("needs a value, `command=`, or a block of cases"),
             "{error}"
         );
     }
 
     #[test]
     fn release_lookup_fields_are_unknown() {
-        for field in ["github-release = 'a/b'", "github-url = 'https://e.example'"] {
-            let error = parse(&format!("[v]\ncommand = 'true'\n{field}\n")).expect_err(field);
-            assert!(
-                error.to_string().contains("unknown field `github-"),
-                "{error}"
-            );
-            let error = parse(&format!("v = {{ cases = [{{ {field} }}] }}\n")).expect_err(field);
-            assert!(
-                error.to_string().contains("unknown field `github-"),
-                "{error}"
-            );
+        for (field, name) in [
+            ("github-release=a/b", "github-release"),
+            ("github-url=https://e.example", "github-url"),
+            ("timeout=1s", "timeout"),
+        ] {
+            for document in [
+                format!("v: command=true {field}"),
+                format!("v: {{\n  command=true {field}\n}}"),
+            ] {
+                let error = parse(&document).expect_err(field);
+                assert!(error.contains(&format!(" takes no `{name}`")), "{error}");
+            }
         }
-        let error = parse("[v]\ncommand = 'true'\ntimeout = '1s'\n").expect_err("no timeout");
-        assert!(
-            error.to_string().contains("unknown field `timeout`"),
-            "{error}"
-        );
     }
 
     #[test]
     fn command_fields_are_templates() {
         let vars = parse(
             r#"
-mail = { command = ["git", "-C", "${dotdir}", "config", "user.email"] }
-vault = { command = "op vault get ${vault}", capture = "status" }
+mail: command=[git, -C, "${dotdir}", config, user.email]
+vault: command="op vault get ${vault}" capture=status
 "#,
         )
         .expect("templated fields");
@@ -416,44 +347,32 @@ vault = { command = "op vault get ${vault}", capture = "status" }
 
     #[test]
     fn an_unknown_declaration_field_is_reported_by_name() {
-        let error = parse("[email]\ncommand = 'true'\nchache = '1h'\n").expect_err("typo");
+        let error = parse("email: command=true chache=1h").expect_err("typo");
         assert!(
-            error.to_string().contains("unknown field `chache`"),
+            error.to_string().contains("a variable takes no `chache`"),
             "{error}"
         );
     }
 
     #[test]
     fn capture_accepts_only_its_two_spellings() {
-        let error =
-            parse("[email]\ncommand = 'true'\ncapture = 'stderr'\n").expect_err("no stderr");
+        let error = parse("email: command=true capture=stderr").expect_err("no stderr");
         assert!(
-            error.to_string().contains("unknown variant `stderr`"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn a_command_is_a_string_or_a_list_of_strings() {
-        let error = parse("[email]\ncommand = 3\n").expect_err("not a command");
-        assert!(
-            error
-                .to_string()
-                .contains("a shell command string or a list of arguments"),
+            error.contains("`capture` must be `stdout` or `status`, not `stderr`"),
             "{error}"
         );
     }
 
     #[test]
     fn an_empty_command_list_is_rejected_with_the_rule() {
-        let error = parse("[email]\ncommand = []\n").expect_err("nothing to run");
+        let error = parse("email: command=[]").expect_err("nothing to run");
         let message = error.to_string();
         assert!(message.contains("has nothing to run"), "{message}");
     }
 
     #[test]
     fn a_zero_command_timeout_is_rejected_and_a_zero_cache_is_not() {
-        let error = parse("[email]\ncommand = 'true'\ncommand-timeout = '0s'\n")
+        let error = parse("email: command=true command-timeout=0s")
             .expect_err("a zero timeout is not a coherent request");
         assert!(
             error
@@ -461,8 +380,8 @@ vault = { command = "op vault get ${vault}", capture = "status" }
                 .contains("`command-timeout` must be greater than zero"),
             "{error}"
         );
-        assert!(parse("[email]\ncommand = 'true'\ncommand-timeout = '1ms'\n").is_ok());
-        assert!(parse("[email]\ncommand = 'true'\ncache = '0s'\n").is_ok());
+        assert!(parse("email: command=true command-timeout=1ms").is_ok());
+        assert!(parse("email: command=true cache=0s").is_ok());
     }
 
     fn condition(source: &str) -> Option<Condition> {
@@ -477,12 +396,11 @@ vault = { command = "op vault get ${vault}", capture = "status" }
     fn cases_choose_a_value_or_a_command_each_with_its_own_fields() {
         let vars = parse(
             r#"
-[email]
-cases = [
-  { when = "work && facts.os == 'macos'", command = ["corp-profile", "email"], cache = "1h" },
-  { when = "work", command = "work-email", capture = "stdout", command-timeout = "2s" },
-  { value = "me@${domain}" },
-]
+email: {
+  command=[corp-profile, email] cache=1h when="work && facts.os == 'macos'"
+  command=work-email capture=stdout command-timeout=2s when=work
+  "me@${domain}"
+}
 "#,
         )
         .expect("cases should parse");
@@ -521,8 +439,7 @@ cases = [
     #[test]
     fn every_case_may_have_a_guard_and_none_need_be_unconditional() {
         let vars =
-            parse("v = { cases = [{ when = 'a', value = 'x' }, { when = 'b', value = 'y' }] }")
-                .expect("no unconditional case is needed");
+            parse("v: {\n  x when=a\n  y when=b\n}").expect("no unconditional case is needed");
         let VarSpec::Cases(cases) = var(&vars, "v") else {
             panic!("not cases");
         };
@@ -532,44 +449,40 @@ cases = [
     #[test]
     fn malformed_cases_are_refused_naming_the_case_and_the_rule() {
         for (cases, expected) in [
-            ("[]", "`cases` is empty"),
+            ("", "the block is empty"),
             (
-                "[{ value = 'a' }, { when = 'b', value = 'c' }]",
+                "a\n  c when=b",
                 "case 1 has no `when` but is not the last case",
             ),
+            ("when=a", "neither a value nor a `command=`"),
             (
-                "[{ when = 'a' }]",
-                "case 1: a case needs `value` or `command`",
+                "x when=a\n  b command=true",
+                "case 2: `command` cannot be written beside a value",
             ),
             (
-                "[{ when = 'a', value = 'x' }, { value = 'b', command = 'true' }]",
-                "case 2: `command` cannot be written beside `value`",
+                "b cache=1h",
+                "case 1: `cache` cannot be written beside a value",
             ),
             (
-                "[{ value = 'b', cache = '1h' }]",
-                "case 1: `cache` cannot be written beside `value`",
-            ),
-            (
-                "[{ command = 'true', command-timeout = '0s' }]",
+                "command=true command-timeout=0s",
                 "case 1: `command-timeout` must be greater than zero",
             ),
-            ("[{ unless = 'a', value = 'x' }]", "unknown field `unless`"),
-            ("[{ value = 'x', cases = [] }]", "unknown field `cases`"),
+            ("x unless=a", "a case takes no `unless`"),
+            ("x cases=[]", "a case takes no `cases`"),
         ] {
-            let error = parse(&format!("v = {{ cases = {cases} }}\n")).expect_err(cases);
+            let error = parse(&format!("v: {{\n  {cases}\n}}")).expect_err(cases);
             assert!(error.to_string().contains(expected), "{cases}: {error}");
         }
     }
 
     #[test]
-    fn cases_are_the_only_field_of_their_table() {
-        for field in ["command = 'true'", "cache = '1h'", "capture = 'status'"] {
-            let error = parse(&format!("v = {{ cases = [{{ value = 'x' }}], {field} }}\n"))
-                .expect_err(field);
+    fn a_variable_with_cases_has_no_other_field() {
+        for field in ["command=true", "cache=1h", "capture=status"] {
+            let error = parse(&format!("v: {field} {{\n  x\n}}")).expect_err(field);
             assert!(
                 error
                     .to_string()
-                    .contains("cannot be written beside `cases`"),
+                    .contains("cannot be written beside a block of cases"),
                 "{field}: {error}"
             );
         }

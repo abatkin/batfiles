@@ -32,13 +32,21 @@ const FORMATS: [(&str, &str); 4] = [
     ),
 ];
 
-/// One `edit-config` of `~/<dest>`, with the ID `edit`, `fields` added, and each of `values`
-/// written as an inline table.
-fn edit(dest: &str, fields: &str, values: &[&str]) -> String {
+/// The record of an `edit-config` of `~/<dest>` called `id`, with `attributes` added, and each of
+/// `assignments` on a line of its block.
+fn record(id: &str, dest: &str, attributes: &str, assignments: &[&str]) -> String {
+    let block: String = assignments
+        .iter()
+        .map(|assignment| format!("  {assignment}\n"))
+        .collect();
+    format!("{id}: edit-config ~/{dest} {attributes} {{\n{block}}}\n")
+}
+
+/// A manifest's `[actions]` with that record alone, called `edit`.
+fn edit(dest: &str, attributes: &str, assignments: &[&str]) -> String {
     format!(
-        "[[actions]]\ntype = \"edit-config\"\nid = \"edit\"\ndest = \"~/{dest}\"\n{fields}\n\
-         values = [\n{}\n]\n",
-        values.join(",\n")
+        "[actions]\n{}",
+        record("edit", dest, attributes, assignments)
     )
 }
 
@@ -89,17 +97,12 @@ fn traces(tree: &Tree) -> (Vec<String>, Option<String>) {
 
 #[test]
 fn an_edit_keeps_local_settings_and_a_local_edit_causes_none() {
-    let follower = "[[actions]]\ntype = \"copy\"\nid = \"follower\"\nsource = \"seed\"\n\
-                    dest = \"~/followed\"\ntrigger = { after = \"edit\" }\n";
+    let follower = "follower: copy seed ~/followed trigger.after=edit\n";
     for (format, original) in FORMATS {
         let dest = format!("f.{format}");
         let tree = leaf(&format!(
             "[data]\nmodels = [\"old\"]\n\n{}{follower}",
-            edit(
-                &dest,
-                "",
-                &[r#"{ path = ["models"], expression = "data.models" }"#]
-            )
+            edit(&dest, "", &["models = ${data.models}"])
         ));
         tree.repo_file("seed", "followed\n");
         write(&tree, &dest, original);
@@ -145,27 +148,25 @@ fn an_edit_keeps_local_settings_and_a_local_edit_causes_none() {
 #[test]
 fn a_profile_selects_the_same_models_for_a_template_and_an_array() {
     let tree = leaf(&format!(
-        r#"[vars.MODEL_PROFILE]
-cases = [{{ when = "facts.os == '{}'", value = "lightweight" }}, {{ value = "none" }}]
+        r#"[vars]
+MODEL_PROFILE: {{
+  lightweight when="facts.os == '{}'"
+  none
+}}
 
 [data.models]
 lightweight = ["model-c", "model-b"]
 standard = ["model-a"]
 
-[[actions]]
-type = "template"
-source = "models.tmpl"
-dest = "~/models.txt"
-trigger = "always"
-
+[actions]
+template models.tmpl ~/models.txt trigger=always
 {}"#,
         std::env::consts::OS,
-        edit(
+        record(
+            "edit",
             "settings.json",
             "",
-            &[
-                r#"{ path = ["provider", "availableModels"], expression = "data.models[MODEL_PROFILE]" }"#
-            ]
+            &["provider.availableModels = ${data.models[MODEL_PROFILE]}"]
         )
     ));
     tree.repo_file(
@@ -193,17 +194,8 @@ fn a_literal_and_an_expression_assign_the_same_typed_value() {
     let value = r#"{ on = false, none = [], more = {}, zero = 0, ratio = 2.0, list = [{ name = "x", tags = [[], [1]] }] }"#;
     let tree = leaf(&format!(
         "[data]\nvalue = {value}\n\n{}{}",
-        edit(
-            "literal.json",
-            "",
-            &[&format!("{{ path = [\"v\"], value = {value} }}")]
-        ),
-        edit(
-            "expression.json",
-            "",
-            &[r#"{ path = ["v"], expression = "data.value" }"#]
-        )
-        .replace("\"edit\"", "\"other\"")
+        edit("literal.json", "", &[&format!("v = {value}")]),
+        record("other", "expression.json", "", &["v = ${data.value}"])
     ));
     ok(&tree, &["sync"]);
     let literal = json(&tree, "literal.json");
@@ -223,11 +215,7 @@ fn a_literal_is_not_a_template_and_a_key_is_not_a_path() {
     let tree = leaf(&edit(
         "f.json",
         "",
-        &[
-            r#"{ path = ["a.b"], value = "${env.TOKEN}" }"#,
-            r#"{ path = ["a", "b"], value = 1 }"#,
-            r#"{ path = ["*"], value = 2 }"#,
-        ],
+        &[r#""a.b" = '${env.TOKEN}'"#, "a.b = 1", r#""*" = 2"#],
     ));
     ok(&tree, &["sync"]);
     assert_eq!(
@@ -244,13 +232,13 @@ fn a_template_assigns_text_where_an_expression_keeps_the_type() {
             "f.json",
             "",
             &[
-                r#"{ path = ["typed"], expression = "data.port" }"#,
-                r#"{ path = ["text"], template = "${data.port}" }"#,
-                r#"{ path = ["flag"], template = "${data.port == 8080}" }"#,
-                r#"{ path = ["mixed"], template = "bash ${env.TOOLS}/line.sh $${workspace} $1" }"#,
-                r#"{ path = ["plain"], template = "8080" }"#,
-                r#"{ path = ["empty"], template = "" }"#,
-                r#"{ path = ["literal"], value = "$${a} ${data.port}" }"#,
+                "typed = ${data.port}",
+                r#"text = "${data.port}""#,
+                r#"flag = "${data.port == 8080}""#,
+                r#"mixed = "bash ${env.TOOLS}/line.sh $${workspace} $1""#,
+                r#"plain = "8080""#,
+                r#"empty = """#,
+                "literal = '$${a} ${data.port}'",
             ]
         )
     ));
@@ -270,7 +258,7 @@ fn a_template_assigns_text_where_an_expression_keeps_the_type() {
     );
 
     // The text matches itself on the next run, and a number in its place does not.
-    let assign = [r#"{ path = ["a"], template = "${data.port}" }"#];
+    let assign = [r#"a = "${data.port}""#];
     for dest in ["f.json", "f.jsonc", "f.toml", "f.yaml"] {
         let tree = leaf(&format!(
             "[data]\nport = 8080\n\n{}",
@@ -289,33 +277,6 @@ fn a_template_assigns_text_where_an_expression_keeps_the_type() {
 }
 
 #[test]
-fn an_assignment_has_exactly_one_source() {
-    let (value, expression, template) = ("value = 1", "expression = \"1\"", "template = \"1\"");
-    for (sources, has) in [
-        (&[][..], "none of them"),
-        (&[value, expression], "`value` and `expression`"),
-        (&[value, template], "`value` and `template`"),
-        (&[expression, template], "`expression` and `template`"),
-        (
-            &[value, expression, template],
-            "`value` and `expression` and `template`",
-        ),
-    ] {
-        let fields: Vec<&str> = [&[r#"path = ["a"]"#], sources].concat();
-        let stderr = rejected(&edit(
-            "f.json",
-            "",
-            &[&format!("{{ {} }}", fields.join(", "))],
-        ));
-        let expected = format!(
-            "the assignment to `[\"a\"]` must have exactly one of `value`, `expression`, and \
-             `template`; it has {has}"
-        );
-        assert!(stderr.contains(&expected), "{expected}:\n{stderr}");
-    }
-}
-
-#[test]
 fn a_collection_or_null_is_not_text_a_template_assigns() {
     let not_text = "its value is not a string, number, or boolean";
     for (template, expected) in [
@@ -324,8 +285,8 @@ fn a_collection_or_null_is_not_text_a_template_assigns() {
         // The expression language has no null, so its name is a variable's.
         ("x ${null}", "`null` is not declared"),
     ] {
-        let data = "[data]\nlist = [1]\ntable = { a = 1 }\n\n";
-        let assign = format!("{{ path = [\"a\"], template = \"{template}\" }}");
+        let data = "[data]\nlist = [1]\ntable = { a = 1 }\n";
+        let assign = format!("a = \"{template}\"");
         let tree = leaf(&format!("{data}{}", edit("f.json", "", &[&assign])));
         let stderr = fails(&tree, &["sync"]);
         let problem = |stderr: &str, field: &str| {
@@ -339,18 +300,14 @@ fn a_collection_or_null_is_not_text_a_template_assigns() {
         // Any other template field refuses it in the same words.
         let tree = leaf(&format!("{data}{}", one_create_dir(template)));
         let other = fails(&tree, &["sync"]);
-        assert_eq!(problem(&stderr, "template"), problem(&other, "dest"));
+        assert_eq!(problem(&stderr, "`a`"), problem(&other, "dest"));
     }
 }
 
 #[test]
 fn removing_an_assignment_leaves_its_value() {
-    let one = r#"{ path = ["one"], value = 1 }"#;
-    let tree = leaf(&edit(
-        "f.yaml",
-        "",
-        &[one, r#"{ path = ["two"], value = 2 }"#],
-    ));
+    let one = "one = 1";
+    let tree = leaf(&edit("f.yaml", "", &[one, "two = 2"]));
     ok(&tree, &["sync"]);
     tree.write_manifest(&edit("f.yaml", "", &[one]));
     ok(&tree, &["sync"]);
@@ -359,18 +316,10 @@ fn removing_an_assignment_leaves_its_value() {
 
 #[test]
 fn actions_on_one_file_run_in_order_and_each_backs_it_up() {
-    let second = edit(
-        "f.toml",
-        "",
-        &[
-            r#"{ path = ["a"], value = "second" }"#,
-            r#"{ path = ["b"], value = 2 }"#,
-        ],
-    );
+    let second = record("other", "f.toml", "", &[r#"a = "second""#, "b = 2"]);
     let tree = leaf(&format!(
-        "{}{}",
-        edit("f.toml", "", &[r#"{ path = ["a"], value = "first" }"#]),
-        second.replace("\"edit\"", "\"other\"")
+        "{}{second}",
+        edit("f.toml", "", &[r#"a = "first""#])
     ));
     write(&tree, "f.toml", "a = 0\n");
     ok(&tree, &["sync"]);
@@ -381,18 +330,18 @@ fn actions_on_one_file_run_in_order_and_each_backs_it_up() {
 #[test]
 fn a_missing_trigger_fills_only_the_paths_with_no_value() {
     let values = [
-        r#"{ path = ["null"], expression = "nope.never" }"#,
-        r#"{ path = ["off"], expression = "nope.never" }"#,
-        r#"{ path = ["zero"], expression = "nope.never" }"#,
-        r#"{ path = ["empty"], expression = "nope.never" }"#,
-        r#"{ path = ["list"], expression = "nope.never" }"#,
-        r#"{ path = ["object"], template = "${nope.never}" }"#,
-        r#"{ path = ["new", "key"], expression = "'x' + 'y'" }"#,
-        r#"{ path = ["new", "text"], template = "x${1 + 1}" }"#,
+        "null = ${nope.never}",
+        "off = ${nope.never}",
+        "zero = ${nope.never}",
+        "empty = ${nope.never}",
+        "list = ${nope.never}",
+        r#"object = "${nope.never}""#,
+        "new.key = ${'x' + 'y'}",
+        r#"new.text = "x${1 + 1}""#,
     ];
     let held = "{\"null\": null, \"off\": false, \"zero\": 0, \"empty\": \"\", \"list\": [], \
                 \"object\": {}}";
-    let tree = leaf(&edit("f.json", "trigger = \"missing\"", &values));
+    let tree = leaf(&edit("f.json", "trigger=missing", &values));
     write(&tree, "f.json", held);
     ok(&tree, &["sync"]);
     let expected = held.replace("{}}", "{}, \"new\": {\"key\": \"xy\", \"text\": \"x2\"}}");
@@ -413,15 +362,18 @@ fn a_missing_trigger_fills_only_the_paths_with_no_value() {
 #[test]
 fn a_template_for_a_path_that_is_there_is_parsed_but_not_evaluated() {
     let manifest = |template: &str| {
-        let assign = format!("{{ path = [\"a\"], template = \"{template}\" }}");
-        edit("f.json", "trigger = \"missing\"", &[&assign])
+        edit(
+            "f.json",
+            "trigger=missing",
+            &[&format!("a = \"{template}\"")],
+        )
     };
     let tree = leaf(&manifest("${nope}"));
     write(&tree, "f.json", "{\"a\": 1}");
     ok(&tree, &["sync"]);
     let stderr = fails(&tree, &["sync", "--refresh-content"]);
     assert!(
-        stderr.contains("template \"${nope}\" cannot be evaluated at character 3"),
+        stderr.contains("`a` \"${nope}\" cannot be evaluated at character 3"),
         "{stderr}"
     );
 
@@ -429,7 +381,8 @@ fn a_template_for_a_path_that_is_there_is_parsed_but_not_evaluated() {
     let stderr = fails(&tree, &["sync"]);
     assert!(stderr.contains(&display(&tree.manifest())), "{stderr}");
     assert!(
-        stderr.contains("action 1: template \"x ${1 +}\" is not a valid template"),
+        stderr.contains("expected an expression, found '}'")
+            && stderr.contains("line 3, column 15"),
         "{stderr}"
     );
     assert_eq!(read(&tree, "f.json"), "{\"a\": 1}");
@@ -437,11 +390,8 @@ fn a_template_for_a_path_that_is_there_is_parsed_but_not_evaluated() {
 
 #[test]
 fn applying_an_action_assigns_what_is_missing_and_refreshing_assigns_the_rest() {
-    let values = [
-        r#"{ path = ["a"], value = 1 }"#,
-        r#"{ path = ["b"], value = 1 }"#,
-    ];
-    let tree = leaf(&edit("f.json", "trigger = \"missing\"", &values));
+    let values = ["a = 1", "b = 1"];
+    let tree = leaf(&edit("f.json", "trigger=missing", &values));
     write(&tree, "f.json", "{\"a\": 0}");
     ok(&tree, &["apply-action", "--id", "edit"]);
     assert_eq!(read(&tree, "f.json"), "{\"a\": 0, \"b\": 1}");
@@ -452,7 +402,7 @@ fn applying_an_action_assigns_what_is_missing_and_refreshing_assigns_the_rest() 
     assert_eq!(read(&tree, "f.json"), "{\"a\": 1, \"b\": 1}");
 
     // A trigger that is not due is not made so.
-    let tree = leaf(&edit("f.json", "trigger = \"once\"", &values));
+    let tree = leaf(&edit("f.json", "trigger=once", &values));
     ok(&tree, &["sync"]);
     write(&tree, "f.json", "{\"a\": 0}");
     ok(&tree, &["sync", "--refresh-content"]);
@@ -464,11 +414,7 @@ fn applying_an_action_assigns_what_is_missing_and_refreshing_assigns_the_rest() 
 
 #[test]
 fn no_overwrite_keeps_an_occupied_destination_unread() {
-    let tree = leaf(&edit(
-        "f.json",
-        "trigger = \"once\"",
-        &[r#"{ path = ["a"], expression = "nope" }"#],
-    ));
+    let tree = leaf(&edit("f.json", "trigger=once", &["a = ${nope}"]));
     write(&tree, "f.json", "{\"b\": not json");
     let stderr = ok(&tree, &["sync", "-v", "--no-overwrite"]);
     assert!(stderr.contains("kept "), "{stderr}");
@@ -476,7 +422,7 @@ fn no_overwrite_keeps_an_occupied_destination_unread() {
     assert!(!has_succeeded(&tree), "keeping it uncompared is no success");
 
     // A vacant one is still created.
-    let tree = leaf(&edit("f.json", "", &[r#"{ path = ["a"], value = 1 }"#]));
+    let tree = leaf(&edit("f.json", "", &["a = 1"]));
     ok(&tree, &["sync", "--no-overwrite"]);
     assert_eq!(read(&tree, "f.json"), "{\n  \"a\": 1\n}\n");
 }
@@ -484,14 +430,7 @@ fn no_overwrite_keeps_an_occupied_destination_unread() {
 #[test]
 fn a_conflict_is_asked_about_once_for_the_whole_file() {
     let answer = |answer: &'static str| {
-        let tree = leaf(&edit(
-            "f.json",
-            "trigger = \"once\"",
-            &[
-                r#"{ path = ["a"], value = 1 }"#,
-                r#"{ path = ["b"], value = 2 }"#,
-            ],
-        ));
+        let tree = leaf(&edit("f.json", "trigger=once", &["a = 1", "b = 2"]));
         write(&tree, "f.json", "{\"a\": 0}");
         let assertion = tree
             .batfiles()
@@ -519,11 +458,7 @@ fn a_conflict_is_asked_about_once_for_the_whole_file() {
     assert_eq!(entries(&tree.path("home")), ["f.json"]);
 
     // A match is not a conflict, and is a success without a change.
-    let tree = leaf(&edit(
-        "f.json",
-        "trigger = \"once\"",
-        &[r#"{ path = ["a"], value = 1 }"#],
-    ));
+    let tree = leaf(&edit("f.json", "trigger=once", &["a = 1"]));
     write(&tree, "f.json", "{\"a\":1}");
     ok(&tree, &["sync", "--interactive"]);
     assert!(has_succeeded(&tree));
@@ -537,7 +472,7 @@ fn nothing_is_staged_while_the_prompt_waits_and_a_file_changed_meanwhile_is_kept
     use std::io::{Read as _, Write as _};
     use std::process::{Command, Stdio};
 
-    let tree = leaf(&edit("f.json", "", &[r#"{ path = ["a"], value = 1 }"#]));
+    let tree = leaf(&edit("f.json", "", &["a = 1"]));
     write(&tree, "f.json", "{\"a\": 0}");
     let mut child = Command::new(assert_cmd::cargo::cargo_bin("batfiles"))
         .args(["sync", "--interactive"])
@@ -575,11 +510,7 @@ fn nothing_is_staged_while_the_prompt_waits_and_a_file_changed_meanwhile_is_kept
 
 #[test]
 fn a_dry_run_tells_an_edit_from_a_creation_a_match_and_an_error() {
-    let tree = leaf(&edit(
-        "deep/f.json",
-        "trigger = \"once\"",
-        &[r#"{ path = ["a", "b"], value = 1 }"#],
-    ));
+    let tree = leaf(&edit("deep/f.json", "trigger=once", &["a.b = 1"]));
     let dry = |args: &[&str]| {
         let before = traces(&tree);
         let assertion = tree
@@ -592,7 +523,7 @@ fn a_dry_run_tells_an_edit_from_a_creation_a_match_and_an_error() {
     };
     let stderr = stderr_of(&dry(&[]).success());
     assert!(stderr.contains("would create "), "{stderr}");
-    assert!(stderr.contains(r#"would assign ["a", "b"]"#), "{stderr}");
+    assert!(stderr.contains("would assign a.b"), "{stderr}");
 
     fs::create_dir(tree.home("deep")).expect("a parent");
     write(&tree, "deep/f.json", "{\"a\": {\"b\": 1}}");
@@ -609,16 +540,12 @@ fn a_dry_run_tells_an_edit_from_a_creation_a_match_and_an_error() {
 
     write(&tree, "deep/f.json", "{\"a\": []}");
     let stderr = stderr_of(&dry(&[]).code(1));
-    assert!(stderr.contains(r#"leads through `["a"]`"#), "{stderr}");
+    assert!(stderr.contains("leads through `a`"), "{stderr}");
 }
 
 #[test]
 fn a_toml_table_with_a_subtables_header_above_its_dotted_keys_is_edited() {
-    let tree = leaf(&edit(
-        "f.toml",
-        "",
-        &[r#"{ path = ["a", "b", "v"], value = 1 }"#],
-    ));
+    let tree = leaf(&edit("f.toml", "", &["a.b.v = 1"]));
     let original = "[a.b.c]\nx = 1\n[a]\nb.y = 2\n";
     write(&tree, "f.toml", original);
     let stderr = ok(&tree, &["sync", "--dry-run"]);
@@ -630,11 +557,7 @@ fn a_toml_table_with_a_subtables_header_above_its_dotted_keys_is_edited() {
 
 #[test]
 fn an_expression_that_fails_is_quoted_as_written() {
-    let tree = leaf(&edit(
-        "f.json",
-        "",
-        &[r#"{ path = ["a"], expression = "[env.TOKEN, data.absent]" }"#],
-    ));
+    let tree = leaf(&edit("f.json", "", &["a = ${[env.TOKEN, data.absent]}"]));
     let assertion = tree.batfiles().env("TOKEN", SECRET).arg("sync").assert();
     let stderr = stderr_of(&assertion.code(1));
     assert!(stderr.contains("[env.TOKEN, data.absent]"), "{stderr}");
@@ -643,17 +566,17 @@ fn an_expression_that_fails_is_quoted_as_written() {
 
 #[test]
 fn a_format_is_named_by_the_extension_or_the_field() {
-    let value = [r#"{ path = ["a"], value = 1 }"#];
-    for (dest, fields, expected) in [
+    let value = ["a = 1"];
+    for (dest, attributes, expected) in [
         ("f.json", "", "{\n  \"a\": 1\n}\n"),
         ("f.JSONC", "", "{\n  \"a\": 1\n}\n"),
         ("f.toml", "", "a = 1\n"),
         ("f.yml", "", "a: 1\n"),
         ("f.yaml", "", "a: 1\n"),
-        ("config", "format = \"yaml\"", "a: 1\n"),
-        ("f.json", "format = \"toml\"", "a = 1\n"),
+        ("config", "format=yaml", "a: 1\n"),
+        ("f.json", "format=toml", "a = 1\n"),
     ] {
-        let tree = leaf(&edit(dest, fields, &value));
+        let tree = leaf(&edit(dest, attributes, &value));
         ok(&tree, &["sync"]);
         assert_eq!(read(&tree, dest), expected);
     }
@@ -663,19 +586,14 @@ fn a_format_is_named_by_the_extension_or_the_field() {
     let tree = leaf(&edit("f.json", "", &value));
     write(&tree, "f.json", text);
     let stderr = fails(&tree, &["sync"]);
-    assert!(stderr.contains("set `format = \"jsonc\"`"), "{stderr}");
+    assert!(stderr.contains("set `format=jsonc`"), "{stderr}");
     assert_eq!(read(&tree, "f.json"), text);
-    tree.write_manifest(&edit("f.json", "format = \"jsonc\"", &value));
+    tree.write_manifest(&edit("f.json", "format=jsonc", &value));
     ok(&tree, &["sync"]);
     assert_eq!(read(&tree, "f.json"), "{ // c\n  \"a\": 1\n}\n");
 
     // A templated destination's name is known only once it is evaluated.
-    let manifest = |name: &str| {
-        format!(
-            "[vars]\nname = \"{name}\"\n\n{}",
-            edit("${name}", "", &value)
-        )
-    };
+    let manifest = |name: &str| format!("[vars]\nname: {name}\n\n{}", edit("${name}", "", &value));
     let tree = leaf(&manifest("f.toml"));
     ok(&tree, &["sync"]);
     assert_eq!(read(&tree, "f.toml"), "a = 1\n");
@@ -686,94 +604,42 @@ fn a_format_is_named_by_the_extension_or_the_field() {
 
 #[test]
 fn a_manifest_with_an_invalid_assignment_is_rejected_whole() {
-    for (dest, fields, values, expected) in [
-        ("f.json", "", &[][..], "`values` is empty"),
+    for (dest, attributes, assignments, expected) in [
+        ("f.json", "", &[][..], "assigns at least one value"),
         (
             "f.json",
             "",
-            &["{ path = [], value = 1 }"],
-            "the `path` of value 1 is empty",
-        ),
-        (
-            "f.json",
-            "",
-            &[
-                r#"{ path = ["a", "b"], value = 1 }"#,
-                r#"{ path = ["a", "b"], value = 1 }"#,
-            ],
-            r#"assigns `["a", "b"]` more than once"#,
+            &["a.b = 1", "a.b = 1"],
+            "assigns `a.b` more than once",
         ),
         (
             "f.json",
             "",
-            &[
-                r#"{ path = ["a", "b"], value = 1 }"#,
-                r#"{ path = ["a"], value = {} }"#,
-            ],
-            r#"assigns both `["a"]` and `["a", "b"]`"#,
+            &["a.b = 1", "a = {}"],
+            "assigns both `a` and `a.b`",
         ),
+        ("f.json", "", &["a = ${1 +}"], "expected an expression"),
         (
             "f.json",
             "",
-            &[r#"{ path = ["a"], expression = "1 +" }"#],
-            "is not a valid expression",
+            &["a = [{ b = 2026-01-01 }]"],
+            "`a[0].b` holds a date or time",
         ),
-        (
-            "f.json",
-            "",
-            &[r#"{ path = ["a"], value = [{ b = 2026-01-01 }] }"#],
-            "`value[0].b` holds a date or time",
-        ),
-        (
-            "f.json",
-            "",
-            &[r#"{ path = ["a"], value = nan }"#],
-            "`value` holds NaN or an infinity",
-        ),
-        (
-            "f.json",
-            "",
-            &[r#"{ path = ["a", 0], value = 1 }"#],
-            "expected a string",
-        ),
-        (
-            "f.json",
-            "",
-            &[r#"{ path = ["a"], value = 1, operation = "first" }"#],
-            "unknown field `operation`",
-        ),
-        (
-            "f.conf",
-            "",
-            &[r#"{ path = ["a"], value = 1 }"#],
-            "does not end in `.json`",
-        ),
-        (
-            "f.json",
-            "format = \"ini\"",
-            &[r#"{ path = ["a"], value = 1 }"#],
-            "unknown variant `ini`",
-        ),
+        ("f.json", "", &["a = nan"], "`a` holds NaN or an infinity"),
+        ("f.conf", "", &["a = 1"], "does not end in `.json`"),
+        ("f.json", "format=ini", &["a = 1"], "not `ini`"),
     ] {
-        let stderr = rejected(&edit(dest, fields, values));
+        let stderr = rejected(&edit(dest, attributes, assignments));
         assert!(stderr.contains(expected), "{expected}:\n{stderr}");
     }
     // Neither a longer key nor one with a dot is inside a shorter one.
-    let tree = leaf(&edit(
-        "f.json",
-        "",
-        &[
-            r#"{ path = ["a"], value = 1 }"#,
-            r#"{ path = ["ab"], value = 1 }"#,
-            r#"{ path = ["a.b"], value = 1 }"#,
-        ],
-    ));
+    let tree = leaf(&edit("f.json", "", &["a = 1", "ab = 1", r#""a.b" = 1"#]));
     ok(&tree, &["sync"]);
 }
 
 #[test]
 fn a_failed_edit_changes_nothing_and_shows_nothing_the_file_holds() {
-    let first = r#"{ path = ["first"], value = 1 }"#;
+    let first = "first = 1";
     for (format, text, second, expected) in [
         (
             "json",
@@ -808,49 +674,49 @@ fn a_failed_edit_changes_nothing_and_shows_nothing_the_file_holds() {
         (
             "json",
             format!("{{\"token\": \"{SECRET}\"}}"),
-            r#"{ path = ["token", "inner"], value = 1 }"#.to_owned(),
-            r#"`["token", "inner"]` leads through `["token"]`, which is not an object"#,
+            "token.inner = 1".to_owned(),
+            "`token.inner` leads through `token`, which is not an object",
         ),
         (
             "json",
             format!("{{\"token\": \"{SECRET}\", \"token\": \"{SECRET}\"}}"),
-            r#"{ path = ["token"], value = 1 }"#.to_owned(),
-            r#"writes the key `["token"]` more than once"#,
+            "token = 1".to_owned(),
+            "writes the key `token` more than once",
         ),
         (
             "toml",
             format!("a.token = \"{SECRET}\"\n"),
-            r#"{ path = ["a"], value = 1 }"#.to_owned(),
-            r#"`["a"]` cannot be assigned"#,
+            "a = 1".to_owned(),
+            "`a` cannot be assigned",
         ),
         (
             "json",
             format!("{{\"token\": \"{SECRET}\"}}"),
-            r#"{ path = ["second"], expression = "env.TOKEN + nope" }"#.to_owned(),
+            "second = ${env.TOKEN + nope}".to_owned(),
             "`nope` is not declared",
         ),
         (
             "json",
             format!("{{\"token\": \"{SECRET}\"}}"),
-            r#"{ path = ["second"], expression = "[env]" }"#.to_owned(),
+            "second = ${[env]}".to_owned(),
             "its value is not, or holds something that is not, a string",
         ),
         (
             "json",
             format!("{{\"token\": \"{SECRET}\"}}"),
-            r#"{ path = ["second"], template = "${env.TOKEN} ${env.TOKEN + nope}" }"#.to_owned(),
-            "template \"${env.TOKEN} ${env.TOKEN + nope}\" cannot be evaluated at character 28: \
+            r#"second = "${env.TOKEN} ${env.TOKEN + nope}""#.to_owned(),
+            "`second` \"${env.TOKEN} ${env.TOKEN + nope}\" cannot be evaluated at character 28: \
              `nope` is not declared",
         ),
         (
             "json",
             format!("{{\"token\": \"{SECRET}\"}}"),
-            r#"{ path = ["second"], template = "${env.TOKEN} ${[env.TOKEN]}" }"#.to_owned(),
+            r#"second = "${env.TOKEN} ${[env.TOKEN]}""#.to_owned(),
             "its value is not a string, number, or boolean",
         ),
     ] {
         let dest = format!("f.{format}");
-        let tree = leaf(&edit(&dest, "trigger = \"once\"", &[first, &second]));
+        let tree = leaf(&edit(&dest, "trigger=once", &[first, &second]));
         write(&tree, &dest, &text);
         let before = age(&tree.home(&dest));
         for args in [
@@ -866,9 +732,7 @@ fn a_failed_edit_changes_nothing_and_shows_nothing_the_file_holds() {
                 .code(1);
             let (stderr, stdout) = (stderr_of(&assertion), stdout_of(&assertion));
             assert!(stderr.contains(expected), "{expected}:\n{stderr}");
-            let evaluated = ["expression", "template"]
-                .iter()
-                .any(|by| second.contains(by));
+            let evaluated = second.contains("${");
             assert!(stderr.contains(&display(&tree.home(&dest))) || evaluated);
             assert!(!stderr.contains(SECRET), "{stderr}");
             assert!(!stdout.contains(SECRET), "{stdout}");
@@ -883,7 +747,7 @@ fn a_failed_edit_changes_nothing_and_shows_nothing_the_file_holds() {
 /// Parsing the first of these overflows the stack, and the second does where the stack is small.
 #[test]
 fn a_toml_file_nested_too_deeply_is_refused_unchanged() {
-    let tree = leaf(&edit("f.toml", "", &[r#"{ path = ["first"], value = 1 }"#]));
+    let tree = leaf(&edit("f.toml", "", &["first = 1"]));
     for (tables, parts) in [(78, 79), (40, 50)] {
         let value = nested_tables(tables, parts);
         let text = format!("token = \"{SECRET}\"\n\na = {value} # {SECRET}\n");
@@ -917,10 +781,7 @@ fn no_output_shows_a_value() {
     let tree = leaf(&edit(
         "f.json",
         "",
-        &[
-            r#"{ path = ["given"], expression = "env.TOKEN" }"#,
-            r#"{ path = ["text"], template = "is ${env.TOKEN}" }"#,
-        ],
+        &["given = ${env.TOKEN}", r#"text = "is ${env.TOKEN}""#],
     ));
     write(&tree, "f.json", "{\"held\": \"MARKER\"}");
     let mut said = String::new();
@@ -940,24 +801,25 @@ fn no_output_shows_a_value() {
     run(&["sync", "-vvv"], "");
     assert_eq!(json(&tree, "f.json")["given"], SECRET);
     assert_eq!(json(&tree, "f.json")["text"], format!("is {SECRET}"));
-    assert!(said.contains(r#"assigned ["given"]"#), "{said}");
-    assert!(said.contains(r#"assigned ["text"]"#), "{said}");
+    assert!(said.contains("assigned given"), "{said}");
+    assert!(said.contains("assigned text"), "{said}");
     assert!(!said.contains(SECRET) && !said.contains("MARKER"), "{said}");
 }
 
-/// A leaf including a remote whose one action assigns `values`, with `fields` on the inclusion.
-fn including(remote: &str, values: &[&str], fields: &str) -> (BareRepo, Tree) {
+/// A leaf including a remote whose one action assigns `values`, with
+/// `attributes` on the inclusion.
+fn including(remote: &str, values: &[&str], attributes: &str) -> (BareRepo, Tree) {
     let origin = BareRepo::new();
     let manifest = format!(
         "[data]\nmodels = [\"theirs\"]\n\n{}",
         edit("f.json", "", values)
     );
-    origin.publish("batfiles.toml", &manifest, "the manifest");
+    origin.publish("batfiles.conf", &manifest, "the manifest");
     let tree = Tree::new();
     tree.write_manifest(&format!(
         "[data]\nmodels = [\"leaf\"]\nprivate = \"{SECRET}\"\n\n\
-         [remotes.corp]\ntype = \"git\"\nurl = \"{{origin}}\"\n{remote}\n\n\
-         [[actions]]\ntype = \"include-remote\"\nremote = \"corp\"\n{fields}\n"
+         [remotes]\ncorp: git \"{{origin}}\" {remote}\n\n\
+         [actions]\ninclude-remote corp {attributes}\n"
     ));
     tree.point_at_origin(&origin);
     (origin, tree)
@@ -965,13 +827,13 @@ fn including(remote: &str, values: &[&str], fields: &str) -> (BareRepo, Tree) {
 
 #[test]
 fn an_included_action_reads_its_inclusions_data() {
-    let models = [r#"{ path = ["models"], expression = "data.models" }"#];
-    for (fields, expected) in [
+    let models = ["models = ${data.models}"];
+    for (attributes, expected) in [
         ("", "theirs"),
-        ("data = { models = [\"literal\"] }", "literal"),
-        ("pass-data = [\"models\"]", "machine"),
+        ("data.models=[\"literal\"]", "literal"),
+        ("pass-data=[models]", "machine"),
     ] {
-        let (_origin, tree) = including("", &models, fields);
+        let (_origin, tree) = including("", &models, attributes);
         tree.write_machine_data("models = [\"machine\"]\n");
         ok(&tree, &["sync"]);
         assert_eq!(
@@ -981,15 +843,12 @@ fn an_included_action_reads_its_inclusions_data() {
     }
 
     // A template reads the same scope.
-    let first = [r#"{ path = ["model"], template = "is ${data.models[0]}" }"#];
+    let first = [r#"model = "is ${data.models[0]}""#];
     let (_origin, tree) = including("", &first, "");
     ok(&tree, &["sync"]);
     assert_eq!(json(&tree, "f.json")["model"], "is theirs");
 
-    let private = [
-        r#"{ path = ["models"], value = [] }"#,
-        r#"{ path = ["private"], expression = "data.private" }"#,
-    ];
+    let private = ["models = []", "private = ${data.private}"];
     let (_origin, tree) = including("", &private, "");
     write(&tree, "f.json", "{\"models\": [1]}");
     let stderr = fails(&tree, &["sync"]);
@@ -1007,16 +866,13 @@ fn an_included_action_reads_the_environment_only_by_permission() {
         let assertion = tree.batfiles().env("TOKEN", SECRET).arg("sync").assert();
         (origin, tree, assertion)
     };
-    for reads in [
-        r#"{ path = ["token"], expression = "env.TOKEN" }"#,
-        r#"{ path = ["token"], template = "${env.TOKEN}" }"#,
-    ] {
+    for reads in ["token = ${env.TOKEN}", r#"token = "${env.TOKEN}""#] {
         let (_origin, tree, assertion) = sync("", reads);
         let stderr = stderr_of(&assertion.code(1));
         assert!(
             stderr.contains(
                 "reads `env`, which a template or expression in an included manifest may do only \
-                 if the leaf's `[remotes.corp]` sets `allow-env-templates = true`"
+                 if the leaf's `corp` remote sets `allow-env-templates=true`"
             ),
             "{stderr}"
         );
@@ -1024,19 +880,16 @@ fn an_included_action_reads_the_environment_only_by_permission() {
         assert_eq!(read(&tree, "f.json"), "{\"kept\": 0}");
         assert_eq!(entries(&tree.path("home")), ["f.json"]);
 
-        let (_origin, tree, assertion) = sync("allow-env-templates = true", reads);
+        let (_origin, tree, assertion) = sync("allow-env-templates=true", reads);
         assertion.success();
         assert_eq!(json(&tree, "f.json")["token"], SECRET);
     }
 
     // A read that is skipped needs no permission.
     for (skipped, expected) in [
+        ("token = ${false && env.TOKEN}", serde_json::json!(false)),
         (
-            r#"{ path = ["token"], expression = "false && env.TOKEN" }"#,
-            serde_json::json!(false),
-        ),
-        (
-            r#"{ path = ["token"], template = "${false && env.TOKEN}" }"#,
+            r#"token = "${false && env.TOKEN}""#,
             serde_json::json!("false"),
         ),
     ] {
@@ -1048,7 +901,7 @@ fn an_included_action_reads_the_environment_only_by_permission() {
 
 #[test]
 fn only_a_regular_file_is_edited() {
-    let tree = leaf(&edit("f.json", "", &[r#"{ path = ["a"], value = 1 }"#]));
+    let tree = leaf(&edit("f.json", "", &["a = 1"]));
     fs::create_dir(tree.home("f.json")).expect("a directory");
     let stderr = fails(&tree, &["sync"]);
     assert!(stderr.contains("it is a directory"), "{stderr}");
@@ -1062,7 +915,7 @@ mod unix {
 
     use super::*;
 
-    const ONE: [&str; 1] = [r#"{ path = ["a"], value = 1 }"#];
+    const ONE: [&str; 1] = ["a = 1"];
 
     fn mode(path: &Path) -> u32 {
         fs::symlink_metadata(path)

@@ -53,14 +53,10 @@ fn decisions(bootstrap: &BootstrapDecisions) -> Vec<String> {
 }
 
 /// Parse the `[default-disabled]` section from a complete manifest.
-fn candidates(manifest: &str) -> DefaultDisabled {
-    crate::manifest::Manifest::parse(
-        manifest,
-        crate::manifest::file::ManifestFormat::Toml,
-        crate::manifest::ReadAs::Leaf,
-    )
-    .expect("valid candidates")
-    .default_disabled
+fn candidates(manifest: &str) -> Vec<DisabledCandidate> {
+    crate::manifest::Manifest::parse(manifest, crate::manifest::ReadAs::Leaf)
+        .expect("valid candidates")
+        .default_disabled
 }
 
 /// A machine whose machine roots are a fresh temporary directory.
@@ -75,7 +71,7 @@ fn machine(dir: &tempfile::TempDir) -> MachineRoots {
 /// left behind, or `None` where none was written.
 fn adopt(
     bootstrap: &BootstrapDecisions,
-    candidates: &DefaultDisabled,
+    candidates: &[DisabledCandidate],
     vars: &[(&str, &str)],
     dir: &tempfile::TempDir,
 ) -> Option<DisabledItems> {
@@ -86,7 +82,7 @@ fn adopt(
 /// behind.
 fn adopt_in(
     bootstrap: &BootstrapDecisions,
-    candidates: &DefaultDisabled,
+    candidates: &[DisabledCandidate],
     vars: &[(&str, &str)],
     dir: &tempfile::TempDir,
     mode: RunMode,
@@ -102,7 +98,7 @@ fn adopt_in(
         .collect();
     let host = HostNamespaces::capture(&env([]));
     let variables = VarScope::layered(
-        crate::vars::scope::ManifestVars::leaf(values),
+        Some(values),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
@@ -195,10 +191,7 @@ fn a_fresh_machine_takes_the_candidates_the_repository_declared() {
     let dir = temp();
     let document = adopt(
         &read([], []),
-        &candidates(
-            "[[default-disabled.actions]]\nid = \"p10k\"\n\n\
-                 [[default-disabled.groups]]\nid = \"gui\"\n",
-        ),
+        &candidates("[default-disabled]\naction p10k\ngroup gui\n"),
         &[],
         &dir,
     )
@@ -217,7 +210,7 @@ fn a_machine_that_already_has_a_document_is_not_offered_them() {
 
     let document = adopt(
         &read([("--disable-group", "gui")], []),
-        &candidates("[[default-disabled.actions]]\nid = \"p10k\"\n"),
+        &candidates("[default-disabled]\naction p10k\n"),
         &[],
         &dir,
     )
@@ -238,7 +231,7 @@ fn an_explicit_enable_outranks_the_candidate_that_named_it() {
     let dir = temp();
     let document = adopt(
         &read([("--enable-action", "p10k")], []),
-        &candidates("[[default-disabled.actions]]\nid = \"p10k\"\n"),
+        &candidates("[default-disabled]\naction p10k\n"),
         &[],
         &dir,
     );
@@ -253,7 +246,7 @@ fn the_command_line_outranks_the_environment() {
             [("--disable-action", "p10k")],
             [("BATFILES_ENABLE_ACTIONS", "p10k")],
         ),
-        &candidates("[[default-disabled.actions]]\nid = \"p10k\"\n"),
+        &candidates("[default-disabled]\naction p10k\n"),
         &[],
         &dir,
     )
@@ -278,10 +271,8 @@ fn enable_outranks_disable_within_one_source() {
 
 #[test]
 fn a_candidate_is_offered_only_where_its_condition_admits_it() {
-    let declared = candidates(
-        "[[default-disabled.actions]]\nid = \"p10k\"\nwhen = \"slow\"\n\n\
-             [[default-disabled.actions]]\nid = \"nvim\"\nunless = \"slow\"\n",
-    );
+    let declared =
+        candidates("[default-disabled]\naction p10k when=slow\naction nvim unless=slow\n");
 
     let slow = temp();
     let document =
@@ -299,7 +290,7 @@ fn a_condition_this_machine_cannot_decide_leaves_the_candidate_alone() {
     let dir = temp();
     let document = adopt(
         &read([], []),
-        &candidates("[[default-disabled.actions]]\nid = \"p10k\"\nwhen = \"nowhere\"\n"),
+        &candidates("[default-disabled]\naction p10k when=nowhere\n"),
         &[],
         &dir,
     );
@@ -309,7 +300,7 @@ fn a_condition_this_machine_cannot_decide_leaves_the_candidate_alone() {
 #[test]
 fn a_dry_run_adopts_for_the_run_and_writes_nothing() {
     let dir = temp();
-    let candidates = candidates("[[default-disabled.actions]]\nid = \"p10k\"\n");
+    let candidates = candidates("[default-disabled]\naction p10k\n");
     let bootstrap =
         BootstrapDecisions::read(&options([]), &env([]), &quiet()).expect("no decisions");
     let (adopted, written) = adopt_in(&bootstrap, &candidates, &[], &dir, RunMode::DryRun);

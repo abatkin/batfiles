@@ -12,7 +12,6 @@ use super::DeclarationName;
 use super::ReadAs;
 use super::actions::{EditConfigAction, IncludeRemoteAction, RunAction};
 use super::diagnostic::ManifestError;
-use super::file::ManifestFormat;
 use super::remote::Remote;
 use super::trigger::{AfterTarget, RunCommand, Trigger};
 use crate::manifest::assignment::{AssignmentSource, ConfigFormat, ConfigPath};
@@ -56,19 +55,12 @@ pub(super) fn named_remote_of(written: &RepoPath) -> String {
     written.remote().map(ItemId::to_string).unwrap_or_default()
 }
 
-/// The fields an assignment writes, for the message that says it must write one.
-fn fields_written(fields: &[&str]) -> String {
-    match fields {
-        [] => "none of them".to_owned(),
-        fields => {
-            let quoted: Vec<String> = fields.iter().map(|field| format!("`{field}`")).collect();
-            quoted.join(" and ")
-        }
-    }
+/// How to declare the remote `id` that a record needs.
+fn add_remote(id: &str) -> String {
+    format!("add it to `[remotes]`, such as `{id}: git <url>`")
 }
 
-/// Manifest validation failures, including value and cross-record constraints. Displays as the
-/// message for a TOML manifest; [`message`](Self::message) gives that for either format.
+/// Manifest validation failures, including value and cross-record constraints.
 #[derive(Debug, Error)]
 pub(crate) enum ManifestErrorKind {
     #[error("action {second} repeats the id `{id}`, which action {first} already uses")]
@@ -143,10 +135,9 @@ pub(crate) enum ManifestErrorKind {
 
     /// A source references an undeclared remote.
     #[error(
-        "{record}: source `{written}` names {}, which this manifest does not \
-         declare; add a `[remotes.{}]` record",
+        "{record}: source `{written}` names {}, which this manifest does not declare; {}",
         tree_of(.written),
-        named_remote_of(.written)
+        add_remote(&named_remote_of(.written))
     )]
     SourceRemoteUndeclared {
         record: DeclarationName,
@@ -200,8 +191,8 @@ pub(crate) enum ManifestErrorKind {
 
     /// An `include-remote` naming a remote no `[remotes]` entry declares.
     #[error(
-        "{record}: remote `{remote}` is not declared by this manifest; \
-         add a `[remotes.{remote}]` record"
+        "{record}: remote `{remote}` is not declared by this manifest; {}",
+        add_remote(.remote.as_str())
     )]
     InclusionRemoteUndeclared {
         record: DeclarationName,
@@ -248,51 +239,29 @@ pub(crate) enum ManifestErrorKind {
     },
 
     /// An `edit-config` action that assigns nothing.
-    #[error("{record}: `values` is empty; an `edit-config` action assigns at least one value")]
+    #[error(
+        "{record}: the block is empty; an `edit-config` action assigns at least one value, as \
+         `key = value`"
+    )]
     NothingAssigned { record: DeclarationName },
 
-    /// An assignment to the whole of a file rather than to a value in it.
-    #[error("{record}: the `path` of value {number} is empty; a path names at least one key")]
-    AssignmentPathEmpty {
-        record: DeclarationName,
-        number: usize,
-    },
-
-    /// An assignment with several of its three forms, or none.
-    #[error(
-        "{record}: the assignment to `{}` must have exactly one of `value`, `expression`, and \
-         `template`; it has {}",
-        .path.written_in(ManifestFormat::Toml),
-        fields_written(.written)
-    )]
-    AssignmentSource {
-        record: DeclarationName,
-        path: ConfigPath,
-        written: Vec<&'static str>,
-    },
-
-    /// An assignment's expression or template does not parse. `field` holds it in TOML.
-    #[error("{record}: {field} {source}")]
+    /// An assignment's expression or template does not parse.
+    #[error("{record}: `{path}` {source}")]
     AssignmentSyntax {
         record: DeclarationName,
         path: ConfigPath,
-        field: &'static str,
         source: Box<SyntaxError>,
     },
 
     /// Two assignments to one path.
-    #[error("{record}: assigns `{}` more than once", .path.written_in(ManifestFormat::Toml))]
+    #[error("{record}: assigns `{path}` more than once")]
     AssignmentRepeated {
         record: DeclarationName,
         path: ConfigPath,
     },
 
     /// An assignment to a value and another to something inside it.
-    #[error(
-        "{record}: assigns both `{}` and `{}`, which is inside it",
-        .outer.written_in(ManifestFormat::Toml),
-        .inner.written_in(ManifestFormat::Toml)
-    )]
+    #[error("{record}: assigns both `{outer}` and `{inner}`, which is inside it")]
     AssignmentsOverlap {
         record: DeclarationName,
         outer: ConfigPath,
@@ -316,14 +285,14 @@ pub(crate) enum ManifestErrorKind {
     )]
     MissingTriggerOnRun { record: DeclarationName },
 
-    /// A trigger that is written in both of its table forms.
-    #[error("{record}: a trigger table writes `every` or `after`, not both")]
+    /// A trigger with both of its attributes.
+    #[error("{record}: a trigger is `trigger.every` or `trigger.after`, not both")]
     EveryAndAfter { record: DeclarationName },
 
     /// An action whose trigger keeps state, without the `id` that state is kept under.
     #[error(
-        "{record}: a `{trigger}` trigger records when the action last succeeded under the \
-         action's address, so the action needs an `id`"
+        "{record}: its `{trigger}` trigger records when the action last succeeded under the \
+         action's address, so the action needs an ID: start it with `<id>:`"
     )]
     StatefulTriggerWithoutId {
         record: DeclarationName,
@@ -360,8 +329,8 @@ pub(crate) enum ManifestErrorKind {
 
     /// An `after` remote the manifest does not declare.
     #[error(
-        "{record}: `after` names `@{remote}`, which this manifest does not declare; add a \
-         `[remotes.{remote}]` record"
+        "{record}: `after` names `@{remote}`, which this manifest does not declare; {}",
+        add_remote(.remote.as_str())
     )]
     AfterRemoteUndeclared {
         record: DeclarationName,
@@ -403,22 +372,22 @@ pub(crate) enum ManifestErrorKind {
         key: String,
     },
 
-    /// A variable's own fields beside the cases it lists.
+    /// A variable's own fields beside its cases.
     #[error(
-        "{record}: `{field}` cannot be written beside `cases`: a variable either lists `cases`, \
-         each with its own fields, or is one declaration"
+        "{record}: `{field}` cannot be written beside a block of cases: a variable either has \
+         cases, each with its own attributes, or is one declaration"
     )]
     FieldBesideCases {
         record: DeclarationName,
         field: &'static str,
     },
 
-    /// A `[vars]` table that neither runs a command nor lists cases.
-    #[error("{record}: a dynamic-variable table needs `command`, or lists `cases`")]
+    /// A variable with neither a value, a command, nor cases.
+    #[error("{record}: a variable needs a value, `command=`, or a block of cases")]
     VariableUnsourced { record: DeclarationName },
 
-    /// A variable whose `cases` list is empty.
-    #[error("{record}: `cases` is empty; list at least one case")]
+    /// A variable whose block has no cases.
+    #[error("{record}: the block is empty; write at least one case in it")]
     CasesEmpty { record: DeclarationName },
 
     /// A case that always matches, before the last one.
@@ -431,19 +400,15 @@ pub(crate) enum ManifestErrorKind {
         case: usize,
     },
 
-    /// A case with a string `value` and a field of a dynamic declaration.
+    /// A case with a value and a field of a dynamic declaration.
     #[error(
-        "{record}: `{field}` cannot be written beside `value`: a case chooses a string `value` \
-         or runs a `command`, and each takes only its own fields"
+        "{record}: `{field}` cannot be written beside a value: a case is a value or runs a \
+         `command`, and each takes only its own attributes"
     )]
     FieldBesideValue {
         record: DeclarationName,
         field: &'static str,
     },
-
-    /// A case with neither a `value` nor a `command`.
-    #[error("{record}: a case needs `value` or `command`")]
-    CaseUnsourced { record: DeclarationName },
 
     /// A dynamic declaration whose command could never finish in time.
     #[error(
@@ -458,8 +423,8 @@ pub(crate) enum ManifestErrorKind {
 
     /// A `release` naming a forge no `[forges]` entry declares.
     #[error(
-        "{record}: release names forge `{forge}`, which this manifest does not declare; \
-         add a `[forges.{forge}]` record"
+        "{record}: release names forge `{forge}`, which this manifest does not declare; add \
+         `{forge}: <origin> <api>` to `[forges]`"
     )]
     ForgeUndeclared {
         record: DeclarationName,
@@ -472,7 +437,8 @@ pub(crate) enum ManifestErrorKind {
 
     /// A forge that asks Git for credentials, at a URL that would send them in the clear.
     #[error(
-        "{record}: {field} is not https://, and a forge with `credentials = \"git\"` sends them only over https://"
+        "{record}: {field} is not https://, and a forge with `credentials=git` sends them only \
+         over https://"
     )]
     ForgeCredentialsNotHttps {
         record: DeclarationName,
@@ -481,9 +447,9 @@ pub(crate) enum ManifestErrorKind {
 
     /// A forge that would send a credential looked up for its origin to another host.
     #[error(
-        "{record}: api is not on the origin's host and port, so a forge with \
-         `credentials = \"git\"` would send the origin's credential elsewhere; only \
-         https://github.com may name https://api.github.com"
+        "{record}: api is not on the origin's host and port, so a forge with `credentials=git` \
+         would send the origin's credential elsewhere; only https://github.com may name \
+         https://api.github.com"
     )]
     ForgeCredentialsElsewhere { record: DeclarationName },
 
@@ -708,8 +674,8 @@ fn template_problem(
     })
 }
 
-/// Check an `edit-config` action's format and values: each path is written once, holds no other,
-/// and has one source, whose expression or template parses. The format of a templated destination
+/// Check an `edit-config` action's format and values: each path is written once and holds no other,
+/// and each expression and template parses. The format of a templated destination
 /// is known only when the action runs.
 pub(super) fn check_edit(
     action: &EditConfigAction,
@@ -731,52 +697,24 @@ pub(super) fn check_edit(
         .at(record.path().key("values")));
     }
     let assigned = |index: usize| record.path().key("values").index(index);
-    let malformed = |index: usize, field: &'static str, error: &SyntaxError| {
-        ManifestErrorKind::AssignmentSyntax {
-            record: record.clone(),
-            path: action.values[index].path.clone(),
-            field,
-            source: Box::new(error.clone()),
-        }
-        .at(assigned(index).key(field))
-    };
     for (index, assignment) in action.values.iter().enumerate() {
         let path = &assignment.path;
-        if path.keys().is_empty() {
-            return Err(ManifestErrorKind::AssignmentPathEmpty {
+        let parsed = match &assignment.source {
+            AssignmentSource::Value(_) => Ok(()),
+            AssignmentSource::Expression(expression) => {
+                expression.syntax().map_err(|error| (error, "expression"))
+            }
+            AssignmentSource::Template(template) => {
+                template.syntax().map_err(|error| (error, "template"))
+            }
+        };
+        if let Err((error, field)) = parsed {
+            return Err(ManifestErrorKind::AssignmentSyntax {
                 record: record.clone(),
-                number: index + 1,
+                path: path.clone(),
+                source: Box::new(error.clone()),
             }
-            .at(assigned(index).key("path")));
-        }
-        match assignment.source() {
-            None => {
-                let written = assignment.sources_written();
-                let fields: Vec<FieldPath> = written
-                    .iter()
-                    .map(|field| assigned(index).key(field))
-                    .collect();
-                let error = ManifestErrorKind::AssignmentSource {
-                    record: record.clone(),
-                    path: path.clone(),
-                    written,
-                };
-                return Err(match fields.is_empty() {
-                    true => error.at(assigned(index)),
-                    false => error.between_fields(fields),
-                });
-            }
-            Some(AssignmentSource::Value(_)) => {}
-            Some(AssignmentSource::Expression(expression)) => {
-                expression
-                    .syntax()
-                    .map_err(|error| malformed(index, "expression", error))?;
-            }
-            Some(AssignmentSource::Template(template)) => {
-                template
-                    .syntax()
-                    .map_err(|error| malformed(index, "template", error))?;
-            }
+            .at(assigned(index).key(field)));
         }
         for (first, earlier) in action.values[..index].iter().enumerate() {
             let (outer, inner) = match earlier.path.leads_to(path) {
@@ -979,39 +917,34 @@ pub(super) fn check_source(
     remotes: &BTreeMap<ItemId, Remote>,
 ) -> Result<(), ManifestError> {
     let path = written.path();
-    // The string spelling has neither field, and is located whole.
-    let source = || record.path().key(shape.field());
-    let bad_path = |error: ManifestErrorKind| Err(error.at(source().key("path")));
-    let bad_remote = |error: ManifestErrorKind| Err(error.at(source().key("remote")));
+    let refused = |error: ManifestErrorKind| Err(error.at(record.path().key(shape.field())));
     // An empty path with a remote ID can name a whole file remote; a plain empty source cannot.
     if written.remote().is_none() && path.is_empty() {
-        return bad_path(ManifestErrorKind::SourceEmpty {
+        return refused(ManifestErrorKind::SourceEmpty {
             record: record.clone(),
         });
     }
     if let Some(Remote::File(_)) = written.remote().and_then(|id| remotes.get(id)) {
         return match (path.is_empty(), shape) {
-            (false, _) => bad_path(ManifestErrorKind::SourceInsideFileRemote {
+            (false, _) => refused(ManifestErrorKind::SourceInsideFileRemote {
                 record: record.clone(),
                 written: written.clone(),
             }),
-            (true, SourceShape::Directory) => {
-                bad_remote(ManifestErrorKind::SourceDirIsFileRemote {
-                    record: record.clone(),
-                    written: written.clone(),
-                })
-            }
+            (true, SourceShape::Directory) => refused(ManifestErrorKind::SourceDirIsFileRemote {
+                record: record.clone(),
+                written: written.clone(),
+            }),
             (true, SourceShape::Any) => Ok(()),
         };
     }
     if path.starts_with(REMOTE_PREFIX) {
-        return bad_path(ManifestErrorKind::SourceStartsWithRemotePrefix {
+        return refused(ManifestErrorKind::SourceStartsWithRemotePrefix {
             record: record.clone(),
             written: written.clone(),
         });
     }
     if path == "~" || path.starts_with("~/") {
-        return bad_path(ManifestErrorKind::SourceInHome {
+        return refused(ManifestErrorKind::SourceInHome {
             record: record.clone(),
             field: shape.field(),
             dest_field,
@@ -1019,21 +952,21 @@ pub(super) fn check_source(
         });
     }
     if is_anchored(Path::new(path)) {
-        return bad_path(ManifestErrorKind::SourceNotRelative {
+        return refused(ManifestErrorKind::SourceNotRelative {
             record: record.clone(),
             written: written.clone(),
         });
     }
     match depth_within_tree(path) {
         None => {
-            return bad_path(ManifestErrorKind::SourceOutsideTree {
+            return refused(ManifestErrorKind::SourceOutsideTree {
                 record: record.clone(),
                 written: written.clone(),
             });
         }
         // `.` and paths such as `shell/..` resolve to the tree root.
         Some(0) => {
-            return bad_path(ManifestErrorKind::SourceIsWholeTree {
+            return refused(ManifestErrorKind::SourceIsWholeTree {
                 record: record.clone(),
                 written: written.clone(),
             });
@@ -1043,7 +976,7 @@ pub(super) fn check_source(
     if let Some(id) = written.remote()
         && !remotes.contains_key(id)
     {
-        return bad_remote(ManifestErrorKind::SourceRemoteUndeclared {
+        return refused(ManifestErrorKind::SourceRemoteUndeclared {
             record: record.clone(),
             written: written.clone(),
         });
@@ -1163,7 +1096,7 @@ pub(super) fn check_included_source(
             record: record.clone(),
             written: written.clone(),
         }
-        .at(record.path().key(field).key("remote")))
+        .at(record.path().key(field)))
     }
 }
 

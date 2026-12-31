@@ -25,7 +25,7 @@ want to select them individually.
 Copies, generated files, and downloads are *seeds*: after installation, the
 local content is allowed to diverge. A seed's ordinary run does not compare or
 overwrite it, unless you give the action another
-[trigger](../triggers.md#what-a-due-file-action-does): `trigger = "always"`
+[trigger](../triggers.md#what-a-due-file-action-does): `trigger=always`
 keeps the destination current on every sync.
 
 What you want to happen to a local change can settle the choice:
@@ -34,8 +34,8 @@ What you want to happen to a local change can settle the choice:
 | --- | --- | --- |
 | Live link: `symlink` | The repository's file has changed too | Linked again |
 | Editable copy: `copy` | Your edit is kept | Copied again |
-| Synchronized copy: `copy` with `trigger = "always"` | Backed up and replaced | Copied again |
-| Generated file: `template` | Your edit is kept, or with `trigger = "always"`, backed up and replaced | Rendered again |
+| Synchronized copy: `copy` with `trigger=always` | Backed up and replaced | Copied again |
+| Generated file: `template` | Your edit is kept, or with `trigger=always`, backed up and replaced | Rendered again |
 | Selected settings: `edit-config` | An assigned setting is set back, after a backup of the file. Every other setting is kept. | An assigned setting is added again. A deleted file returns with only the assigned settings. |
 
 These are the effects of the next `sync`, with each action's default trigger
@@ -51,12 +51,9 @@ explains each choice.
 
 ## Seed an editable configuration
 
-```toml
-[[actions]]
-type = "copy"
-id = "editor"
-source = "files/editor.toml"
-dest = "~/.config/my-editor/settings.toml"
+```conf
+[actions]
+editor: copy files/editor.toml ~/.config/my-editor/settings.toml
 ```
 
 Add the source file to your repository, then preview and apply:
@@ -74,22 +71,18 @@ The [entry filters](../repoformat.md#entry-filters) select children or archive e
 
 To keep the copy above the same as the repository's file, give it a trigger:
 
-```toml
-[[actions]]
-type = "copy"
-id = "editor"
-source = "files/editor.toml"
-dest = "~/.config/my-editor/settings.toml"
-trigger = "always"
+```conf
+[actions]
+editor: copy files/editor.toml ~/.config/my-editor/settings.toml trigger=always
 ```
 
 The other choices treat local changes differently:
 
-| `trigger` | An existing file, the first time | Your later edit | A later deletion |
+| Trigger | An existing file, the first time | Your later edit | A later deletion |
 | --- | --- | --- | --- |
-| `"missing"` | Kept | Kept | Installed again |
-| `"once"` | Backed up and replaced if it differs | Kept | Stays deleted |
-| `{ every = "24h" }` | Backed up and replaced if it differs | Replaced, after a backup, once a day has passed | Installed again, once a day has passed |
+| `trigger=missing` | Kept | Kept | Installed again |
+| `trigger=once` | Backed up and replaced if it differs | Kept | Stays deleted |
+| `trigger.every=24h` | Backed up and replaced if it differs | Replaced, after a backup, once a day has passed | Installed again, once a day has passed |
 
 - Finding a match counts as a success but not as a [change](../triggers.md#what-changed-means).
   So `once` is satisfied by a file that was already right, and a `run` action
@@ -107,13 +100,9 @@ See [triggers](../triggers.md) for the rest, including `bootstrap`.
 A generated file is readable by every user on most machines unless you say
 otherwise. Set `mode` on one that holds a secret:
 
-```toml
-[[actions]]
-type = "template"
-id = "api-config"
-source = "files/api.conf.tmpl"
-dest = "~/.config/my-tool/api.conf"
-mode = "0600"
+```conf
+[actions]
+api-config: template files/api.conf.tmpl ~/.config/my-tool/api.conf mode=0600
 ```
 
 **If the file already exists, secure it yourself before you sync.** On Unix:
@@ -135,7 +124,7 @@ What `chmod` protects depends on the action's trigger:
 
 Check earlier backups too: each keeps the permissions the file had at the time.
 
-Use `"0755"` for a script. Without `mode`, a replaced file keeps its permissions,
+Use `0755` for a script. Without `mode`, a replaced file keeps its permissions,
 but a symlink in the way is replaced by a file with
 [a new file's](../actions/template.md#permissions). `mode` has no effect on
 Windows.
@@ -163,24 +152,18 @@ to replace a link to its own template.
 
 Replace this illustrative URL with a source you trust:
 
-```toml
-[[actions]]
-type = "fetch-file"
-id = "theme"
-source = "https://downloads.example.com/editor/theme.toml"
-dest = "~/.config/my-editor/theme.toml"
+```conf
+[actions]
+theme: fetch-file https://downloads.example.com/editor/theme.toml ~/.config/my-editor/theme.toml
 ```
 
 A [template](../variables.md#templates) can fetch each machine's build:
 
-```toml
-[[actions]]
-type = "fetch-file"
-id = "tool"
-source = "https://downloads.example.com/tool/tool-${facts.os}-${facts.arch}.gz"
-dest = "~/.local/bin/tool"
-decompress = true
-executable = true
+```conf
+[actions]
+tool: fetch-file https://downloads.example.com/tool/tool-${facts.os}-${facts.arch}.gz ~/.local/bin/tool
+  decompress=true
+  executable=true
 ```
 
 To follow a project's GitHub releases instead of a fixed URL, see
@@ -188,7 +171,7 @@ To follow a project's GitHub releases instead of a fixed URL, see
 
 Add `sha256` with the expected 64-digit digest to verify the downloaded bytes.
 Without a digest, identity depends on the chosen source and transport. Use
-`fetch-archive` to unpack an archive, and `decompress = true` on `fetch-file`
+`fetch-archive` to unpack an archive, and `decompress=true` on `fetch-file`
 to expand a compressed stream into a single file. The action references list
 supported formats and options; [archive safety](../safety.md#archive-extraction)
 defines permitted entries.
@@ -202,7 +185,7 @@ batfiles apply-action --id editor --refresh-content
 For the original `editor` action, with the default `missing` trigger,
 `apply-action` alone keeps an edited copy: it runs an action whatever its
 schedule says, but `missing` still installs only where nothing is. The version
-with `trigger = "always"` is compared, and replaced if it differs, without
+with `trigger=always` is compared, and replaced if it differs, without
 `--refresh-content`.
 
 `--refresh-content` rebuilds the seed and compares it with the installed
@@ -215,7 +198,7 @@ The three refresh options affect different things:
 
 | Option | Refreshes |
 | --- | --- |
-| `--refresh-content` | Installed copies, generated files, and downloads, and values assigned with `trigger = "missing"` |
+| `--refresh-content` | Installed copies, generated files, and downloads, and values assigned with `trigger=missing` |
 | `sync --refresh-remotes` | File and archive sources under `remotes/` |
 | `--refresh-vars` | Dynamic variables evaluated for that run |
 
@@ -224,13 +207,9 @@ and [dynamic captures](../state.md#when-declarations-are-evaluated).
 
 ## Maintain a Git checkout
 
-```toml
-[[actions]]
-type = "git-clone"
-id = "tools"
-source = "https://git.example.com/me/tools.git"
-dest = "~/src/tools"
-ref = "main"
+```conf
+[actions]
+tools: git-clone https://git.example.com/me/tools.git ~/src/tools ref=main
 ```
 
 Batfiles uses your Git executable, credentials, and SSH configuration. Existing
@@ -247,19 +226,11 @@ clone-list command exits successfully.
 A program often needs a command run once it is installed, and again whenever it
 is upgraded. A `run` action following the install does that:
 
-```toml
-[[actions]]
-type = "fetch-file"
-id = "mise"
-source = "https://downloads.example.com/mise/mise-${facts.os}-${facts.arch}"
-dest = "~/.local/bin/mise"
-executable = true
-
-[[actions]]
-type = "run"
-id = "mise-install"
-command = ["~/.local/bin/mise", "install"]
-trigger = { after = "mise" }
+```conf
+[actions]
+mise:         fetch-file https://downloads.example.com/mise/mise-${facts.os}-${facts.arch} ~/.local/bin/mise
+  executable=true
+mise-install: run        [~/.local/bin/mise, install] trigger.after=mise
 ```
 
 The command runs on the first sync, and after that only when the download is

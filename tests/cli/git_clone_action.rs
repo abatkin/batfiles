@@ -18,11 +18,7 @@ fn cloning(origin: &BareRepo) -> Tree {
 fn one_clone(origin: &BareRepo, dest: &str) -> Tree {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "git-clone"
-source = "{}"
-dest = "{dest}"
-"#,
+        "[actions]\ngit-clone {} {dest}\n",
         display(&origin.origin())
     ));
     tree
@@ -578,10 +574,8 @@ fn a_dry_run_says_it_would_update_whatever_occupies_the_destination() {
 fn a_git_clone_source_is_not_read_as_a_repository_path_or_a_url() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[[actions]]
-type = "git-clone"
-source = ""
-dest = "~/.oh-my-zsh"
+        r#"[actions]
+git-clone "" ~/.oh-my-zsh
 "#,
     );
 
@@ -598,12 +592,7 @@ dest = "~/.oh-my-zsh"
 fn one_clone_at(origin: &BareRepo, dest: &str, git_ref: &str) -> Tree {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "git-clone"
-source = "{}"
-dest = "{dest}"
-ref = "{git_ref}"
-"#,
+        "[actions]\ngit-clone {} {dest} ref={git_ref}\n",
         display(&origin.origin())
     ));
     tree
@@ -695,12 +684,7 @@ fn a_clone_switches_when_the_record_names_a_different_ref() {
     assert_eq!(branch_of(&clone), "main");
 
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "git-clone"
-source = "{}"
-dest = "~/.oh-my-zsh"
-ref = "next"
-"#,
+        "[actions]\ngit-clone {} ~/.oh-my-zsh ref=next\n",
         display(&origin.origin())
     ));
     let assertion = tree.batfiles().arg("sync").assert().success();
@@ -726,12 +710,7 @@ fn a_ref_switch_does_not_overwrite_a_file_the_clone_ignores() {
     fs::write(clone.join("notes.local"), "my own notes\n").expect("an ignored file of their own");
 
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "git-clone"
-source = "{}"
-dest = "~/.oh-my-zsh"
-ref = "next"
-"#,
+        "[actions]\ngit-clone {} ~/.oh-my-zsh ref=next\n",
         display(&origin.origin())
     ));
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
@@ -818,12 +797,7 @@ fn a_ref_is_followed_on_whichever_remote_publishes_it() {
     );
 
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "git-clone"
-source = "{}"
-dest = "~/.oh-my-zsh"
-ref = "next"
-"#,
+        "[actions]\ngit-clone {} ~/.oh-my-zsh ref=next\n",
         display(&origin.origin())
     ));
     tree.batfiles().arg("sync").assert().success();
@@ -870,11 +844,8 @@ fn a_ref_that_resolves_to_nothing_fails_and_says_which_one() {
 fn an_empty_ref_is_refused_as_the_manifest_is_read() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[[actions]]
-type = "git-clone"
-source = "https://e.example/a.git"
-dest = "~/.oh-my-zsh"
-ref = ""
+        r#"[actions]
+git-clone https://e.example/a.git ~/.oh-my-zsh ref=""
 "#,
     );
 

@@ -1,6 +1,6 @@
 //! What the reader makes of text that is to be written, so that a writer needs no rules of its own
-//! for when a word needs quotes. An error here is about what the text says, which may come from
-//! TOML, so it has no advice about native quotes.
+//! for when a word needs quotes. An error here is about what the text says and not about how
+//! its author wrote it, so it has no advice about quotes.
 
 use super::check_characters;
 use super::quoted::{HOW_TO_QUOTE, Quoted};

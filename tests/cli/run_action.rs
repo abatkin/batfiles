@@ -8,10 +8,15 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::support::*;
 
-/// A leaf whose manifest is `manifest`.
-fn leaf(manifest: &str) -> Tree {
+/// A manifest whose `[actions]` section holds `records`.
+fn actions(records: &str) -> String {
+    format!("[actions]\n{records}")
+}
+
+/// A leaf whose `[actions]` section holds `records`.
+fn leaf(records: &str) -> Tree {
     let tree = Tree::new();
-    tree.write_manifest(manifest);
+    tree.write_manifest(&actions(records));
     tree
 }
 
@@ -22,22 +27,17 @@ fn count(tree: &Tree, name: &str) -> usize {
         .unwrap_or_default()
 }
 
-/// One `run` action named `id`, running `command` (written as TOML) under `trigger`.
-fn one_run(id: &str, command: &str, trigger: &str) -> String {
-    format!(
-        "[[actions]]\ntype = \"run\"\nid = \"{id}\"\ncommand = {command}\ntrigger = {trigger}\n"
-    )
+/// The record of a `run` action named `id`, running `command` as the manifest writes it, with
+/// `attributes`.
+fn one_run(id: &str, command: &str, attributes: &str) -> String {
+    format!("{id}: run {command} {attributes}\n")
 }
 
 #[test]
 fn an_always_command_runs_on_every_sync_in_either_form() {
     let tree = leaf(&format!(
-        "{}\n{}",
-        one_run("string", r#""echo string >> ran""#, r#""always""#),
-        r#"[[actions]]
-type = "run"
-command = ["sh", "-c", "echo list >> ran"]
-"#
+        "{}run [sh, -c, \"echo list >> ran\"]\n",
+        one_run("string", r#""echo string >> ran""#, "trigger=always")
     ));
     ok(&tree, &["sync"]);
     ok(&tree, &["sync"]);
@@ -54,7 +54,7 @@ fn a_command_runs_in_the_repository_root_with_its_input_closed() {
     let tree = leaf(&one_run(
         "where",
         r#""pwd > cwd; cat > input""#,
-        r#""always""#,
+        "trigger=always",
     ));
     ok(&tree, &["sync"]);
     let cwd = fs::read_to_string(tree.path("repo/cwd")).expect("the command ran");
@@ -70,7 +70,7 @@ fn output_passes_through_and_quiet_keeps_only_standard_error() {
     let tree = leaf(&one_run(
         "talk",
         r#""echo to-stdout; echo to-stderr >&2""#,
-        r#""always""#,
+        "trigger=always",
     ));
     let assertion = tree.batfiles().arg("sync").assert().success();
     assert_eq!(stdout_of(&assertion), "to-stdout\n");
@@ -90,9 +90,8 @@ fn output_passes_through_and_quiet_keeps_only_standard_error() {
 #[test]
 fn a_failed_command_stops_the_run() {
     let tree = leaf(&format!(
-        "{}\n{}",
-        one_run("fail", r#""exit 3""#, r#""always""#),
-        one_create_dir("~/after")
+        "{}create-dir ~/after\n",
+        one_run("fail", r#""exit 3""#, "trigger=always")
     ));
     let stderr = fails(&tree, &["sync"]);
     assert!(
@@ -105,9 +104,8 @@ fn a_failed_command_stops_the_run() {
 #[test]
 fn allow_failure_warns_and_the_run_continues() {
     let tree = leaf(&format!(
-        "{}allow-failure = true\n\n{}",
-        one_run("fail", r#""exit 3""#, r#""once""#),
-        one_create_dir("~/after")
+        "{}create-dir ~/after\n",
+        one_run("fail", r#""exit 3""#, "trigger=once allow-failure=true")
     ));
     let stderr = ok(&tree, &["sync"]);
     assert!(
@@ -120,9 +118,10 @@ fn allow_failure_warns_and_the_run_continues() {
 
 #[test]
 fn a_command_past_its_timeout_is_killed_and_fails() {
-    let tree = leaf(&format!(
-        "{}command-timeout = \"200ms\"\n",
-        one_run("slow", r#"["sleep", "10"]"#, r#""always""#)
+    let tree = leaf(&one_run(
+        "slow",
+        "[sleep, 10]",
+        "trigger=always command-timeout=200ms",
     ));
     let started = std::time::Instant::now();
     let stderr = fails(&tree, &["sync"]);
@@ -141,7 +140,7 @@ fn a_command_that_cannot_start_fails() {
     let tree = leaf(&one_run(
         "missing",
         r#"["batfiles-test-no-such-program"]"#,
-        r#""always""#,
+        "trigger=always",
     ));
     let stderr = fails(&tree, &["sync"]);
     assert!(
@@ -152,7 +151,11 @@ fn a_command_that_cannot_start_fails() {
 
 #[test]
 fn a_bootstrap_command_runs_only_in_a_bootstrap() {
-    let tree = leaf(&one_run("boot", r#""echo ran >> ran""#, r#""bootstrap""#));
+    let tree = leaf(&one_run(
+        "boot",
+        r#""echo ran >> ran""#,
+        "trigger=bootstrap",
+    ));
     let stderr = ok(&tree, &["sync", "-v"]);
     assert_eq!(count(&tree, "ran"), 0);
     assert!(stderr.contains("not run: not a bootstrap run"), "{stderr}");
@@ -161,8 +164,12 @@ fn a_bootstrap_command_runs_only_in_a_bootstrap() {
 
     let origin = BareRepo::new();
     origin.publish(
-        "batfiles.toml",
-        &one_run("boot", r#""echo ran >> ran""#, r#""bootstrap""#),
+        "batfiles.conf",
+        &actions(&one_run(
+            "boot",
+            r#""echo ran >> ran""#,
+            "trigger=bootstrap",
+        )),
         "a bootstrap command",
     );
     let fresh = Tree::roots();
@@ -174,7 +181,7 @@ fn a_bootstrap_command_runs_only_in_a_bootstrap() {
 fn a_once_command_runs_until_it_succeeds_and_then_never_again() {
     // Fails the first time, and succeeds from then on.
     let command = r#""test -f tried || { touch tried; exit 1; }; echo ran >> ran""#;
-    let tree = leaf(&one_run("setup", command, r#""once""#));
+    let tree = leaf(&one_run("setup", command, "trigger=once"));
     fails(&tree, &["sync"]);
     assert!(!runs_toml(&tree).exists());
     ok(&tree, &["sync"]);
@@ -189,14 +196,18 @@ fn a_once_command_runs_until_it_succeeds_and_then_never_again() {
     assert!(stderr.contains("not run: already ran"), "{stderr}");
 
     // A changed command resets nothing; a new ID starts fresh.
-    tree.write_manifest(&one_run("setup", r#""echo changed >> ran""#, r#""once""#));
+    tree.write_manifest(&actions(&one_run(
+        "setup",
+        r#""echo changed >> ran""#,
+        "trigger=once",
+    )));
     ok(&tree, &["sync"]);
     assert_eq!(count(&tree, "ran"), 1);
-    tree.write_manifest(&one_run(
+    tree.write_manifest(&actions(&one_run(
         "setup-v2",
         r#""echo renamed >> ran""#,
-        r#""once""#,
-    ));
+        "trigger=once",
+    )));
     ok(&tree, &["sync"]);
     assert_eq!(count(&tree, "ran"), 2);
     let document = runs_document(&tree);
@@ -211,7 +222,7 @@ fn an_every_command_runs_when_its_last_success_is_old_enough() {
     let tree = leaf(&one_run(
         "daily",
         r#""echo ran >> ran""#,
-        r#"{ every = "24h" }"#,
+        "trigger.every=24h",
     ));
     let seed = |ago: SignedDuration| {
         write_runs(&tree, &succeeded(&["daily"], Timestamp::now() - ago));
@@ -234,14 +245,8 @@ fn an_every_command_runs_when_its_last_success_is_old_enough() {
 /// A copy of `rc` to `~/.rc`, and a command that follows it.
 fn following_a_copy() -> Tree {
     let tree = leaf(&format!(
-        r#"[[actions]]
-type = "copy"
-id = "rc"
-source = "rc"
-dest = "~/.rc"
-
-{}"#,
-        one_run("reload", r#""echo ran >> ran""#, r#"{ after = "rc" }"#)
+        "rc: copy rc ~/.rc\n{}",
+        one_run("reload", r#""echo ran >> ran""#, "trigger.after=rc")
     ));
     tree.repo_file("rc", "first\n");
     tree
@@ -273,16 +278,16 @@ fn an_after_command_runs_when_a_file_remote_it_follows_is_fetched_again() {
         let file = tree.path(&format!("tool-{version}"));
         fs::write(&file, version).expect("a release");
         tree.write_manifest(&format!(
-            r#"[vars]
-version = "{version}"
+            "[vars]
+version: {version}
 
-[remotes.tool]
-type = "file"
-url = "{}"
+[remotes]
+tool: file url={}
 
-{}"#,
+[actions]
+{}",
             file_url(&tree.path("tool-${vars.version}")),
-            one_run("upgrade", r#""echo ran >> ran""#, r#"{ after = "@tool" }"#)
+            one_run("upgrade", r#""echo ran >> ran""#, "trigger.after=@tool")
         ));
     };
     write("1");
@@ -298,14 +303,8 @@ url = "{}"
 fn recreating_an_empty_directory_wide_destination_runs_its_follower() {
     for kind in ["copy-dir", "symlink-dir"] {
         let tree = leaf(&format!(
-            r#"[[actions]]
-type = "{kind}"
-id = "conf"
-source-dir = "empty"
-dest-dir = "~/conf"
-
-{}"#,
-            one_run("follow", r#""echo ran >> ran""#, r#"{ after = "conf" }"#)
+            "conf: {kind} empty ~/conf\n{}",
+            one_run("follow", r#""echo ran >> ran""#, "trigger.after=conf")
         ));
         fs::create_dir(tree.path("repo/empty")).expect("an empty source");
         ok(&tree, &["sync"]);
@@ -326,13 +325,8 @@ dest-dir = "~/conf"
 /// A directory, and a disabled command following it.
 fn following_a_directory() -> Tree {
     let tree = leaf(&format!(
-        r#"[[actions]]
-type = "create-dir"
-id = "dir"
-dest = "~/dir"
-
-{}"#,
-        one_run("follow", r#""echo ran >> ran""#, r#"{ after = "dir" }"#)
+        "dir: create-dir ~/dir\n{}",
+        one_run("follow", r#""echo ran >> ran""#, "trigger.after=dir")
     ));
     ok(&tree, &["disable-action", "follow"]);
     tree
@@ -375,21 +369,11 @@ fn an_existing_directory_leaves_its_follower_alone() {
 #[test]
 fn a_follower_stays_due_through_a_failed_command_and_a_failed_action() {
     let tree = leaf(&format!(
-        r#"[[actions]]
-type = "create-dir"
-id = "dir"
-dest = "~/dir"
-
-[[actions]]
-type = "copy"
-source = "later"
-dest = "~/later"
-
-{}"#,
+        "dir: create-dir ~/dir\ncopy later ~/later\n{}",
         one_run(
             "follow",
             r#""test -f ok && echo ran >> ran""#,
-            r#"{ after = "dir" }"#
+            "trigger.after=dir"
         )
     ));
     write_runs(&tree, &succeeded(&["follow"], Timestamp::now()));
@@ -423,17 +407,13 @@ fn a_remote_update_before_a_failed_preparation_still_runs_its_follower() {
     let origin = BareRepo::new();
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.core]
-type = "git"
-url = "{{origin}}"
+        "[remotes]
+core: git \"{{origin}}\"
 
-[[actions]]
-type = "git-clone-list"
-source = "plugins.txt"
-dest-dir = "~/.plugins"
-
-{}"#,
-        one_run("rebuild", r#""echo ran >> ran""#, r#"{ after = "@core" }"#)
+[actions]
+git-clone-list plugins.txt ~/.plugins
+{}",
+        one_run("rebuild", r#""echo ran >> ran""#, "trigger.after=@core")
     ));
     tree.point_at_origin(&origin);
     tree.repo_file("plugins.txt", "");
@@ -454,24 +434,19 @@ dest-dir = "~/.plugins"
     assert_eq!(count(&tree, "ran"), 2);
 }
 
-/// A remote holding `manifest`, declared with `fields` and included as `corp`, ahead of the
+/// A remote holding `manifest`, declared with `attributes` and included as `corp`, ahead of the
 /// leaf's `actions`.
-fn including(manifest: &str, fields: &str, actions: &str) -> (BareRepo, Tree) {
+fn including(manifest: &str, attributes: &str, actions: &str) -> (BareRepo, Tree) {
     let origin = BareRepo::new();
-    origin.publish("batfiles.toml", manifest, "a remote manifest");
+    origin.publish("batfiles.conf", manifest, "a remote manifest");
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.corporate]
-type = "git"
-url = "{{origin}}"
-{fields}
+        "[remotes]
+corporate: git \"{{origin}}\" {attributes}
 
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-
-{actions}"#
+[actions]
+corp: include-remote corporate
+{actions}"
     ));
     tree.point_at_origin(&origin);
     (origin, tree)
@@ -480,9 +455,9 @@ remote = "corporate"
 #[test]
 fn an_after_command_runs_when_an_inclusion_it_follows_changes() {
     let (_origin, tree) = including(
-        "[[actions]]\ntype = \"create-dir\"\nid = \"team\"\ndest = \"~/team\"\n",
+        "[actions]\nteam: create-dir ~/team\n",
         "",
-        &one_run("follow", r#""echo ran >> ran""#, r#"{ after = "corp" }"#),
+        &one_run("follow", r#""echo ran >> ran""#, "trigger.after=corp"),
     );
     ok(&tree, &["sync"]);
     ok(&tree, &["sync"]);
@@ -501,29 +476,24 @@ fn an_after_command_runs_when_an_inclusion_it_follows_changes() {
 fn a_remote_and_an_inclusion_of_the_same_name_change_apart() {
     let origin = BareRepo::new();
     origin.publish(
-        "batfiles.toml",
-        "[[actions]]\ntype = \"create-dir\"\ndest = \"~/team\"\n",
+        "batfiles.conf",
+        "[actions]\ncreate-dir ~/team\n",
         "a remote manifest",
     );
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.core]
-type = "git"
-url = "{{origin}}"
+        "[remotes]
+core: git \"{{origin}}\"
 
-[[actions]]
-type = "include-remote"
-id = "core"
-remote = "core"
-
-{}
-{}"#,
+[actions]
+core: include-remote core
+{}{}",
         one_run(
             "installed",
             r#""echo installed >> ran""#,
-            r#"{ after = "core" }"#
+            "trigger.after=core"
         ),
-        one_run("moved", r#""echo moved >> ran""#, r#"{ after = "@core" }"#),
+        one_run("moved", r#""echo moved >> ran""#, "trigger.after=@core"),
     ));
     tree.point_at_origin(&origin);
     ok(&tree, &["sync"]);
@@ -539,11 +509,8 @@ remote = "core"
 }
 
 /// A remote manifest with one `run` action that records its runs in the leaf root.
-const CONTRIBUTED_RUN: &str = r#"[[actions]]
-type = "run"
-id = "setup"
-command = "echo ran >> ../../ran"
-trigger = "once"
+const CONTRIBUTED_RUN: &str = r#"[actions]
+setup: run "echo ran >> ../../ran" trigger=once
 "#;
 
 #[test]
@@ -554,14 +521,14 @@ fn a_contributed_command_needs_the_leafs_permission() {
     assert!(
         stderr.contains(
             "warning: run corp.setup - skipped: remote `corporate` does not set \
-             `allow-commands = true`"
+             `allow-commands=true`"
         ),
         "{stderr}"
     );
 
     let stderr = fails(&tree, &["apply-action", "--id", "corp.setup"]);
     assert!(
-        stderr.contains("does not set `allow-commands = true`"),
+        stderr.contains("does not set `allow-commands=true`"),
         "{stderr}"
     );
     assert_eq!(count(&tree, "ran"), 0);
@@ -569,7 +536,7 @@ fn a_contributed_command_needs_the_leafs_permission() {
 
 #[test]
 fn a_permitted_contributed_command_keeps_state_under_its_qualified_address() {
-    let (_origin, tree) = including(CONTRIBUTED_RUN, "allow-commands = true", "");
+    let (_origin, tree) = including(CONTRIBUTED_RUN, "allow-commands=true", "");
     ok(&tree, &["sync"]);
     ok(&tree, &["sync"]);
     assert_eq!(count(&tree, "ran"), 1);
@@ -582,9 +549,9 @@ fn a_permitted_contributed_command_keeps_state_under_its_qualified_address() {
 
 #[test]
 fn a_stateful_command_from_an_unnamed_inclusion_is_refused() {
-    let (_origin, tree) = including(CONTRIBUTED_RUN, "allow-commands = true", "");
+    let (_origin, tree) = including(CONTRIBUTED_RUN, "allow-commands=true", "");
     let manifest = fs::read_to_string(tree.manifest()).expect("the manifest");
-    tree.write_manifest(&manifest.replace("id = \"corp\"\n", ""));
+    tree.write_manifest(&manifest.replace("corp: ", ""));
     let stderr = fails(&tree, &["sync"]);
     assert!(
         stderr.contains("run setup (from include-remote action 1 of remote `corporate`)")
@@ -596,15 +563,16 @@ fn a_stateful_command_from_an_unnamed_inclusion_is_refused() {
 
 #[test]
 fn allow_commands_alone_requires_the_checkout_to_be_the_declared_repository() {
-    let (_first, tree) = including(CONTRIBUTED_RUN, "allow-commands = true", "");
+    let (_first, tree) = including(CONTRIBUTED_RUN, "allow-commands=true", "");
     ok(&tree, &["sync"]);
     fs::remove_file(runs_toml(&tree)).expect("the record");
     let second = BareRepo::new();
-    second.publish("batfiles.toml", CONTRIBUTED_RUN, "another repository");
+    second.publish("batfiles.conf", CONTRIBUTED_RUN, "another repository");
     let manifest = fs::read_to_string(tree.manifest()).expect("the manifest");
     let first_url = manifest
         .lines()
-        .find_map(|line| line.strip_prefix("url = "))
+        .find_map(|line| line.strip_prefix("corporate: git "))
+        .and_then(|rest| rest.split_whitespace().next())
         .expect("a url")
         .to_owned();
     tree.write_manifest(
@@ -625,87 +593,76 @@ fn allow_commands_alone_requires_the_checkout_to_be_the_declared_repository() {
 
 #[test]
 fn load_errors() {
-    for (manifest, expected) in [
+    for (records, expected) in [
         (
-            "[[actions]]\ntype = \"run\"\ncommand = \"true\"\ntrigger = \"once\"\n".to_owned(),
-            "a `once` trigger records when the action last succeeded",
+            "run true trigger=once\n".to_owned(),
+            "its `once` trigger records when the action last succeeded",
         ),
         (
-            one_run("a", r#""true""#, r#""missing""#),
+            one_run("a", r#""true""#, "trigger=missing"),
             "a `run` action has no destination that could be missing",
         ),
         (
-            one_run("a", r#""true""#, r#"{ after = "nothing" }"#),
+            one_run("a", r#""true""#, "trigger.after=nothing"),
             "`after` names `nothing`, which no action in this manifest declares",
         ),
         (
             format!(
-                "{}\n{}",
-                one_run("a", r#""true""#, r#"{ after = "b" }"#),
-                one_run("b", r#""true""#, r#""always""#)
+                "{}{}",
+                one_run("a", r#""true""#, "trigger.after=b"),
+                one_run("b", r#""true""#, "trigger=always")
             ),
             "`after` names `b`, which is action 2",
         ),
         (
-            one_run("a", r#""true""#, r#"{ after = "a" }"#),
+            one_run("a", r#""true""#, "trigger.after=a"),
             "`after` names `a`, the action itself",
         ),
         (
-            one_run("a", r#""true""#, r#"{ after = "@nowhere" }"#),
+            one_run("a", r#""true""#, "trigger.after=@nowhere"),
             "`after` names `@nowhere`, which this manifest does not declare",
         ),
         (
-            one_run("a", r#""true""#, r#"{ after = [] }"#),
+            one_run("a", r#""true""#, "trigger.after=[]"),
             "an empty `after` list",
         ),
         (
-            one_run("a", r#""true""#, r#"{ every = "often" }"#),
+            one_run("a", r#""true""#, "trigger.every=often"),
             "`often` is not a valid duration",
         ),
         (
-            format!(
-                "{}command-timeout = \"0s\"\n",
-                one_run("a", r#""true""#, r#""always""#)
-            ),
+            one_run("a", r#""true""#, "command-timeout=0s"),
             "`command-timeout` must be greater than zero",
         ),
         (
-            format!(
-                "{}shell = \"bash\"\n",
-                one_run("a", r#""true""#, r#""always""#)
-            ),
-            "unknown field `shell`",
-        ),
-        (one_run("a", r#""echo ${""#, r#""always""#), "command"),
-        (
-            format!("{}cwd = \"\"\n", one_run("a", r#""true""#, r#""always""#)),
-            "cwd",
+            one_run("a", r#""true""#, "shell=bash"),
+            "unknown attribute `shell`",
         ),
         (
-            format!(
-                "{}env = {{ \"A=B\" = \"x\" }}\n",
-                one_run("a", r#""true""#, r#""always""#)
-            ),
+            one_run("a", r#""echo ${""#, "trigger=always"),
+            "unclosed interpolation",
+        ),
+        (one_run("a", r#""true""#, r#"cwd="""#), "cwd"),
+        (
+            one_run("a", r#""true""#, r#"env."A=B"=x"#),
             "is not an environment variable name",
         ),
         (
-            format!(
-                "{}env = {{ A = \"${{\" }}\n",
-                one_run("a", r#""true""#, r#""always""#)
-            ),
-            "env",
+            one_run("a", r#""true""#, r#"env.A="${""#),
+            "unclosed interpolation",
         ),
     ] {
-        let stderr = rejected(&manifest);
-        assert!(stderr.contains(expected), "{manifest}\n{stderr}");
+        let stderr = rejected(&actions(&records));
+        assert!(stderr.contains(expected), "{records}\n{stderr}");
     }
 }
 
 #[test]
 fn apply_action_waives_the_trigger_and_apply_group_honors_it() {
-    let tree = leaf(&format!(
-        "{}group = \"tools\"\n",
-        one_run("setup", r#""echo ran >> ran""#, r#""once""#)
+    let tree = leaf(&one_run(
+        "setup",
+        r#""echo ran >> ran""#,
+        "trigger=once group=tools",
     ));
     ok(&tree, &["sync"]);
     let first = runs_document(&tree);
@@ -722,19 +679,11 @@ fn apply_action_waives_the_trigger_and_apply_group_honors_it() {
 #[test]
 fn a_dry_run_launches_nothing_and_records_nothing() {
     let tree = leaf(&format!(
-        r#"[[actions]]
-type = "create-dir"
-id = "dir"
-dest = "~/dir"
-
-{}
-{}
-{}
-{}"#,
-        one_run("always", r#""echo ran >> ran""#, r#""always""#),
-        one_run("boot", r#""echo ran >> ran""#, r#""bootstrap""#),
-        one_run("once", r#""echo ran >> ran""#, r#""once""#),
-        one_run("follow", r#""echo ran >> ran""#, r#"{ after = "dir" }"#),
+        "dir: create-dir ~/dir\n{}{}{}{}",
+        one_run("always", r#""echo ran >> ran""#, "trigger=always"),
+        one_run("boot", r#""echo ran >> ran""#, "trigger=bootstrap"),
+        one_run("once", r#""echo ran >> ran""#, "trigger=once"),
+        one_run("follow", r#""echo ran >> ran""#, "trigger.after=dir"),
     ));
     let stderr = ok(&tree, &["sync", "--dry-run", "-v"]);
     assert_eq!(count(&tree, "ran"), 0);
@@ -763,13 +712,8 @@ dest = "~/dir"
 #[test]
 fn a_dry_run_checks_the_templates_of_a_due_after_command_only() {
     let tree = leaf(&format!(
-        r#"[[actions]]
-type = "create-dir"
-id = "dir"
-dest = "~/dir"
-
-{}"#,
-        one_run("follow", r#""echo ${missing}""#, r#"{ after = "dir" }"#)
+        "dir: create-dir ~/dir\n{}",
+        one_run("follow", r#""echo ${missing}""#, "trigger.after=dir")
     ));
     let stderr = fails(&tree, &["sync", "--dry-run"]);
     assert!(stderr.contains("run follow: command"), "{stderr}");
@@ -782,10 +726,14 @@ dest = "~/dir"
 #[test]
 fn excluded_commands_do_not_run() {
     let tree = leaf(&format!(
-        "{}\n{}\n{}when = \"false\"\n",
-        one_run("disabled", r#""echo disabled >> ran""#, r#""always""#),
-        one_run("skipped", r#""echo skipped >> ran""#, r#""always""#),
-        one_run("unwanted", r#""echo unwanted >> ran""#, r#""always""#),
+        "{}{}{}",
+        one_run("disabled", r#""echo disabled >> ran""#, "trigger=always"),
+        one_run("skipped", r#""echo skipped >> ran""#, "trigger=always"),
+        one_run(
+            "unwanted",
+            r#""echo unwanted >> ran""#,
+            "trigger=always when=false"
+        ),
     ));
     ok(&tree, &["disable-action", "disabled"]);
     ok(&tree, &["sync", "--skip-action", "skipped"]);
@@ -795,13 +743,13 @@ fn excluded_commands_do_not_run() {
 #[test]
 fn templates_resolve_only_when_the_command_runs() {
     let tree = leaf(&format!(
-        "[vars]\nword = \"hello\"\n\n{}\n{}",
+        "{}{}\n[vars]\nword: hello\n",
         one_run(
             "greet",
             r#"["sh", "-c", "echo ${vars.word} >> ran"]"#,
-            r#""always""#
+            "trigger=always"
         ),
-        one_run("done", r#""echo ${missing}""#, r#""once""#),
+        one_run("done", r#""echo ${missing}""#, "trigger=once"),
     ));
     write_runs(&tree, &succeeded(&["done"], Timestamp::now()));
     ok(&tree, &["sync"]);
@@ -818,7 +766,7 @@ fn a_program_under_the_selected_home_is_reached_with_a_tilde() {
     let tree = leaf(&one_run(
         "tool",
         r#"["~/bin/tool", "argument"]"#,
-        r#""always""#,
+        "trigger=always",
     ));
     let program = tree.home("bin/tool");
     fs::create_dir_all(tree.home("bin")).expect("a bin directory");
@@ -834,9 +782,9 @@ fn a_program_under_the_selected_home_is_reached_with_a_tilde() {
 #[test]
 fn a_command_runs_where_cwd_says() {
     let tree = leaf(&format!(
-        "{}cwd = \"tools\"\n\n{}cwd = \"~/src\"\n",
-        one_run("relative", r#""pwd > ../relative""#, r#""always""#),
-        one_run("home", r#""pwd > ../../repo/home""#, r#""always""#),
+        "{}{}",
+        one_run("relative", r#""pwd > ../relative""#, "cwd=tools"),
+        one_run("home", r#""pwd > ../../repo/home""#, "cwd=~/src"),
     ));
     fs::create_dir(tree.path("repo/tools")).expect("a repository directory");
     fs::create_dir(tree.home("src")).expect("a home directory");
@@ -851,10 +799,7 @@ fn a_command_runs_where_cwd_says() {
 
 #[test]
 fn a_missing_working_directory_is_a_failure_to_start() {
-    let tree = leaf(&format!(
-        "{}cwd = \"~/absent\"\n",
-        one_run("nowhere", r#""echo ran >> ran""#, r#""always""#)
-    ));
+    let tree = leaf(&one_run("nowhere", r#""echo ran >> ran""#, "cwd=~/absent"));
     let stderr = fails(&tree, &["sync"]);
     assert!(
         stderr.contains(&format!(
@@ -868,7 +813,7 @@ fn a_missing_working_directory_is_a_failure_to_start() {
     ok(&tree, &["sync", "--dry-run"]);
 
     let manifest = fs::read_to_string(tree.manifest()).expect("the manifest");
-    tree.write_manifest(&format!("{manifest}allow-failure = true\n"));
+    tree.write_manifest(&format!("{manifest}  allow-failure=true\n"));
     let stderr = ok(&tree, &["sync"]);
     assert!(stderr.contains("warning: run nowhere:"), "{stderr}");
 }
@@ -876,9 +821,12 @@ fn a_missing_working_directory_is_a_failure_to_start() {
 #[test]
 fn a_dangling_working_directory_is_a_failure_to_start_that_allow_failure_excuses() {
     let tree = leaf(&format!(
-        "{}cwd = \"~/dangling\"\nallow-failure = true\n\n{}",
-        one_run("nowhere", r#""echo ran >> ran""#, r#""always""#),
-        one_create_dir("~/after")
+        "{}create-dir ~/after\n",
+        one_run(
+            "nowhere",
+            r#""echo ran >> ran""#,
+            "cwd=~/dangling allow-failure=true"
+        )
     ));
     std::os::unix::fs::symlink(tree.home("absent"), tree.home("dangling")).expect("a symlink");
     let stderr = ok(&tree, &["sync"]);
@@ -896,14 +844,15 @@ fn a_dangling_working_directory_is_a_failure_to_start_that_allow_failure_excuses
 
 #[test]
 fn env_adds_resolved_variables_to_the_inherited_environment() {
-    let tree = leaf(&format!(
-        "[vars]\nflavor = \"mint\"\n\n{}env = {{ BATFILES_TEST_FLAVOR = \"${{vars.flavor}}\", BATFILES_TEST_PATH = \"extra:${{env.PATH}}\" }}\n",
-        one_run(
-            "show",
-            r#""echo $BATFILES_TEST_FLAVOR > flavor; echo $BATFILES_TEST_PATH > path; echo $PATH > inherited""#,
-            r#""always""#
-        ),
-    ));
+    let tree = leaf(
+        r#"show: run "echo $BATFILES_TEST_FLAVOR > flavor; echo $BATFILES_TEST_PATH > path; echo $PATH > inherited"
+  env.BATFILES_TEST_FLAVOR=${vars.flavor}
+  env.BATFILES_TEST_PATH=extra:${env.PATH}
+
+[vars]
+flavor: mint
+"#,
+    );
     ok(&tree, &["sync"]);
     let read = |name: &str| fs::read_to_string(tree.path(&format!("repo/{name}"))).expect(name);
     assert_eq!(read("flavor"), "mint\n");
@@ -915,9 +864,8 @@ fn env_adds_resolved_variables_to_the_inherited_environment() {
 #[test]
 fn a_malformed_record_fails_before_any_action() {
     let tree = leaf(&format!(
-        "{}\n{}",
-        one_create_dir("~/first"),
-        one_run("setup", r#""echo ran >> ran""#, r#""once""#)
+        "create-dir ~/first\n{}",
+        one_run("setup", r#""echo ran >> ran""#, "trigger=once")
     ));
     write_runs(&tree, "[setup]\nruns = 3\n");
     let stderr = fails(&tree, &["sync"]);

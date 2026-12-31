@@ -272,7 +272,7 @@ mod unwritable {
 fn declaring() -> Tree {
     let tree = Tree::new();
     tree.write_manifest(
-        "[vars]\nemail = { command = \"echo ran >> runs; test -f ok || exit 3; printf new\" }\n",
+        "[vars]\nemail: command=\"echo ran >> runs; test -f ok || exit 3; printf new\"\n",
     );
     tree
 }
@@ -304,7 +304,7 @@ fn a_mark_runs_nothing_and_the_next_listing_captures_whatever_the_age() {
     assert_eq!(runs(&tree), 1, "refresh ran a command");
 
     let (stdout, _) = list(&tree, &[]);
-    assert_eq!(stdout, "email = \"new\" (batfiles.toml, command)\n");
+    assert_eq!(stdout, "email = \"new\" (batfiles.conf, command)\n");
     assert_eq!(runs(&tree), 2);
     assert!(!marked(&cache_document(&tree), "[[email]]"));
 }
@@ -323,7 +323,7 @@ fn a_read_only_listing_and_evaluation_say_the_value_was_marked() {
     let (stdout, _) = list(&tree, &["--no-refresh"]);
     assert_eq!(
         stdout,
-        "email = \"old\" (batfiles.toml, marked stale, cached 1h ago)\n"
+        "email = \"old\" (batfiles.conf, marked stale, cached 1h ago)\n"
     );
     let assertion = tree
         .batfiles()
@@ -356,7 +356,7 @@ fn a_failed_capture_falls_back_and_keeps_the_mark_until_one_succeeds() {
     let (stdout, stderr) = list(&tree, &[]);
     assert_eq!(
         stdout,
-        "email = \"old\" (batfiles.toml, command failed, cached 1h ago)\n"
+        "email = \"old\" (batfiles.conf, command failed, cached 1h ago)\n"
     );
     assert!(
         stderr.contains(
@@ -369,13 +369,13 @@ fn a_failed_capture_falls_back_and_keeps_the_mark_until_one_succeeds() {
 
     tree.repo_file("ok", "");
     let (stdout, _) = list(&tree, &[]);
-    assert_eq!(stdout, "email = \"new\" (batfiles.toml, command)\n");
+    assert_eq!(stdout, "email = \"new\" (batfiles.conf, command)\n");
     assert!(!marked(&cache_document(&tree), "[[email]]"));
 
     // However long the listing waits, the value comes from the cache.
     let (stdout, _) = list(&tree, &[]);
     assert!(
-        stdout.starts_with("email = \"new\" (batfiles.toml, cached "),
+        stdout.starts_with("email = \"new\" (batfiles.conf, cached "),
         "{stdout}"
     );
     assert_eq!(runs(&tree), 2);

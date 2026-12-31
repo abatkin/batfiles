@@ -44,7 +44,7 @@ fn stacked<const A: usize, const B: usize, const C: usize, const D: usize>(
     cli: [(&str, &str); D],
 ) -> Rc<VarScope> {
     VarScope::layered(
-        ManifestVars::leaf(statics(layer(manifest))),
+        Some(statics(layer(manifest))),
         layer(machine),
         layer(environment),
         &command_line(cli),
@@ -88,10 +88,7 @@ fn each_layer_overrides_the_one_below_it() {
     assert_eq!(winner(&scope, "b"), ("machine".to_owned(), Origin::Machine));
     assert_eq!(
         winner(&scope, "c"),
-        (
-            "manifest".to_owned(),
-            Origin::LeafManifest(ManifestFormat::Toml)
-        )
+        ("manifest".to_owned(), Origin::LeafManifest)
     );
 }
 
@@ -189,7 +186,7 @@ fn a_repeated_command_line_value_is_one_layer_and_not_two() {
     let scope = stacked([("p", "manifest")], [], [], [("p", "first"), ("p", "last")]);
     assert_eq!(
         shadowed(&scope, "p"),
-        [Origin::LeafManifest(ManifestFormat::Toml)],
+        [Origin::LeafManifest],
         "a repeated `--var` should not shadow itself"
     );
 }
@@ -204,11 +201,7 @@ fn a_variable_remembers_the_layers_it_overrode() {
     );
     assert_eq!(
         shadowed(&scope, "a"),
-        [
-            Origin::Environment,
-            Origin::Machine,
-            Origin::LeafManifest(ManifestFormat::Toml)
-        ],
+        [Origin::Environment, Origin::Machine, Origin::LeafManifest],
         "the layers should be listed highest first"
     );
 }
@@ -218,10 +211,7 @@ fn a_name_is_case_sensitive_across_layers() {
     let scope = stacked([("editor", "nvim")], [("EDITOR", "vi")], [], []);
     assert_eq!(
         winner(&scope, "editor"),
-        (
-            "nvim".to_owned(),
-            Origin::LeafManifest(ManifestFormat::Toml)
-        )
+        ("nvim".to_owned(), Origin::LeafManifest)
     );
     assert_eq!(winner(&scope, "EDITOR"), ("vi".to_owned(), Origin::Machine));
 }
@@ -231,7 +221,7 @@ fn a_name_is_case_sensitive_across_layers() {
 const CORP: &str = "include-remote `corp`";
 
 /// How a line names that inclusion's remote `[vars]`.
-const CORP_MANIFEST: &str = "batfiles.toml of include-remote `corp`";
+const CORP_MANIFEST: &str = "batfiles.conf of include-remote `corp`";
 
 /// `base` derived for an inclusion with `overrides` and no remote `[vars]`.
 fn derived<const N: usize>(base: &Rc<VarScope>, overrides: [(&str, &str); N]) -> Rc<VarScope> {
@@ -258,10 +248,7 @@ fn deriving<const M: usize, const N: usize>(
         .map(|(key, value)| (name(key), TemplateString::from(value.to_owned())))
         .collect();
     base.with_inclusion(
-        ManifestVars {
-            format: ManifestFormat::Toml,
-            values: manifest(remote),
-        },
+        manifest(remote),
         None,
         &overrides,
         ScopeData::default(),
@@ -272,10 +259,7 @@ fn deriving<const M: usize, const N: usize>(
 
 /// The origin of what the included manifest in [`deriving`] declares.
 fn corporate() -> Origin {
-    Origin::IncludedManifest {
-        format: ManifestFormat::Toml,
-        inclusion: CORP.to_owned(),
-    }
+    Origin::IncludedManifest(CORP.to_owned())
 }
 
 /// The lines [`VarScope::report_inclusion`] would print.
@@ -307,7 +291,7 @@ fn a_derived_scope_places_each_of_its_layers_by_origin() {
         origins(&scope),
         [
             corporate(),
-            Origin::LeafManifest(ManifestFormat::Toml),
+            Origin::LeafManifest,
             Origin::InclusionOverrides(CORP.to_owned()),
             Origin::Machine,
             Origin::Environment,
@@ -374,7 +358,7 @@ fn an_override_block_lists_the_names_the_inclusion_declared() {
     let scope = derived(&base, [("profile", "work")]);
     assert_eq!(
         override_lines(&scope),
-        ["profile = \"work\" (include-remote `corp`; over batfiles.toml)"]
+        ["profile = \"work\" (include-remote `corp`; over batfiles.conf)"]
     );
 }
 
@@ -384,7 +368,7 @@ fn an_override_a_higher_layer_beat_is_listed_with_the_layer_that_won() {
     let scope = derived(&base, [("profile", "work")]);
     assert_eq!(
         override_lines(&scope),
-        ["profile = \"machine\" (vars.toml; over include-remote `corp`, batfiles.toml)"]
+        ["profile = \"machine\" (vars.toml; over include-remote `corp`, batfiles.conf)"]
     );
 }
 
@@ -428,10 +412,7 @@ fn an_included_remotes_vars_lose_to_every_other_layer() {
     );
     assert_eq!(
         winner(&scope, "b"),
-        (
-            "leaf".to_owned(),
-            Origin::LeafManifest(ManifestFormat::Toml)
-        )
+        ("leaf".to_owned(), Origin::LeafManifest)
     );
     assert_eq!(winner(&scope, "c"), ("machine".to_owned(), Origin::Machine));
     assert_eq!(
@@ -475,7 +456,7 @@ fn a_remotes_declaration_the_leaf_overrode_reads_as_having_lost() {
         override_lines(&scope),
         [
             format!("editor  = \"vi\" ({CORP_MANIFEST})"),
-            format!("profile = \"personal\" (batfiles.toml; over {CORP_MANIFEST})"),
+            format!("profile = \"personal\" (batfiles.conf; over {CORP_MANIFEST})"),
         ]
     );
 }
@@ -505,8 +486,8 @@ fn a_line_gives_the_value_its_layer_and_what_it_overrode() {
     assert_eq!(
         lines(&scope),
         [
-            "editor  = \"emacs\" (--var; over vars.toml, batfiles.toml)",
-            "profile = \"personal\" (batfiles.toml)",
+            "editor  = \"emacs\" (--var; over vars.toml, batfiles.conf)",
+            "profile = \"personal\" (batfiles.conf)",
         ]
     );
 }
@@ -547,7 +528,7 @@ fn priming<const A: usize, const B: usize>(
     cli: [(&str, &str); B],
 ) -> Result<Rc<VarScope>, Error> {
     VarScope::layered(
-        ManifestVars::leaf(manifest(templates)),
+        Some(manifest(templates)),
         BTreeMap::new(),
         BTreeMap::new(),
         &command_line(cli),
@@ -604,8 +585,8 @@ fn a_literal_value_is_static_and_an_escape_is_applied() {
     assert_eq!(
         lines(&scope),
         [
-            "escaped = \"a${b}\" (batfiles.toml)",
-            "plain   = \"text\" (batfiles.toml)",
+            "escaped = \"a${b}\" (batfiles.conf)",
+            "plain   = \"text\" (batfiles.conf)",
         ]
     );
 }
@@ -683,7 +664,7 @@ fn a_long_chain_resolves_without_nesting() {
         })
         .collect();
     let scope = VarScope::layered(
-        ManifestVars::leaf(templates),
+        Some(templates),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
@@ -759,9 +740,9 @@ fn a_listing_shows_a_template_beside_its_value_and_a_reason_for_no_value() {
     assert_eq!(
         lines(&scope),
         [
-            "broken  = no value (batfiles.toml, template \"${nope}\", `nope` is not declared)",
-            "email   = \"me@home\" (batfiles.toml, template \"me@${profile}\")",
-            "profile = \"home\" (batfiles.toml)",
+            "broken  = no value (batfiles.conf, template \"${nope}\", `nope` is not declared)",
+            "email   = \"me@home\" (batfiles.conf, template \"me@${profile}\")",
+            "profile = \"home\" (batfiles.conf)",
         ]
     );
 }
@@ -775,7 +756,7 @@ fn an_override_is_evaluated_in_the_leaf_scope() {
         override_lines(&scope),
         [
             "profile = \"personal-corp\" (include-remote `corp`, template \"${profile}-corp\"; \
-             over batfiles.toml)"
+             over batfiles.conf)"
         ]
     );
 }
@@ -801,9 +782,9 @@ fn an_inherited_value_is_listed_as_the_leaf_evaluated_it() {
     assert_eq!(
         override_lines(&scope),
         [
-            "email   = \"me@personal\" (batfiles.toml, template \"me@${profile}\"; over \
-             batfiles.toml of include-remote `corp`)",
-            "profile = \"work\" (include-remote `corp`; over batfiles.toml)",
+            "email   = \"me@personal\" (batfiles.conf, template \"me@${profile}\"; over \
+             batfiles.conf of include-remote `corp`)",
+            "profile = \"work\" (include-remote `corp`; over batfiles.conf)",
         ]
     );
 }
@@ -876,7 +857,7 @@ fn a_chain_of_values_with_none_shares_one_reason_and_writes_it_out_only_when_sho
         })
         .collect();
     let scope = VarScope::layered(
-        ManifestVars::leaf(templates),
+        Some(templates),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],

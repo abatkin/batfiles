@@ -1,9 +1,8 @@
 use super::*;
 use crate::env::Environment;
 use crate::manifest::actions::Action;
-use crate::manifest::condition::Bindings;
-use crate::manifest::condition::HostNamespaces;
-use crate::manifest::file::ManifestFormat;
+use crate::manifest::assignment::AssignmentSource;
+use crate::manifest::condition::{Bindings, HostNamespaces};
 use crate::manifest::item::ItemId;
 use crate::manifest::template::EnvAccess;
 use crate::manifest::template::file::FileTemplate;
@@ -42,7 +41,7 @@ fn scope(profile: &str, host: &HostNamespaces) -> Rc<VarScope> {
     let data = toml::from_str(DATA).expect("valid data");
     let data = ScopeData::leaf(&data, &toml::from_str("").expect("no data"));
     VarScope::layered(
-        crate::vars::scope::ManifestVars::leaf(manifest),
+        Some(manifest),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
@@ -199,7 +198,7 @@ fn a_denied_environment_is_refused_only_when_it_is_read() {
     for source in ["env.TOKEN", "['x', env['TOKEN']]", "[env][0].TOKEN"] {
         let error = evaluate_as(source, "standard", denied).expect_err(source);
         assert!(
-            error.contains("sets `allow-env-templates = true`") && !error.contains("s3cret"),
+            error.contains("sets `allow-env-templates=true`") && !error.contains("s3cret"),
             "{error}"
         );
         assert!(evaluate_as(source, "standard", EnvAccess::Allowed).is_ok());
@@ -210,15 +209,17 @@ fn a_denied_environment_is_refused_only_when_it_is_read() {
     );
 }
 
-/// The value of the expression that a native manifest assigns as `${source}`.
-fn evaluated_from_native(source: &str) -> DataValue {
-    let text = format!("[actions]\nedit-config ~/x.json {{\n  items = ${{{source}}}\n}}\n");
-    let manifest = Manifest::parse(&text, ManifestFormat::Native, ReadAs::Leaf)
-        .unwrap_or_else(|error| panic!("{source}: {error}"));
+/// The value of the expression that a manifest assigns as `${source}`.
+fn evaluated_from_manifest(source: &str) -> DataValue {
+    let text = format!("[actions]\n- edit-config ~/x.json {{\n  items = ${{{source}}}\n}}\n");
+    let manifest =
+        Manifest::parse(&text, ReadAs::Leaf).unwrap_or_else(|error| panic!("{source}: {error}"));
     let [Action::EditConfig(action)] = &manifest.actions[..] else {
         panic!("{source}: not one edit-config");
     };
-    let expression = action.values[0].expression.as_ref().expect("an expression");
+    let AssignmentSource::Expression(expression) = &action.values[0].source else {
+        panic!("{source}: not an expression");
+    };
     evaluated(expression.source())
 }
 
@@ -239,6 +240,10 @@ fn an_expression_means_the_same_without_the_braces_of_its_interpolation() {
         ("['a', // first\n 'b']", "['a', 'b']"),
         ("[1, 2] // last ", "[1, 2]"),
     ] {
-        assert_eq!(evaluated_from_native(source), literal(expected), "{source}");
+        assert_eq!(
+            evaluated_from_manifest(source),
+            literal(expected),
+            "{source}"
+        );
     }
 }

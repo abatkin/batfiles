@@ -2,10 +2,9 @@
 
 Declares one directory, created where nothing is.
 
-```toml
-[[actions]]
-type = "create-dir"
-dest = "~/.local/share/zsh-plugins"
+```conf
+[actions]
+create-dir ~/.local/share/zsh-plugins
 ```
 
 | Field  | Type   | Required | Description                                             |

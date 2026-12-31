@@ -1,4 +1,4 @@
-//! Why text could not be read, whichever format it is in.
+//! Why text could not be read.
 
 use std::ops::Range;
 

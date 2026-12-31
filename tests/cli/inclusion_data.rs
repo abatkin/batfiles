@@ -6,35 +6,18 @@ use crate::support::*;
 /// A remote whose data names the directories it creates. `missing` and `isolated` close where
 /// `extra` and `private` are missing.
 const REMOTE: &str = r#"[vars]
-models_seen = "${data.models.length}"
+models_seen: ${data.models.length}
 
 [data]
 name = "default"
 models = ["remote-a", "remote-b"]
 nested = { keep = "kept", other = 1 }
 
-[[actions]]
-type = "create-dir"
-id = "models"
-dest = "~/${data.name}/${data.models[0]}-${models_seen}"
-
-[[actions]]
-type = "create-dir"
-id = "extra"
-dest = "~/${data.name}/extra-${data.extra['a'][0]}"
-when = "data.extra['a'].length == 1"
-
-[[actions]]
-type = "create-dir"
-id = "nested"
-dest = "~/${data.name}/nested-${data.nested['keep']}"
-when = "data.nested['keep'] != ''"
-
-[[actions]]
-type = "create-dir"
-id = "isolated"
-dest = "~/${data.name}/leaked"
-unless = "data.private == ''"
+[actions]
+models:   create-dir ~/${data.name}/${data.models[0]}-${models_seen}
+extra:    create-dir ~/${data.name}/extra-${data.extra['a'][0]} when="data.extra['a'].length == 1"
+nested:   create-dir ~/${data.name}/nested-${data.nested['keep']} when="data.nested['keep'] != ''"
+isolated: create-dir ~/${data.name}/leaked unless="data.private == ''"
 "#;
 
 const LEAF_DATA: &str = r#"[data]
@@ -46,22 +29,17 @@ private = "hunter2"
 
 fn publish(manifest: &str) -> BareRepo {
     let origin = BareRepo::new();
-    origin.publish("batfiles.toml", manifest, "data and the records reading it");
+    origin.publish("batfiles.conf", manifest, "data and the records reading it");
     origin
 }
 
-/// A leaf holding `leaf`, and one inclusion of [`REMOTE`] for each of `inclusions`.
-fn including(leaf: &str, inclusions: &[&str]) -> (BareRepo, Tree) {
+/// A leaf holding `leaf` and `records`, whose inclusions are of [`REMOTE`].
+fn including(leaf: &str, records: &[&str]) -> (BareRepo, Tree) {
     let origin = publish(REMOTE);
     let tree = Tree::new();
-    let inclusions: String = inclusions
-        .iter()
-        .map(|fields| {
-            format!("[[actions]]\ntype = \"include-remote\"\nremote = \"corporate\"\n{fields}\n")
-        })
-        .collect();
     tree.write_manifest(&format!(
-        "[remotes.corporate]\ntype = \"git\"\nurl = \"{{origin}}\"\n\n{leaf}\n{inclusions}"
+        "[remotes]\ncorporate: git \"{{origin}}\"\n\n{leaf}\n[actions]\n{}\n",
+        records.join("\n")
     ));
     tree.point_at_origin(&origin);
     (origin, tree)
@@ -92,7 +70,7 @@ fn a_manifest_means_the_same_alone_and_included() {
     alone.write_manifest(REMOTE);
     sync(&alone);
 
-    let (_origin, included) = including(LEAF_DATA, &[""]);
+    let (_origin, included) = including(LEAF_DATA, &["include-remote corporate"]);
     included.write_machine_data("name = \"machine\"\nmodels = []\n");
     let stderr = sync(&included);
 
@@ -111,9 +89,12 @@ fn literal_and_passed_data_replace_whole_values_in_one_inclusion() {
     let (_origin, tree) = including(
         LEAF_DATA,
         &[
-            "id = \"one\"\npass-data = [\"models\", \"extra\"]\ndata = { name = \"one\", nested = { keep = \"new\" } }\n",
-            "id = \"two\"\n[actions.data]\nname = \"two\"\nmodels = [\"literal\", \"${env.TOKEN}\", \"c\"]\nnested.keep = \"\"\n",
-            "id = \"three\"\n",
+            r#"one: include-remote corporate pass-data=[models, extra] data.name="one" data.nested={ keep = "new" }"#,
+            r#"two: include-remote corporate
+  data.name="two"
+  data.models=["literal", "${env.TOKEN}", "c"]
+  data.nested.keep="""#,
+            "three: include-remote corporate",
         ],
     );
     sync(&tree);
@@ -126,7 +107,7 @@ fn literal_and_passed_data_replace_whole_values_in_one_inclusion() {
 fn machine_values_are_forwarded_with_their_types() {
     let (_origin, tree) = including(
         LEAF_DATA,
-        &["pass-data = [\"name\", \"models\", \"extra\"]\n"],
+        &["include-remote corporate pass-data=[name, models, extra]"],
     );
     tree.write_machine_data(
         "name = \"machine\"\nmodels = [\"m\", 2, 3.5, true]\nextra.a = [\"y\"]\n",
@@ -140,9 +121,9 @@ fn an_inclusion_changes_neither_the_leaf_nor_its_own_gate() {
     let (_origin, tree) = including(
         "[data]\nname = \"leaf\"\n",
         &[
-            "id = \"closed\"\ndata = { name = \"closed\" }\nwhen = \"data.name == 'closed'\"\n",
-            "id = \"open\"\ndata = { name = \"open\" }\nwhen = \"data.name == 'leaf'\"\n",
-            "[[actions]]\ntype = \"create-dir\"\ndest = \"~/after-${data.name}\"\n",
+            r#"closed: include-remote corporate data.name="closed" when="data.name == 'closed'""#,
+            r#"open: include-remote corporate data.name="open" when="data.name == 'leaf'""#,
+            "create-dir ~/after-${data.name}",
         ],
     );
     sync(&tree);
@@ -153,10 +134,12 @@ fn an_inclusion_changes_neither_the_leaf_nor_its_own_gate() {
 
 #[test]
 fn a_missing_passed_key_fails_when_its_inclusion_opens() {
-    let made_first = one_create_dir("~/first");
     let (_origin, tree) = including(
-        &format!("{LEAF_DATA}\n{made_first}"),
-        &["id = \"corp\"\npass-data = [\"models\", \"nope\"]\n"],
+        LEAF_DATA,
+        &[
+            "create-dir ~/first",
+            "corp: include-remote corporate pass-data=[models, nope]",
+        ],
     );
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
     let stderr = stderr_of(&assertion);
@@ -178,7 +161,7 @@ fn a_missing_passed_key_fails_when_its_inclusion_opens() {
 fn a_closed_inclusion_looks_nothing_up() {
     let (_origin, tree) = including(
         LEAF_DATA,
-        &["id = \"corp\"\npass-data = [\"nope\"]\nwhen = \"false\"\n"],
+        &["corp: include-remote corporate pass-data=[nope] when=false"],
     );
     sync(&tree);
     assert!(made(&tree, "default").is_empty());
@@ -188,12 +171,12 @@ fn a_closed_inclusion_looks_nothing_up() {
 fn a_name_in_pass_data_is_a_whole_top_level_key() {
     let (_origin, tree) = including(
         "[data]\n\"extra.a\" = 1\nextra = { a = 1 }\n",
-        &["pass-data = [\"extra.a\"]\n"],
+        &["include-remote corporate pass-data=[extra.a]"],
     );
     sync(&tree);
     let (_origin, tree) = including(
         "[data]\nextra = { a = 1 }\n",
-        &["pass-data = [\"extra.a\"]\n"],
+        &["include-remote corporate pass-data=[extra.a]"],
     );
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
     assert!(stderr_of(&assertion).contains("\"extra.a\""));
@@ -201,63 +184,53 @@ fn a_name_in_pass_data_is_a_whole_top_level_key() {
 
 #[test]
 fn repeated_and_overlapping_names_are_load_errors() {
-    for (fields, name) in [
-        ("pass-data = [\"models\", \"x\", \"models\"]", "\"models\""),
-        (
-            "pass-data = [\"models\"]\ndata = { models = 1 }",
-            "\"models\"",
-        ),
-        ("pass-data = [\"a\"]\ndata.a.b = 1", "\"a\""),
+    for (attributes, name) in [
+        ("pass-data=[models, x, models]", "\"models\""),
+        ("pass-data=[models] data.models=1", "\"models\""),
+        ("pass-data=[a] data.a={ b = 1 }", "\"a\""),
     ] {
         let error = rejected(&format!(
-            r#"[remotes.corporate]
-type = "git"
-url = "https://git.example.com/dotfiles.git"
+            "[remotes]
+corporate: git https://git.example.com/dotfiles.git
 
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-when = "false"
-{fields}
-"#
+[actions]
+corp: include-remote corporate when=false {attributes}
+"
         ));
         assert!(
             error.contains("pass-data") && error.contains(name) && error.contains("action 1"),
-            "{fields}: {error}"
+            "{attributes}: {error}"
         );
     }
 }
 
 #[test]
 fn only_an_inclusion_takes_data() {
-    for field in ["data = { a = 1 }", "pass-data = [\"a\"]"] {
-        let error = rejected(&format!("{}{field}\n", one_create_dir("~/x")));
-        assert!(error.contains("unknown field"), "{error}");
+    for attribute in ["data.a=1", "pass-data=[a]"] {
+        let error = rejected(&format!("[actions]\ncreate-dir ~/x {attribute}\n"));
+        assert!(error.contains("unknown attribute"), "{error}");
     }
 }
 
 #[test]
 fn an_included_record_still_reads_a_leaf_variable_built_from_private_data() {
     let origin = publish(
-        "[[actions]]\ntype = \"create-dir\"\ndest = \"~/${derived}\"\n\n\
-         [[actions]]\ntype = \"create-dir\"\ndest = \"~/leaked\"\nunless = \"data.private == ''\"\n",
+        "[actions]\ncreate-dir ~/${derived}\n\
+         create-dir ~/leaked unless=\"data.private == ''\"\n",
     );
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[remotes.corporate]
-type = "git"
-url = "{origin}"
+        r#"[remotes]
+corporate: git "{origin}"
 
 [vars]
-derived = "from-${data.private}"
+derived: from-${data.private}
 
 [data]
 private = "leaf"
 
-[[actions]]
-type = "include-remote"
-remote = "corporate"
+[actions]
+include-remote corporate
 "#,
     );
     tree.point_at_origin(&origin);
@@ -271,20 +244,16 @@ fn an_environment_read_reached_through_data_needs_the_permission() {
     let remote = r#"[data]
 name = "TOKEN"
 
-[[actions]]
-type = "create-dir"
-dest = "~/skipped-${false && env[data.name]}"
-
-[[actions]]
-type = "create-dir"
-dest = "~/${ {'e': env}['e'][data.name] }"
+[actions]
+create-dir ~/skipped-${false && env[data.name]}
+create-dir ~/${ {'e': env}['e'][data.name] }
 "#;
-    for (permission, allowed) in [("", false), ("allow-env-templates = true\n", true)] {
+    for (permission, allowed) in [("", false), ("allow-env-templates=true", true)] {
         let origin = publish(remote);
         let tree = Tree::new();
         tree.write_manifest(&format!(
-            "[remotes.corporate]\ntype = \"git\"\nurl = \"{{origin}}\"\n{permission}\n\
-             [[actions]]\ntype = \"include-remote\"\nremote = \"corporate\"\n"
+            "[remotes]\ncorporate: git \"{{origin}}\" {permission}\n\n\
+             [actions]\ninclude-remote corporate\n"
         ));
         tree.point_at_origin(&origin);
         let assertion = tree

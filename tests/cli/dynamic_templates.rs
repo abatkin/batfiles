@@ -62,11 +62,11 @@ fn a_command_reads_variables_facts_and_env_and_a_list_element_stays_one_argument
     let tree = Tree::new();
     tree.write_manifest(
         r#"[vars]
-dotdir = "my dir"
-listed = { command = ["printf", "[%s]", "${dotdir}"] }
-shelled = { command = "printf '%s' '${dotdir}'" }
-host = { command = ["printf", "%s", "${facts.os}"] }
-from_env = { command = ["printf", "%s", "${env.BATFILES_TEST_WHO}"] }
+dotdir:   "my dir"
+listed:   command=[printf, "[%s]", ${dotdir}]
+shelled:  command="printf '%s' '${dotdir}'"
+host:     command=[printf, %s, ${facts.os}]
+from_env: command=[printf, %s, ${env.BATFILES_TEST_WHO}]
 "#,
     );
     let assertion = tree
@@ -78,22 +78,22 @@ from_env = { command = ["printf", "%s", "${env.BATFILES_TEST_WHO}"] }
     let stdout = stdout_of(&assertion);
     assert_eq!(
         line(&stdout, "listed"),
-        "listed   = \"[my dir]\" (batfiles.toml, command)"
+        "listed   = \"[my dir]\" (batfiles.conf, command)"
     );
     assert_eq!(
         line(&stdout, "shelled"),
-        "shelled  = \"my dir\" (batfiles.toml, command)"
+        "shelled  = \"my dir\" (batfiles.conf, command)"
     );
     assert_eq!(
         line(&stdout, "host"),
         format!(
-            "host     = \"{}\" (batfiles.toml, command)",
+            "host     = \"{}\" (batfiles.conf, command)",
             std::env::consts::OS
         )
     );
     assert_eq!(
         line(&stdout, "from_env"),
-        "from_env = \"me\" (batfiles.toml, command)"
+        "from_env = \"me\" (batfiles.conf, command)"
     );
     let document = cache_document(&tree);
     assert!(
@@ -109,8 +109,8 @@ fn a_string_command_expands_a_batfiles_variable_and_leaves_the_shells_to_the_she
     let tree = Tree::new();
     tree.write_manifest(
         r#"[vars]
-HOME = "/from-batfiles"
-seen = { command = "printf '%s|%s|%s' \"${HOME}\" \"$HOME\" \"$${HOME}\"" }
+HOME: /from-batfiles
+seen: command="printf '%s|%s|%s' \"${HOME}\" \"$HOME\" \"$${HOME}\""
 "#,
     );
     let assertion = tree
@@ -122,7 +122,7 @@ seen = { command = "printf '%s|%s|%s' \"${HOME}\" \"$HOME\" \"$${HOME}\"" }
     let stdout = stdout_of(&assertion);
     assert_eq!(
         line(&stdout, "seen"),
-        "seen = \"/from-batfiles|/from-the-shell|/from-the-shell\" (batfiles.toml, command)"
+        "seen = \"/from-batfiles|/from-the-shell|/from-the-shell\" (batfiles.conf, command)"
     );
 }
 
@@ -130,13 +130,13 @@ seen = { command = "printf '%s|%s|%s' \"${HOME}\" \"$HOME\" \"$${HOME}\"" }
 fn a_declaration_reading_another_resolves_after_it_whatever_their_names() {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        "[vars]\na_reader = {{ command = {} }}\nz_tag = {{ command = \"echo tag >> runs; printf v1\" }}\n",
+        "[vars]\na_reader: command={}\nz_tag:    command=\"echo tag >> runs; printf v1\"\n",
         counted("runs", "reader", "", "${z_tag}!")
     ));
     let (stdout, stderr) = list(&tree, &[]);
     assert_eq!(
         line(&stdout, "a_reader"),
-        "a_reader = \"v1!\" (batfiles.toml, command)",
+        "a_reader = \"v1!\" (batfiles.conf, command)",
         "{stderr}"
     );
     assert_eq!(runs(&tree), ["tag", "reader:v1!"]);
@@ -146,7 +146,7 @@ fn a_declaration_reading_another_resolves_after_it_whatever_their_names() {
 fn a_field_reading_a_variable_with_no_value_fails_the_declaration_whatever_is_cached() {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        "[vars]\nvault = {{ command = \"exit 3\" }}\nhas_vault = {{ command = {} }}\n",
+        "[vars]\nvault:     command=\"exit 3\"\nhas_vault: command={}\n",
         counted("runs", "ran", "", "${vault}")
     ));
     // An entry the declaration captured when `vault` read as empty.
@@ -166,7 +166,7 @@ fn a_field_reading_a_variable_with_no_value_fails_the_declaration_whatever_is_ca
     let (stdout, stderr) = list(&tree, &[]);
     assert_eq!(
         line(&stdout, "has_vault"),
-        "has_vault = no value (batfiles.toml, command reads `vault`: command exited with status 3)",
+        "has_vault = no value (batfiles.conf, command reads `vault`: command exited with status 3)",
         "{stderr}"
     );
     assert!(!stderr.contains("warning"), "{stderr}");
@@ -190,13 +190,13 @@ fn a_field_reading_a_variable_with_no_value_fails_the_declaration_whatever_is_ca
 fn a_field_reading_a_variable_with_no_value_through_vars_runs_with_an_empty_argument() {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        "[vars]\nvault = {{ command = \"exit 3\" }}\nhas_vault = {{ command = {} }}\n",
+        "[vars]\nvault:     command=\"exit 3\"\nhas_vault: command={}\n",
         counted("runs", "ran", "ok", "${vars.vault}")
     ));
     let (stdout, stderr) = list(&tree, &[]);
     assert_eq!(
         line(&stdout, "has_vault"),
-        "has_vault = \"ok\" (batfiles.toml, command)",
+        "has_vault = \"ok\" (batfiles.conf, command)",
         "{stderr}"
     );
     assert_eq!(runs(&tree), ["ran:"]);
@@ -207,7 +207,7 @@ fn the_cache_records_a_fingerprint_and_never_what_a_field_resolved_to() {
     let tree = Tree::new();
     tree.write_manifest(
         r#"[vars]
-signed_in = { command = ["sh", "-c", "test -n \"$1\"", "sh", "${env.BATFILES_TEST_TOKEN}"], capture = "status" }
+signed_in: command=[sh, -c, 'test -n "$1"', sh, ${env.BATFILES_TEST_TOKEN}] capture=status
 "#,
     );
     let assertion = tree
@@ -218,7 +218,7 @@ signed_in = { command = ["sh", "-c", "test -n \"$1\"", "sh", "${env.BATFILES_TES
         .success();
     assert_eq!(
         line(&stdout_of(&assertion), "signed_in"),
-        "signed_in = \"true\" (batfiles.toml, command)"
+        "signed_in = \"true\" (batfiles.conf, command)"
     );
     let document = cache_document(&tree);
     assert!(!document.contains("sekrit"), "{document}");
@@ -235,19 +235,19 @@ fn a_failure_never_shows_what_a_field_resolved_to() {
     let tree = Tree::new();
     tree.write_manifest(
         r#"[vars]
-secret = "sekrit"
-exits = { command = ["sh", "-c", "exit 3", "sh", "${secret}"] }
-mistyped = { command = ["printf", "${secret * 2}"] }
+secret:   sekrit
+exits:    command=[sh, -c, "exit 3", sh, ${secret}]
+mistyped: command=[printf, ${secret * 2}]
 "#,
     );
     let (stdout, stderr) = list(&tree, &[]);
     assert_eq!(
         line(&stdout, "exits"),
-        "exits    = no value (batfiles.toml, command exited with status 3)"
+        "exits    = no value (batfiles.conf, command exited with status 3)"
     );
     let mistyped = line(&stdout, "mistyped");
     assert!(
-        mistyped.starts_with("mistyped = no value (batfiles.toml, command cannot be evaluated")
+        mistyped.starts_with("mistyped = no value (batfiles.conf, command cannot be evaluated")
             && mistyped.ends_with(" (reads `secret`))"),
         "{mistyped}"
     );
@@ -282,13 +282,12 @@ fn a_cycle_through_a_declaration_fails_before_anything_is_captured() {
     let tree = Tree::new();
     tree.write_manifest(
         r#"[vars]
-profile = { command = "echo ran >> runs; printf work" }
-a = { command = ["printf", "%s", "${b}"] }
-b = "${a}"
+profile: command="echo ran >> runs; printf work"
+a:       command=[printf, %s, ${b}]
+b:       ${a}
 
-[[actions]]
-type = "create-dir"
-dest = "~/made"
+[actions]
+create-dir ~/made
 "#,
     );
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
@@ -303,8 +302,8 @@ dest = "~/made"
 
 /// A leaf whose `url` is captured by a command reading `tag`, itself captured.
 const CHAINED: &str = r#"[vars]
-tag = { command = "echo tag >> runs; printf v1" }
-url = { command = ["sh", "-c", "echo url >> runs; printf 'u-%s' \"$1\"", "sh", "${tag}"] }
+tag: command="echo tag >> runs; printf v1"
+url: command=[sh, -c, "echo url >> runs; printf 'u-%s' \"$1\"", sh, ${tag}]
 "#;
 
 #[test]
@@ -314,8 +313,8 @@ fn no_refresh_fails_a_declaration_reading_an_uncached_variable() {
     let (stdout, _) = list(&tree, &["--no-refresh"]);
     assert_eq!(
         stdout,
-        "tag = no value (batfiles.toml, not cached)\n\
-         url = no value (batfiles.toml, command reads `tag`: not cached)\n"
+        "tag = no value (batfiles.conf, not cached)\n\
+         url = no value (batfiles.conf, command reads `tag`: not cached)\n"
     );
     assert!(runs(&tree).is_empty());
     assert!(!cache(&tree).exists());
@@ -369,27 +368,23 @@ from = {}
 // Where a declaration resolves
 
 /// A leaf with `leaf_vars` and actions creating `leaf_dests`, including the remote `origin`
-/// once per entry of `inclusions`: each the inclusion's fields beyond `type` and `remote`.
+/// by each of the records `inclusions`.
 fn including(
     origin: &BareRepo,
-    fields: &str,
+    attributes: &str,
     leaf_vars: &str,
     leaf_dests: &[&str],
     inclusions: &[&str],
 ) -> Tree {
     let mut manifest = format!(
-        "[remotes.corp]\ntype = \"git\"\nurl = \"{{origin}}\"\nallow-dynamic-vars = true\n{fields}\n\
-         [vars]\n{leaf_vars}\n"
+        "[remotes]\ncorp: git \"{{origin}}\" allow-dynamic-vars=true {attributes}\n\n\
+         [vars]\n{leaf_vars}\n\n[actions]\n"
     );
     for dest in leaf_dests {
-        manifest.push_str(&format!(
-            "\n[[actions]]\ntype = \"create-dir\"\ndest = \"~/{dest}\"\n"
-        ));
+        manifest.push_str(&format!("create-dir ~/{dest}\n"));
     }
     for inclusion in inclusions {
-        manifest.push_str(&format!(
-            "\n[[actions]]\ntype = \"include-remote\"\nremote = \"corp\"\n{inclusion}\n"
-        ));
+        manifest.push_str(&format!("{inclusion}\n"));
     }
     let tree = Tree::new();
     tree.write_manifest(&manifest);
@@ -401,12 +396,12 @@ fn including(
 fn remote(remote_vars: &str, dests: &[&str]) -> BareRepo {
     let actions: String = dests
         .iter()
-        .map(|dest| format!("\n[[actions]]\ntype = \"create-dir\"\ndest = \"~/{dest}\"\n"))
+        .map(|dest| format!("create-dir ~/{dest}\n"))
         .collect();
     let origin = BareRepo::new();
     origin.publish(
-        "batfiles.toml",
-        &format!("[vars]\n{remote_vars}\n{actions}"),
+        "batfiles.conf",
+        &format!("[vars]\n{remote_vars}\n\n[actions]\n{actions}"),
         "a remote",
     );
     origin
@@ -419,11 +414,11 @@ fn a_leaf_declaration_resolves_once_in_the_leaf_and_an_inclusion_inherits_it() {
         &origin,
         "",
         &format!(
-            "dotdir = \"personal\"\nmail = {{ command = {} }}",
+            "dotdir: personal\nmail:   command={}",
             counted("runs", "mail", "me@", "${dotdir}")
         ),
         &["leaf-${mail}"],
-        &["vars = { dotdir = \"work\" }"],
+        &["include-remote corp vars.dotdir=work"],
     );
     let stderr = sync(&tree, &[]);
     for dir in [
@@ -440,20 +435,16 @@ fn a_leaf_declaration_resolves_once_in_the_leaf_and_an_inclusion_inherits_it() {
 
 #[test]
 fn a_leaf_declaration_reading_a_name_only_the_remote_declares_never_runs() {
-    let origin = remote(
-        "dotdir = \"work\"\n\n[[actions]]\ntype = \"create-dir\"\ndest = \"~/remote-empty\"\n\
-         when = \"vars.mail == ''\"",
-        &[],
-    );
+    let origin = remote("dotdir: work", &["remote-empty when=\"vars.mail == ''\""]);
     let tree = including(
         &origin,
         "",
         &format!(
-            "mail = {{ command = {} }}",
+            "mail: command={}",
             counted("runs", "mail", "me@", "${dotdir}")
         ),
         &[],
-        &[""],
+        &["include-remote corp"],
     );
     let stderr = sync(&tree, &["-vv"]);
     assert!(tree.home("remote-empty").is_dir(), "{stderr}");
@@ -462,7 +453,7 @@ fn a_leaf_declaration_reading_a_name_only_the_remote_declares_never_runs() {
         .find(|line| line.trim_start().starts_with("mail"))
         .unwrap_or_else(|| panic!("no `mail` line:\n{stderr}"));
     assert!(
-        mail.contains("mail = no value (batfiles.toml, command cannot be evaluated")
+        mail.contains("mail = no value (batfiles.conf, command cannot be evaluated")
             && mail.contains("`dotdir` is not declared")
             && mail.ends_with("(reads `dotdir`))"),
         "{mail}"
@@ -476,7 +467,7 @@ fn a_leaf_declaration_reading_a_name_only_the_remote_declares_never_runs() {
 fn remote_mail() -> BareRepo {
     remote(
         &format!(
-            "dotdir = \"default\"\nmail = {{ command = {} }}",
+            "dotdir: default\nmail:   command={}",
             counted("../../runs", "mail", "me@", "${dotdir}")
         ),
         &["${mail}"],
@@ -492,9 +483,9 @@ fn a_remote_declaration_resolves_in_each_inclusion_and_shares_a_capture_when_inp
         "",
         &[],
         &[
-            "id = \"work\"\nvars = { dotdir = \"work\" }",
-            "id = \"home\"\nvars = { dotdir = \"home\" }",
-            "id = \"again\"\nvars = { dotdir = \"work\" }",
+            "work: include-remote corp vars.dotdir=work",
+            "home: include-remote corp vars.dotdir=home",
+            "again: include-remote corp vars.dotdir=work",
         ],
     );
     let stderr = sync(&tree, &[]);
@@ -515,8 +506,8 @@ fn a_remote_declaration_resolves_in_each_inclusion_and_shares_a_capture_when_inp
 #[test]
 fn a_failed_refresh_falls_back_on_the_entry_of_its_own_resolution() {
     let origin = remote(
-        "dotdir = \"default\"\nmail = { command = [\"sh\", \"-c\", \"test -f ../../fail-$1 && \
-         exit 3; printf 'me@%s' \\\"$1\\\"\", \"sh\", \"${dotdir}\"] }",
+        r#"dotdir: default
+mail:   command=[sh, -c, "test -f ../../fail-$1 && exit 3; printf 'me@%s' \"$1\"", sh, ${dotdir}]"#,
         &["${mail}"],
     );
     let tree = including(
@@ -525,8 +516,8 @@ fn a_failed_refresh_falls_back_on_the_entry_of_its_own_resolution() {
         "",
         &[],
         &[
-            "id = \"work\"\nvars = { dotdir = \"work\" }",
-            "id = \"home\"\nvars = { dotdir = \"home\" }",
+            "work: include-remote corp vars.dotdir=work",
+            "home: include-remote corp vars.dotdir=home",
         ],
     );
     sync(&tree, &[]);
@@ -552,15 +543,15 @@ fn a_failed_refresh_falls_back_on_the_entry_of_its_own_resolution() {
 fn nine_resolutions_all_serve_their_run_and_the_cache_keeps_the_eight_newest() {
     let origin = remote(
         &format!(
-            "n = \"0\"\nval = {{ command = {} }}",
+            "n:   0\nval: command={}",
             counted("../../runs", "val", "v", "${n}")
         ),
         &["${val}"],
     );
     let mut inclusions: Vec<String> = (1..=9)
-        .map(|n| format!("id = \"i{n}\"\nvars = {{ n = \"{n}\" }}"))
+        .map(|n| format!(r#"i{n}: include-remote corp vars.n="{n}""#))
         .collect();
-    inclusions.push("id = \"again\"\nvars = { n = \"1\" }".to_owned());
+    inclusions.push("again: include-remote corp vars.n=1".to_owned());
     let inclusions: Vec<&str> = inclusions.iter().map(String::as_str).collect();
     let tree = including(&origin, "", "", &[], &inclusions);
 
@@ -593,12 +584,11 @@ fn nine_resolutions_all_serve_their_run_and_the_cache_keeps_the_eight_newest() {
 #[test]
 fn a_remote_field_reads_env_only_if_the_leaf_allows_it() {
     let origin = remote(
-        "who = { command = [\"printf\", \"%s\", \"${env.BATFILES_TEST_WHO}\"] }\n\n[[actions]]\n\
-         type = \"create-dir\"\ndest = \"~/read\"\nwhen = \"who == 'me'\"",
-        &[],
+        "who: command=[printf, %s, \"${env.BATFILES_TEST_WHO}\"]",
+        &["read when=\"who == 'me'\""],
     );
-    for (fields, allowed) in [("", false), ("allow-env-templates = true\n", true)] {
-        let tree = including(&origin, fields, "", &[], &[""]);
+    for (attributes, allowed) in [("", false), ("allow-env-templates=true", true)] {
+        let tree = including(&origin, attributes, "", &[], &["include-remote corp"]);
         let assertion = tree
             .batfiles()
             .arg("sync")
@@ -613,7 +603,7 @@ fn a_remote_field_reads_env_only_if_the_leaf_allows_it() {
             "{stderr}"
         );
         assert_eq!(
-            stderr.contains("`[remotes.corp]` sets `allow-env-templates = true`"),
+            stderr.contains("the leaf's `corp` remote sets `allow-env-templates=true`"),
             !allowed,
             "{stderr}"
         );

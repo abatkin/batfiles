@@ -6,29 +6,12 @@ use crate::support::*;
 /// Declare three `shell` actions (one unnamed) and one `gui` action.
 fn four_actions(tree: &Tree) {
     tree.write_manifest(
-        r#"[[actions]]
-type = "create-dir"
-id = "zshrc"
-group = "shell"
-dest = "~/zshrc"
-
-[[actions]]
-type = "create-dir"
-id = "gtkrc"
-group = "gui"
-dest = "~/gtkrc"
-
-[[actions]]
-type = "create-dir"
-group = "shell"
-dest = "~/zshenv"
-
-[[actions]]
-type = "create-dir"
-id = "aliases"
-group = "shell"
-dest = "~/aliases"
-"#,
+        "[actions]
+zshrc:   create-dir ~/zshrc group=shell
+gtkrc:   create-dir ~/gtkrc group=gui
+-        create-dir ~/zshenv group=shell
+aliases: create-dir ~/aliases group=shell
+",
     );
 }
 
@@ -63,18 +46,10 @@ fn applying_a_group_carries_out_every_record_naming_it() {
 fn the_two_namespaces_stay_separate() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[[actions]]
-type = "create-dir"
-id = "shell"
-group = "editor"
-dest = "~/by-id"
-
-[[actions]]
-type = "create-dir"
-id = "editor"
-group = "shell"
-dest = "~/by-group"
-"#,
+        "[actions]
+shell:  create-dir ~/by-id group=editor
+editor: create-dir ~/by-group group=shell
+",
     );
     assert_eq!(
         applied(&tree, &["apply-action", "--id", "shell"]),
@@ -120,7 +95,7 @@ fn applying_an_action_no_record_carries_fails_without_writing() {
         .code(1);
     let stderr = stderr_of(&assertion);
     assert!(
-        stderr.contains("`vimrc`") && stderr.contains("batfiles.toml"),
+        stderr.contains("`vimrc`") && stderr.contains("batfiles.conf"),
         "the failure should name the id and the manifest:\n{stderr}"
     );
     assert!(
@@ -280,18 +255,10 @@ fn the_group_skips_reach_neither_apply_command() {
 /// Declare two named `create-dir` actions in one group.
 fn two_named_actions(tree: &Tree) {
     tree.write_manifest(
-        r#"[[actions]]
-type = "create-dir"
-id = "zshrc"
-group = "shell"
-dest = "~/zshrc"
-
-[[actions]]
-type = "create-dir"
-id = "aliases"
-group = "shell"
-dest = "~/aliases"
-"#,
+        "[actions]
+zshrc:   create-dir ~/zshrc group=shell
+aliases: create-dir ~/aliases group=shell
+",
     );
 }
 

@@ -5,8 +5,8 @@ use crate::support::*;
 
 /// Data holding every kind of value.
 const DATA: &str = r#"[vars]
-key = "models"
-which = "secret-key"
+key:   models
+which: secret-key
 
 [data]
 models = ["model-a", "model-b"]
@@ -96,8 +96,7 @@ fn a_string_holding_template_syntax_is_literal() {
 
 #[test]
 fn a_bare_name_is_a_variable_and_never_data() {
-    let tree =
-        leaf("[vars]\nmodels = \"a variable\"\n\n[data]\nmodels = \"data\"\nother = \"x\"\n");
+    let tree = leaf("[vars]\nmodels: \"a variable\"\n\n[data]\nmodels = \"data\"\nother = \"x\"\n");
     assert_eq!(eval(&tree, "${models}/${data.models}"), "a variable/data");
     assert!(refused(&tree, "${other}").contains("`other` is not declared"));
 }
@@ -134,11 +133,11 @@ fn a_collection_and_the_namespace_are_not_text() {
 #[test]
 fn conditions_guards_and_fields_read_data() {
     let tree = leaf(
-        r#"[vars.size]
-cases = [
-  { when = "data.models.length > 1", value = "${data.names['large']}" },
-  { value = "small" },
-]
+        r#"[vars]
+size: {
+  ${data.names['large']} when="data.models.length > 1"
+  small
+}
 
 [data]
 models = ["a", "b"]
@@ -146,26 +145,11 @@ on = "yes"
 off = 0
 names = { large = "big" }
 
-[[actions]]
-type = "create-dir"
-dest = "~/${size}-${data.models[0]}"
-when = "data.on"
-
-[[actions]]
-type = "create-dir"
-dest = "~/not-off"
-unless = "data.off"
-
-[[actions]]
-type = "create-dir"
-dest = "~/on-off"
-when = "data.off"
-
-[[actions]]
-type = "create-dir"
-id = "unknown"
-dest = "~/unknown"
-unless = "data.nope"
+[actions]
+-        create-dir ~/${size}-${data.models[0]} when=data.on
+-        create-dir ~/not-off unless=data.off
+-        create-dir ~/on-off when=data.off
+unknown: create-dir ~/unknown unless=data.nope
 "#,
     );
     let assertion = tree.batfiles().arg("sync").assert().success();
@@ -181,25 +165,21 @@ unless = "data.nope"
 // Runs `echo`.
 #[cfg(unix)]
 fn a_dynamic_command_reads_data() {
-    let tree = leaf(
-        "[vars]\nfirst = { command = [\"echo\", \"${data.models[0]}\"] }\n\n[data]\nmodels = [\"a\"]\n",
-    );
+    let tree =
+        leaf("[vars]\nfirst: command=[echo, ${data.models[0]}]\n\n[data]\nmodels = [\"a\"]\n");
     assert_eq!(eval(&tree, "${first}"), "a");
 }
 
 #[test]
 fn data_is_reserved_wherever_a_variable_is_named() {
     for manifest in [
-        "[vars]\ndata = \"x\"\n",
-        r#"[remotes.corporate]
-type = "git"
-url = "https://git.example.com/dotfiles.git"
+        "[vars]\ndata: x\n",
+        "[remotes]
+corporate: git https://git.example.com/dotfiles.git
 
-[[actions]]
-type = "include-remote"
-remote = "corporate"
-vars = { data = "x" }
-"#,
+[actions]
+include-remote corporate vars.data=x
+",
     ] {
         let error = rejected(manifest);
         assert!(
@@ -256,19 +236,8 @@ const UNSUPPORTED: [(&str, &str, &str); 8] = [
 fn an_unsupported_value_is_a_load_error_naming_its_key() {
     for (line, key, what) in UNSUPPORTED {
         let in_manifest = rejected(&format!("[data]\n{line}\n"));
-        let in_inclusion = rejected(&format!(
-            r#"[remotes.corporate]
-type = "git"
-url = "https://git.example.com/dotfiles.git"
-
-[[actions]]
-type = "include-remote"
-remote = "corporate"
-
-[actions.data]
-{line}
-"#
-        ));
+        let attribute = line.replacen(" = ", "=", 1);
+        let in_inclusion = rejected(&format!("{INCLUSION} data.{attribute}\n"));
         for error in [in_manifest, in_inclusion] {
             assert!(
                 error.contains(key) && error.contains(what),
@@ -288,15 +257,12 @@ remote = "corporate"
     assert!(too_large.contains("line 2"), "{too_large}");
 }
 
-/// The start of an action including a remote, for a field to follow.
-const INCLUSION: &str = r#"[remotes.corporate]
-type = "git"
-url = "https://git.example.com/dotfiles.git"
+/// A manifest ending in a record that includes a remote, for an attribute to follow.
+const INCLUSION: &str = "[remotes]
+corporate: git https://git.example.com/dotfiles.git
 
-[[actions]]
-type = "include-remote"
-remote = "corporate"
-"#;
+[actions]
+include-remote corporate";
 
 /// What refuses a value that nests too deep.
 const TOO_DEEP: &str = "a value cannot nest more than 128 arrays and tables";
@@ -308,18 +274,14 @@ fn data_nested_too_deep_is_a_load_error() {
     assert!(error.contains(TOO_DEEP), "{error}");
 
     let deepest = nested_tables(2, 64);
-    let assigned = |value: &str| {
-        format!(
-            "[[actions]]\ntype = \"edit-config\"\ndest = \"~/x.json\"\n\
-             values = [{{ path = [\"a\"], value = {value} }}]\n"
-        )
-    };
+    let assigned = |value: &str| format!("[actions]\nedit-config ~/x.json {{\n  a = {value}\n}}\n");
     let data = |value: &str| format!("[data]\na = {value}\n");
-    for manifest in [data(&deepest), assigned(&deepest)] {
+    let handed = |value: &str| format!("{INCLUSION} data.a={value}\n");
+    for manifest in [data(&deepest), assigned(&deepest), handed(&deepest)] {
         assert_eq!(eval(&leaf(&manifest), "x"), "x");
     }
     let past = format!("[{deepest}]");
-    for manifest in [data(&past), assigned(&past)] {
+    for manifest in [data(&past), assigned(&past), handed(&past)] {
         let error = refused(&leaf(&manifest), "x");
         assert!(error.contains(TOO_DEEP), "{error}");
     }
@@ -360,24 +322,13 @@ fn machine_data_nested_too_deep_is_a_load_error() {
 }
 
 #[test]
-fn data_must_be_a_table() {
-    for (value, what) in [
-        ("[1]", "sequence"),
-        ("\"text\"", "string \"text\""),
-        ("12345", "integer `12345`"),
-        ("1.5", "floating point `1.5`"),
-        ("true", "boolean `true`"),
-        ("2026-12-23", "a date or time"),
-        ("12:12:00", "a date or time"),
-        ("2026-12-23T12:12:00Z", "a date or time"),
-    ] {
-        for before in ["", INCLUSION] {
-            let error = rejected(&format!("{before}data = {value}\n"));
-            assert!(
-                error.contains(&format!("invalid type: {what}, expected a table of data")),
-                "{before}{value}: {error}"
-            );
-        }
+fn the_data_of_an_inclusion_must_be_a_table() {
+    for value in ["[1]", "12345"] {
+        let error = rejected(&format!("{INCLUSION} data={value}\n"));
+        assert!(
+            error.contains("`data` must be written an entry at a time, as `data.<name>=<value>`"),
+            "{value}: {error}"
+        );
     }
 }
 
@@ -389,7 +340,8 @@ fn an_error_in_data_names_its_place_and_quotes_the_line() {
         ("", "invalid"),
         ("unquoted", ""),
     ] {
-        let line = format!("access = {{ kind = \"token\", since = {value} }}");
+        let table = format!("{{ kind = \"token\", since = {value} }}");
+        let line = format!("access = {table}");
 
         let tree = leaf("");
         tree.write_machine_data(&format!("\n{line}\n"));
@@ -406,8 +358,13 @@ fn an_error_in_data_names_its_place_and_quotes_the_line() {
             );
         }
 
-        let in_inclusion = rejected(&format!("{INCLUSION}\n[actions.data]\n{line}\n"));
-        assert!(in_inclusion.contains("at line "), "{in_inclusion}");
+        let in_inclusion = rejected(&format!("{INCLUSION}\n  data.access={table}\n"));
+        assert!(
+            in_inclusion.contains("at line 6, column ")
+                && in_inclusion.contains(&format!("6 |   data.access={table}\n"))
+                && in_inclusion.contains(problem),
+            "{table}: {in_inclusion}"
+        );
     }
 }
 
@@ -507,11 +464,11 @@ fn leaving_out_the_manifest_leaves_the_machine_file() {
 }
 
 /// A manifest selecting one of its model lists through a variable.
-const PROFILES: &str = r#"[vars.MODEL_PROFILE]
-cases = [
-  { when = "facts.arch == '{arch}'", value = "lightweight" },
-  { value = "standard" },
-]
+const PROFILES: &str = r#"[vars]
+MODEL_PROFILE: {
+  lightweight when="facts.arch == '{arch}'"
+  standard
+}
 
 [data.models]
 lightweight = ["model-a", "model-b"]
@@ -567,10 +524,11 @@ fn a_fact_indexes_data_directly() {
 fn a_variable_read_through_data_orders_evaluation_and_data_does_not() {
     // `a` reads `z`, which is worked out first although it sorts later.
     let tree = leaf(
-        "[vars]\na = \"${data.of[z]}\"\nz = \"${'k'}\"\n\n[data]\na = \"no cycle\"\nof = { k = \"v\" }\n",
+        "[vars]\na: ${data.of[z]}\nz: ${'k'}\n\n[data]\na = \"no cycle\"\n\
+         of = { k = \"v\" }\n",
     );
     assert_eq!(eval(&tree, "${a}/${data.a}"), "v/no cycle");
 
-    let cycle = leaf("[vars]\na = \"${data.of[a]}\"\n");
+    let cycle = leaf("[vars]\na: ${data.of[a]}\n");
     assert!(refused(&cycle, "x").contains("cycle"));
 }

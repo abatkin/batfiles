@@ -7,22 +7,19 @@ use serde::Deserialize;
 use toml_datetime::Datetime;
 
 use crate::depth;
-use crate::native;
+use crate::manifest;
 use crate::path::{FieldPath, Part, Step};
 use crate::read::{self, ReadError};
 use crate::syntax::SyntaxError;
 use crate::toml;
-use crate::write::Format;
 
-/// A manifest, a clone list, or a `data.toml` as written, valid or not. Every field may be edited but those of a
-/// manifest's `[data]`.
+/// A manifest, a clone list, or a `data.toml` as written, valid or not. Every field may be edited but
+/// those of a manifest's `[data]`. The comments of a `data.toml` are not here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
     /// An entry for each section, whose key is the section's name, or for each top-level key of a
     /// `data.toml`. A clone list has the one section [`ENTRIES`](crate::records::ENTRIES).
     pub sections: Table,
-    /// The format it was read from: TOML for a `data.toml`, and native for a clone list.
-    pub(crate) format: Format,
 }
 
 /// A value, with the comments that belong to the field, record, or list item it is the value of.
@@ -48,7 +45,7 @@ pub enum Content {
     Data(Data),
 }
 
-/// Values with no keys: an array, or the records of a section such as `[[actions]]`.
+/// Values with no keys: an array, or the records of a section such as `[actions]`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct List {
     pub items: Vec<Value>,
@@ -57,12 +54,12 @@ pub struct List {
 }
 
 /// Keys and their values in the order they were written, each key once: the sections of a
-/// document, the fields of a record, or an inline table.
+/// document, the records of one such as `[vars]`, the fields of a record, or an inline table.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Table {
     pub entries: Vec<Entry>,
-    /// The lines after the last field: before the closing brace, or indented as part of a native
-    /// record. In a document's sections, the lines after the last record.
+    /// The lines after the last field: before the closing brace, or indented as part of a record.
+    /// In a document's sections, the lines after the last record.
     pub closing: Vec<Line>,
 }
 
@@ -82,9 +79,8 @@ pub struct Data {
 }
 
 impl Data {
-    /// Everything that declares data, exactly as written, comments and blank lines included:
-    /// a TOML document of its own, without the sections written between its parts. The comments
-    /// are only here, and not on the section's values.
+    /// The section exactly as written, with its headers and the comments above the first. The
+    /// comments are only here, and not on the section's values.
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -108,35 +104,27 @@ pub enum Line {
 }
 
 impl Document {
-    /// Read the text of a `batfiles.toml`.
-    pub fn from_toml(text: &str) -> Result<Self, SyntaxError> {
-        let document = toml::read(text)?;
-        depth::check(&document)?;
-        Ok(document)
-    }
-
     /// Read the text of a machine-local `data.toml`, whose every top-level key is data, one named
     /// `data` or `actions` included.
     pub fn from_data_toml(text: &str) -> Result<Self, SyntaxError> {
-        let document = toml::read_data(text)?;
+        let document = toml::read(text)?;
         depth::check_entries(&document.sections)?;
         Ok(document)
     }
 
-    /// Read the text of a `batfiles.conf`. Values and records are the same as those of the
-    /// `batfiles.toml` that says the same thing: a literal `${` in a
-    /// [template](crate::records::Kind::Template) is escaped as it is there. Nothing is evaluated.
-    pub fn from_native(text: &str) -> Result<Self, SyntaxError> {
-        let document = native::read(text)?;
+    /// Read the text of a `batfiles.conf`. In a [template](crate::records::Kind::Template), a `${`
+    /// that single quotes make literal is escaped as `$${`. Nothing is evaluated.
+    pub fn from_manifest(text: &str) -> Result<Self, SyntaxError> {
+        let document = manifest::read(text)?;
         depth::check(&document)?;
         Ok(document)
     }
 
-    /// Read the text of a clone list: native records with no section header and no types, each
+    /// Read the text of a clone list: records with no section header and no types, each
     /// written with what [`ENTRY`](crate::records::ENTRY) says. IDs are not checked: `is_id` says
     /// which text an error may suggest as one.
     pub fn from_clone_list(text: &str, is_id: fn(&str) -> bool) -> Result<Self, SyntaxError> {
-        let document = native::read_clone_list(text, is_id)?;
+        let document = manifest::read_clone_list(text, is_id)?;
         depth::check(&document)?;
         Ok(document)
     }

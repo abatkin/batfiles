@@ -10,31 +10,35 @@ example, see [Configure a machine](guides/machines.md).
 
 ## Variables
 
-`[vars]` maps [variable names](repoformat.md#names-and-ids) to strings, dynamic
-declarations, or lists of cases:
+Each record of `[vars]` is a [variable name](repoformat.md#names-and-ids) and a
+string, a dynamic declaration, or a block of cases:
 
-```toml
+```conf
 [vars]
-work = "false"
-profile = "personal"
-rank = "3"
-email = { command = ["git", "config", "user.email"], cache = "1d" }
-shell = { cases = [{ when = "facts.os == 'macos'", value = "zsh" }, { value = "bash" }] }
+work:    false
+profile: personal
+rank:    3
+email:   command=[git, config, user.email] cache=1d
+shell: {
+  zsh when="facts.os == 'macos'"
+  bash
+}
 ```
 
-Variables feed `when`, `unless`, and [templates](#templates). Static values
-must be strings, including empty strings: `work = true` and `rank = 3` are load
-errors. A table must match the [dynamic-variable](#dynamic-variables) schema,
-or hold only [`cases`](#variables-chosen-by-case).
+Variables feed `when`, `unless`, and [templates](#templates). Every value is a
+string, which may be empty: `work: false` holds the text `false`, and `rank: 3` the
+text `3`. A list is a load error; one goes in [`[data]`](#data). A record without a
+value must match the [dynamic-variable](#dynamic-variables) schema, or hold
+[cases](#variables-chosen-by-case).
 
 Every string value is a [template](#templates), so a variable can be built from
 host facts, the environment, dynamic variables, and other variables:
 
-```toml
+```conf
 [vars]
-email     = "me@${profile}.example.com"
-is_mac    = "${facts.os == 'macos'}"
-arch_name = "${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}"
+email:     me@${profile}.example.com
+is_mac:    ${facts.os == 'macos'}
+arch_name: ${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}
 ```
 
 A reference names a variable, not a position: `email` may read `profile`
@@ -64,14 +68,14 @@ reason.
 
 ### Dynamic variables
 
-A table under `[vars]` declares a variable whose value is captured rather than
-written, by running a [command](#command-declarations). A table with neither
-`command` nor [`cases`](#variables-chosen-by-case) is a load error, and so is a
-field the schema does not name. Every declaration takes `cache`:
+A record of `[vars]` with a `command` declares a variable whose value is captured
+rather than written, by running a [command](#command-declarations). A field the
+schema does not name is a load error, and so is a dynamic declaration's field
+beside a value. Every declaration takes `cache`:
 
 | Field   | Type     | Required | Default | Description                                                          |
 |---------|----------|:--------:|---------|----------------------------------------------------------------------|
-| `cache` | duration |    no    | `"1d"`  | How long a captured value is reused before it is captured again.     |
+| `cache` | duration |    no    | `1d`    | How long a captured value is reused before it is captured again.     |
 
 [Cache rules](state.md#dynamic-varstoml-dynamic-variable-cache) define reuse,
 refresh, and failure fallback.
@@ -88,10 +92,10 @@ error still [shows](environment.md#how-dynamic-commands-are-run) unless
 A declaration's `command` is a [template](#templates), as a string or each
 element of a list. `capture`, `cache`, and `command-timeout` are literal.
 
-```toml
+```conf
 [vars]
-repo_mail = { command = ["git", "-C", "${dotdir}", "config", "user.email"] }
-has_vault = { command = ["op", "vault", "get", "${vault}"], capture = "status" }
+repo_mail: command=[git, -C, ${dotdir}, config, user.email]
+has_vault: command=[op, vault, get, ${vault}] capture=status
 ```
 
 The fields are evaluated in the scope of the manifest that declares them, like a
@@ -124,25 +128,20 @@ that a missing input stops it.
 
 #### Command declarations
 
-A `command` declaration's value is what a command produces. Both TOML
-spellings are the same record:
+A `command` declaration's value is what a command produces:
 
-```toml
+```conf
 [vars]
-email = { command = ["git", "config", "user.email"], cache = "24h" }
+email: command=[git, config, user.email] cache=24h
 
-[vars.has_op]
-command = "command -v op >/dev/null"
-capture = "status"
-cache = "1h"
-command-timeout = "5s"
+has_op: command="command -v op >/dev/null" capture=status cache=1h command-timeout=5s
 ```
 
 | Field             | Type                               | Required | Default    | Description                                                                     |
 |-------------------|------------------------------------|:--------:|------------|---------------------------------------------------------------------------------|
 | `command`         | template, or non-empty list of templates |   yes    |            | A shell command line, or a program and its arguments run without a shell.       |
-| `capture`         | `"stdout"` or `"status"`           |    no    | `"stdout"` | The trimmed standard output, or `"true"`/`"false"` from the exit status.        |
-| `command-timeout` | duration                           |    no    | `"5s"`     | How long the command may run before it is killed. Greater than zero.            |
+| `capture`         | `stdout` or `status`               |    no    | `stdout` | The trimmed standard output, or `true`/`false` from the exit status.        |
+| `command-timeout` | duration                           |    no    | `5s`       | How long the command may run before it is killed. Greater than zero.            |
 
 Unknown fields, empty command lists, invalid capture modes or durations, and
 zero timeouts are load errors.
@@ -161,10 +160,10 @@ captured is only as trustworthy as the command that captured it.
 In a string command, `${...}` is batfiles' and `$NAME` is the shell's; `$${`
 hands the shell a literal `${`. On Unix:
 
-```toml
+```conf
 [vars]
-HOME = "/srv/dotfiles"
-seen = { command = "printf '%s %s %s' \"${HOME}\" \"$HOME\" \"$${HOME}\"" }
+HOME: /srv/dotfiles
+seen: command="printf '%s %s %s' \"${HOME}\" \"$HOME\" \"$${HOME}\""
 ```
 
 `${HOME}` is the batfiles variable, `/srv/dotfiles`. The shell receives `$HOME`
@@ -172,8 +171,8 @@ and `${HOME}` and expands both from its own environment.
 
 #### Duration values
 
-`cache` and `command-timeout` are strings holding a number and a unit,
-optionally repeated: `30s`, `5m`, `1h`, `1d`, `1w`, `1h 30m`. Units may be
+`cache` and `command-timeout` hold a number and a unit, optionally repeated:
+`30s`, `5m`, `1h`, `1d`, `1w`, `1h 30m`. Units may be
 abbreviated or spelled out (`2 hrs`, `90 minutes`), separated by whitespace or
 commas, and sub-second units are accepted (`500ms`). A clock-style `HH:MM:SS`
 form is accepted too (`01:30:00`). A fraction is allowed on the last unit
@@ -188,24 +187,24 @@ it could answer.
 
 ### Variables chosen by case
 
-A table holding only `cases` declares a variable whose value comes from the
-first case that matches:
+A block of cases, one on each line, declares a variable whose value comes from
+the first case that matches:
 
-```toml
-[vars.editor]
-cases = [
-  { when = "facts.os == 'macos'", value = "code" },
-  { when = "env.DISPLAY != ''", value = "gvim" },
-  { value = "vim" },
-]
+```conf
+[vars]
+editor: {
+  code when="facts.os == 'macos'"
+  gvim when="env.DISPLAY != ''"
+  vim
+}
 ```
 
-Each case has an optional `when` and exactly one of `value` or `command`:
+Each case has an optional `when` and either a value or a `command`:
 
 | Field     | Type                           | Required | Description                                                                                         |
 |-----------|--------------------------------|:--------:|-----------------------------------------------------------------------------------------------------|
 | `when`    | [condition](#conditions)       |    no    | Whether the case matches. A case without one always matches.                                        |
-| `value`   | [template](#templates)         | one of   | The variable's value, as a string `[vars]` value is.                                                |
+| value     | [template](#templates)         | one of   | The variable's value, written without a key.                                                        |
 | `command` | template, or list of templates | one of   | A [command declaration](#command-declarations), with its `capture`, `command-timeout`, and `cache`. |
 
 A `command` case takes a command declaration's fields and defaults, so each
@@ -213,19 +212,19 @@ command carries its own capture and cache settings. Cases may overlap, so
 a specific case can precede a general one. On a machine that declares a `work`
 variable:
 
-```toml
-[vars.email]
-cases = [
-  { when = "work && facts.os == 'macos'", command = ["corp-profile", "email"], cache = "1h" },
-  { when = "work", command = ["git", "config", "--get", "user.email"] },
-  { value = "me@example.org" },
-]
+```conf
+[vars]
+email: {
+  command=[corp-profile, email] when="work && facts.os == 'macos'" cache=1h
+  command=[git, config, --get, user.email] when=work
+  me@example.org
+}
 ```
 
-`cases` is the table's only field, and lists at least one case. A case without
-`when` must be the last, since no case after it could be chosen; none is
-required. A case takes no `unless`. A case with neither `value` nor `command`,
-with `value` beside any other field but `when`, or with a
+The block holds at least one case, and the variable's record nothing else. A case
+without `when` must be the last, since no case after it could be chosen; none is
+required. A case takes no `unless`. A case with neither a value nor `command`,
+with a value beside any other field but `when`, or with a
 dynamic declaration's [errors](#dynamic-variables) is a load error naming the
 case by its position, as in ``variable `email` case 2``. Every case is checked as
 the manifest loads, whatever its guard would decide: its guard and templates
@@ -238,7 +237,7 @@ Guards are evaluated in order, with the [condition](#the-expression) syntax and
 [truthiness](#truthiness) rules, against the scope that declares the variable.
 A false guard moves on to the next case. The first true guard, or the first
 case without one, chooses its case, and only that case's payload is evaluated:
-a `value` as a string `[vars]` value is, and a `command` as a
+a value as any other `[vars]` value is, and a `command` as a
 [dynamic declaration](#dynamic-variables) is, with its
 [templated fields](#templated-fields), [permissions](#cases-in-an-included-manifest),
 and [cache](#the-cache-of-a-chosen-case). An unchosen case's command never runs.
@@ -284,12 +283,12 @@ An included remote's cases follow its
 
 - A chosen `command` case runs only if the leaf sets `allow-dynamic-vars` on
   the remote. Without it, the command does not run and the variable has no
-  value, with a reason naming the permission. A chosen `value` case needs no
+  value, with a reason naming the permission. A chosen case with a value needs no
   permission. A remote's standalone command
   declaration without the permission is not declared at all; a case variable
   is declared either way.
 - A guard is a condition, so it reads `env` without permission, as a
-  condition on a remote's records does. A chosen case's `value` or `command`
+  condition on a remote's records does. A chosen case's value or `command`
   is a template, so it reads `env` only if the leaf sets
   [`allow-env-templates`](actions/include-remote.md#templates-and-the-host-environment)
   on the remote.
@@ -312,11 +311,12 @@ entries.
 
 ## Data
 
-`[data]` holds structured values: lists, tables, numbers, and booleans, where a
-[variable](#variables) holds one string. Every [expression](#the-expression)
+`[data]` holds structured values, written as [TOML](https://toml.io): lists,
+tables, numbers, and booleans, where a [variable](#variables) holds one string.
+Every [expression](#the-expression)
 reads them under the name `data`:
 
-```toml
+```conf
 [data]
 models = ["model-a", "model-b"]
 debug = false
@@ -327,10 +327,8 @@ name = "local"
 enabled = true
 models = ["model-a"]
 
-[[actions]]
-type = "create-dir"
-dest = "~/.cache/${data.providers[0]['name']}"
-when = "data.models.contains('model-a')"
+[actions]
+create-dir ~/.cache/${data.providers[0]['name']} when="data.models.contains('model-a')"
 ```
 
 A value is a string, a boolean, a signed 64-bit integer, a finite float, or an
@@ -356,9 +354,8 @@ does. `[[data.a]]` with `b = 1` below it gives `a` depth 2, as
 
 One value can have at most 80 brackets and braces within one another. Tables
 from dotted keys and headers do not count toward that, so data that nests deeper
-needs some of those. Only TOML has headers for a literal of `edit-config` or for
-inclusion data, so a manifest can hold a literal there that the native format
-cannot.
+needs some of those. A literal of `edit-config` and inclusion data have dotted
+keys but no headers.
 
 This machine's `data.toml` and an inclusion can replace a top-level key; see
 [data precedence](environment.md#data-precedence).
@@ -386,12 +383,12 @@ alone is the variable of that name. An array, a table, or `data` itself has no
 
 A variable can choose between entries, and is then overridden like any other:
 
-```toml
-[vars.MODEL_PROFILE]
-cases = [
-  { when = "facts.arch == 'aarch64'", value = "lightweight" },
-  { value = "standard" },
-]
+```conf
+[vars]
+MODEL_PROFILE: {
+  lightweight when="facts.arch == 'aarch64'"
+  standard
+}
 
 [data.models]
 lightweight = ["model-a", "model-b"]
@@ -418,13 +415,9 @@ carry a `when`:
 
 Writing both is a load error.
 
-```toml
-[[actions]]
-type = "symlink"
-id = "gitconfig-work"
-source = "git/gitconfig.work"
-dest = "~/.gitconfig"
-when = "work && facts.os == 'macos'"
+```conf
+[actions]
+gitconfig-work: symlink git/gitconfig.work ~/.gitconfig when="work && facts.os == 'macos'"
 ```
 
 ### The expression
@@ -453,10 +446,10 @@ followed by a name; see [identifiers](#identifiers).
 
 Use a bare identifier to catch undeclared names, or `vars` for optional ones:
 
-```toml
-when = "work"                     # error if undeclared
-when = "vars.work"                # false if undeclared
-when = "vars.work || vars.school"
+```text
+when=work                          # error if undeclared
+when=vars.work                     # false if undeclared
+when="vars.work || vars.school"
 ```
 
 `vars` must be followed by a variable's name, as `vars.<name>` or with the name
@@ -468,8 +461,8 @@ value reads must be named in its text, since that decides
 [the order values are evaluated in](#when-a-template-is-evaluated). To choose
 among variables, name each candidate in a dictionary:
 
-```toml
-pick = "${ {'a': vars.opt_a, 'b': vars.opt_b}[which] }"
+```text
+pick: ${ {'a': vars.opt_a, 'b': vars.opt_b}[which] }
 ```
 
 `env`, `facts`, and `data` accept any index that evaluates to a string,
@@ -484,12 +477,12 @@ The condition result and every `&&`, `||`, and `!` operand use this table:
 | --- | --- |
 | Boolean | Itself |
 | Number | False at zero, otherwise true |
-| `"true"`, `"1"`, `"yes"`, `"on"` | True |
-| `"false"`, `"0"`, `"no"`, `"off"`, `""` | False |
+| The strings `true`, `1`, `yes`, `on` | True |
+| The strings `false`, `0`, `no`, `off`, and the empty string | False |
 | Anything else | Evaluation error |
 
 Comparison and `+` retain the expression language's rules. For example,
-`profile = "personal"` needs a comparison, not `when = "profile"`.
+`profile: personal` needs a comparison, not `when=profile`.
 
 ### When a condition cannot be evaluated
 
@@ -512,11 +505,9 @@ candidates are offered.
 A **template string** is a field in which each `${...}` is an
 [expression](#the-expression) whose value is written into the text:
 
-```toml
-[remotes.tool]
-type = "file"
-url = "https://downloads.example.com/tool/${facts.os}-${facts.arch}/tool.gz"
-decompress = true
+```conf
+[remotes]
+tool: file url=https://downloads.example.com/tool/${facts.os}-${facts.arch}/tool.gz decompress=true
 ```
 
 `$${` writes a literal `${`; any other `$` is ordinary text.
@@ -526,22 +517,22 @@ decompress = true
 | Record | Template fields |
 | --- | --- |
 | [`git`](remotes.md#git) remote | `url`, `ref` |
-| [`file`](remotes.md#file) and [`archive`](remotes.md#archive) remotes | `url`, `sha256`; a `release` table's `repo`, `tag`, `asset`, `libc`, `glibc-min`, and `checksums` |
+| [`file`](remotes.md#file) and [`archive`](remotes.md#archive) remotes | `url`, `sha256`; a `release`'s `repo`, `tag`, `asset`, `libc`, `glibc-min`, and `checksums` |
 | [`fetch-file`](actions/fetch-file.md#fetch-file), [`fetch-archive`](actions/fetch-archive.md#fetch-archive) | `source`, `dest`, `sha256` |
 | [`git-clone`](actions/git-clone.md#git-clone) | `source`, `dest`, `ref` |
 | [`symlink`](actions/symlink.md#symlink), [`copy`](actions/copy.md#copy), [`template`](actions/template.md#template), [`create-dir`](actions/create-dir.md#create-dir) | `dest` |
-| [`edit-config`](actions/edit-config.md#edit-config) | `dest`; each assignment's `template` |
+| [`edit-config`](actions/edit-config.md#edit-config) | `dest`; an [assignment](actions/edit-config.md#assignments) in double quotes |
 | [`symlink-dir`](actions/symlink-dir.md#symlink-dir), [`copy-dir`](actions/copy-dir.md#copy-dir), [`git-clone-list`](actions/git-clone-list.md#git-clone-list) | `dest-dir` |
 | [`run`](actions/run.md#run) | `command`: the shell string, or each list element; `cwd`; each `env` value |
-| [`[vars]`](#variables) | Every string value |
+| [`[vars]`](#variables) | Every value |
 | [`include-remote`](actions/include-remote.md#variables-for-one-inclusion) | Each `vars` value |
 | [Dynamic variable](#templated-fields) | `command`: the shell string, or each list element |
-| [Case](#variables-chosen-by-case) | `value`; a `command` case's `command`, as for a dynamic variable |
+| [Case](#variables-chosen-by-case) | Its value, or its `command`, as for a dynamic variable |
 
 No other field is a template. The file a `template` action's `source` names is a
-[template file](#template-files), which can do more. An `edit-config` assignment's
-[`expression`](actions/edit-config.md#assignments) is an expression without
-`${...}` around it, which may also give a list or dictionary.
+[template file](#template-files), which can do more. An `edit-config` assignment
+of [`${...}` alone](actions/edit-config.md#assignments) is an expression, which may
+also give a list or dictionary.
 
 ### Template files
 
@@ -633,12 +624,12 @@ which matters only to what reads it.
 
 A `[vars]` value reads the **final** value of each variable it names, after
 [precedence](environment.md#variable-precedence), and a value a higher layer
-overrides is never evaluated: with `--var b=x`, `b = "${a}"` does not run. A
+overrides is never evaluated: with `--var b=x`, `b: ${a}` does not run. A
 value is evaluated in the scope where it is declared, against that scope's
 values. An inclusion's scope keeps every leaf value the leaf scope worked out, so
 inside an inclusion that overrides `profile`, the leaf's
-`email = "me@${profile}"` keeps the leaf's value while the remote's
-`label = "team-${profile}"` reads the override; see
+`email: me@${profile}` keeps the leaf's value while the remote's
+`label: team-${profile}` reads the override; see
 [variable precedence](environment.md#variable-precedence).
 
 Within a scope, each value is evaluated after every variable its text names.
@@ -649,7 +640,7 @@ whatever they name, another dynamic variable included, is worked out before the
 declaration captures. Batfiles takes the scope's variables in name
 order; for each not yet evaluated, it first evaluates, the same way, each
 variable its value names, in name order, and then the value itself. With
-`a = "${z}"`, `y = "1"`, and `z = "2"`, the order is `z`, `a`, `y`. The order
+`a: ${z}`, `y: 1`, and `z: 2`, the order is `z`, `a`, `y`. The order
 comes from the text, not from what an evaluation happens to read, so a name in
 an operand that `&&` or `||` would skip still counts. A chain of values may be
 any length.
@@ -662,11 +653,11 @@ naming the variables in a chain:
 error: variables refer to each other in a cycle: path -> path; a variable's value cannot read itself, directly or through other variables, even in an operand that && or || would skip
 ```
 
-Only the values in force count: `a = "${false && b}"` with `b = "${a}"` is a
-cycle, and so is `a = "${b}"` with `b = "${a}"`, unless `--var b=x` overrides
-`b`. So is `a = { command = ["printf", "${b}"] }` with `b = "${a}"`, and so is
-a case variable `a` with `b = "${a}"` whose unchosen case reads `b`. An included manifest's own variables can refer to each other in a cycle in
-its inclusion's scope (remote `a = "${b}"` and `b = "${a}"`); its error starts
+Only the values in force count: `a: ${false && b}` with `b: ${a}` is a
+cycle, and so is `a: ${b}` with `b: ${a}`, unless `--var b=x` overrides
+`b`. So is `a: command=[printf, ${b}]` with `b: ${a}`, and so is
+a case variable `a` with `b: ${a}` whose unchosen case reads `b`. An included manifest's own variables can refer to each other in a cycle in
+its inclusion's scope (remote `a: ${b}` and `b: ${a}`); its error starts
 with the inclusion's label:
 
 ```text
@@ -674,7 +665,7 @@ error: include-remote `corp`: variables refer to each other in a cycle: a -> b -
 ```
 
 A remote's value that reads a leaf value is not a cycle even if the leaf value
-names the remote's variable: with remote `a = "${b}"` and leaf `b = "${a}"`,
+names the remote's variable: with remote `a: ${b}` and leaf `b: ${a}`,
 the leaf's `b` has no value (`` `a` is not declared ``), and so does the
 remote's `a`, which reads it. A remote declaration whose field reads `b` has no
 value either, and runs nothing.

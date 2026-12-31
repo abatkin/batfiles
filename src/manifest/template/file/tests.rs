@@ -40,7 +40,7 @@ fn scope(vars: &[(&str, &str)], host: &HostNamespaces) -> Rc<VarScope> {
     let data = toml::from_str(DATA).expect("valid data");
     let data = ScopeData::leaf(&data, &toml::from_str("").expect("no data"));
     VarScope::layered(
-        crate::vars::scope::ManifestVars::leaf(manifest),
+        Some(manifest),
         BTreeMap::new(),
         BTreeMap::new(),
         &[],
@@ -191,7 +191,7 @@ fn a_denied_environment_fails_where_it_is_read_and_only_if_it_is() {
     ] {
         let error = render_as(source, &[], denied).expect_err(source);
         assert!(
-            error.contains("sets `allow-env-templates = true`") && !error.contains("s3cret"),
+            error.contains("sets `allow-env-templates=true`") && !error.contains("s3cret"),
             "{source}: {error}"
         );
         // The failing subexpression, which starts at or before the lookup itself.

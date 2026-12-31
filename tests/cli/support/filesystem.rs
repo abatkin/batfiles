@@ -8,7 +8,7 @@ pub(crate) fn display(path: &Path) -> String {
 }
 
 /// `path` as a manifest writes it: on Windows with forward slashes, which Windows and Git
-/// accept and a TOML string holds without escapes.
+/// accept and a double-quoted string holds without escapes.
 pub(crate) fn written(path: &Path) -> String {
     let shown = path.display().to_string();
     if cfg!(windows) {
@@ -36,18 +36,6 @@ pub(crate) fn fixture_tree(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name)
-}
-
-/// Copy the fixture repository `name` to `to`, with its manifest in the native format: the
-/// `batfiles.conf` that is its twin, and no `batfiles.toml`.
-pub(crate) fn copy_native_fixture(name: &str, to: &Path) {
-    copy_tree(&fixture_tree(name), to);
-    fs::remove_file(to.join("batfiles.toml")).expect("the fixture's manifest");
-    let twin = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures-native")
-        .join(name)
-        .join("batfiles.conf");
-    fs::copy(twin, to.join("batfiles.conf")).expect("the fixture's native twin");
 }
 
 /// Copy a directory tree, creating `to` and everything beneath it.

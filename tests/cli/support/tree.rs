@@ -1,8 +1,6 @@
 //! Temporary repository, home, config, and cache roots.
 
-use super::{
-    BareRepo, Server, batfiles, canonical, copy_native_fixture, copy_tree, display, fixture_tree,
-};
+use super::{BareRepo, Server, batfiles, canonical, copy_tree, display, fixture_tree};
 use assert_cmd::Command;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,22 +30,6 @@ impl Tree {
         tree
     }
 
-    /// [`Self::new`], with the empty manifest in the native format.
-    pub(crate) fn native() -> Self {
-        let tree = Self::roots();
-        let repo = tree.path("repo");
-        fs::create_dir(&repo).expect("a repository directory");
-        fs::write(repo.join("batfiles.conf"), "").expect("a manifest");
-        tree
-    }
-
-    /// [`Self::fixture`], with the repository's manifest in the native format.
-    pub(crate) fn native_fixture(name: &str) -> Self {
-        let tree = Self::roots();
-        copy_native_fixture(name, &tree.path("repo"));
-        tree
-    }
-
     /// Create home, config, and cache directories, leaving the repository path absent.
     pub(crate) fn roots() -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
@@ -72,24 +54,28 @@ impl Tree {
     pub(crate) fn repository(&self, relative: &str) -> PathBuf {
         let repo = self.path(relative);
         fs::create_dir_all(&repo).expect("a repository directory");
-        fs::write(repo.join("batfiles.toml"), "").expect("a manifest");
+        fs::write(repo.join("batfiles.conf"), "").expect("a manifest");
         repo
     }
 
-    /// The leaf manifest: `batfiles.conf` if the repository has one, or else `batfiles.toml`,
-    /// which need not exist.
+    /// The leaf manifest, which need not exist.
     pub(crate) fn manifest(&self) -> PathBuf {
-        let native = self.path("repo").join("batfiles.conf");
-        if native.exists() {
-            native
-        } else {
-            self.path("repo").join("batfiles.toml")
-        }
+        self.path("repo").join("batfiles.conf")
     }
 
     /// Replace the leaf manifest.
     pub(crate) fn write_manifest(&self, contents: &str) {
         fs::write(self.manifest(), contents).expect("a manifest");
+    }
+
+    /// Add `attributes` to the one-line record of the manifest that starts with `record`.
+    pub(crate) fn extend_record(&self, record: &str, attributes: &str) {
+        let manifest = fs::read_to_string(self.manifest()).expect("the manifest");
+        let line = manifest
+            .lines()
+            .find(|line| line.starts_with(record))
+            .unwrap_or_else(|| panic!("the manifest has no `{record}`"));
+        self.write_manifest(&manifest.replacen(line, &format!("{line} {attributes}"), 1));
     }
 
     /// Point a copied fixture's `{server}` placeholders at a running server.

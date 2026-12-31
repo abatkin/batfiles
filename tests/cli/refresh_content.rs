@@ -125,10 +125,7 @@ fn a_refresh_compares_only_what_the_filters_select() {
     let tree = Tree::new();
     tree.repo_file("seed/nvim/init.lua", "-- init\n");
     tree.repo_file("seed/nvim/local.lua", "-- the repository's own\n");
-    tree.write_manifest(&format!(
-        "{}exclude = \"local.lua\"\n",
-        one_copy("seed/nvim", "~/.config/nvim")
-    ));
+    tree.write_manifest("[actions]\ncopy seed/nvim ~/.config/nvim exclude=local.lua\n");
     tree.batfiles().arg("sync").assert().success();
     let dest = tree.home(".config/nvim");
     assert_eq!(entries(&dest), ["init.lua"]);
@@ -197,11 +194,7 @@ fn no_overwrite_leaves_every_occupied_seed_as_it_is() {
 fn interactive_asks_only_where_the_content_differs() {
     let tree = a_seed_both_sides_changed();
     tree.repo_file("seed/same", "same\n");
-    tree.write_manifest(&format!(
-        "{}\n{}",
-        one_copy("seed/gitconfig", "~/.gitconfig"),
-        one_copy("seed/same", "~/.same")
-    ));
+    tree.write_manifest("[actions]\ncopy seed/gitconfig ~/.gitconfig\ncopy seed/same ~/.same\n");
     tree.batfiles().arg("sync").assert().success();
 
     let assertion = tree
@@ -244,16 +237,10 @@ fn a_link_into_the_repository_at_a_seed_is_replaced_without_a_backup() {
 fn fetching(server: &Server) -> Tree {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "fetch-file"
-source = "{address}/tool"
-dest = "~/bin/tool"
-
-[[actions]]
-type = "fetch-archive"
-source = "{address}/tool.tar.gz"
-dest = "~/.local/tool"
-"#,
+        "[actions]
+fetch-file    {address}/tool        ~/bin/tool
+fetch-archive {address}/tool.tar.gz ~/.local/tool
+",
         address = server.address()
     ));
     tree
@@ -307,7 +294,7 @@ fn clone_forwards_the_options_to_its_synchronization() {
     let origin = BareRepo::new();
     origin.publish("seed/gitconfig", "# theirs\n", "a seed");
     origin.publish(
-        "batfiles.toml",
+        "batfiles.conf",
         &one_copy("seed/gitconfig", "~/.gitconfig"),
         "declare it",
     );

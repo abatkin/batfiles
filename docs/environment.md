@@ -126,26 +126,26 @@ remote. Its values never affect the leaf, another inclusion, or its own gate.
 The inclusion's scope resolves only its remote's `[vars]` and its own `vars`
 overrides. Every other variable keeps the value the leaf scope gave it, or the
 leaf's reason for having [no value](variables.md#variables-with-no-value). For
-example, the leaf declares `profile = "personal"` and
-`email = "me@${profile}"`, and an inclusion sets `vars = { profile = "work" }`:
+example, the leaf declares `profile: personal` and `email: me@${profile}`, and an
+inclusion sets `vars.profile=work`:
 
 - a contributed record reads `work` from `${profile}` and `me@personal` from
   `${email}`;
-- the remote's `label = "team-${profile}"` reads the override and is
+- the remote's `label: team-${profile}` reads the override and is
   `team-work`.
 
 A leaf template reads a variable only the remote declares as undeclared, and
 the inclusion keeps that result even where `team` itself has a value. A bare
-`${team}` leaves the leaf's `greeting = "hi-${team}"` with no value, and the
+`${team}` leaves the leaf's `greeting: hi-${team}` with no value, and the
 inclusion keeps that reason (`` `team` is not declared ``); `${vars.team}`
-reads as empty, so the leaf's `label = "team-${vars.team}"` is `team-` in both
+reads as empty, so the leaf's `label: team-${vars.team}` is `team-` in both
 scopes. See [variables with no value](variables.md#variables-with-no-value).
 A remote's variable can read a leaf variable that reads a name of its own; it
 then reads the leaf's value or reason, so this is not a cycle.
 
 The inclusion's `vars` overrides are evaluated once, in the leaf scope, when the
 inclusion opens, and the result is bound in the inclusion. So
-`profile = "${profile}-corp"` extends the leaf's `profile`; see
+`vars.profile=${profile}-corp` extends the leaf's `profile`; see
 [variables for one inclusion](actions/include-remote.md#variables-for-one-inclusion).
 
 A dynamic declaration belongs to its declaring manifest's layer, and its [fields](variables.md#templated-fields)
@@ -317,9 +317,9 @@ An unset key is the empty string. Use member syntax for
 identifier-compatible names or index syntax with any expression that evaluates
 to a string:
 
-```toml
-when = "env.HOME != ''"
-when = 'env["XDG_CONFIG_HOME"] != ""'
+```text
+when="env.HOME != ''"
+when='env["XDG_CONFIG_HOME"] != ""'
 ```
 
 Windows references must use uppercase keys (`env.PATH`); a lowercase lookup
@@ -353,11 +353,10 @@ An absent or empty location variable is unset. Values are not trimmed.
 OS home uses nonempty `$HOME` on Unix, otherwise the passwd entry; Windows uses
 nonempty `%USERPROFILE%`, otherwise the OS profile directory.
 
-Repository discovery checks only `./batfiles.conf` and `./batfiles.toml`, never
-parents. It does not validate the manifest before selecting the directory; an
-unreadable or invalid manifest, or having both, then fails instead of falling
-through. Failure to determine the current directory or inspect those files is
-fatal when discovery is needed. Explicit repository selection avoids discovery.
+Repository discovery checks only `./batfiles.conf`, never parents. It does not
+validate the manifest before selecting the directory; an unreadable or invalid
+manifest then fails instead of falling through. Failure to determine the current
+directory or inspect that file is fatal when discovery is needed. Explicit repository selection avoids discovery.
 `clone` also skips discovery and uses the other three repository choices.
 
 Config, cache, and state fallbacks always use **OS home**, independently of

@@ -3,13 +3,9 @@
 Declares one archive downloaded and unpacked at a destination where nothing is,
 or kept current there.
 
-```toml
-[[actions]]
-type = "fetch-archive"
-id = "fzf"
-source = "https://example.com/fzf-0.65.2.tar.gz"
-dest = "~/.local/fzf"
-archive-root = "*"
+```conf
+[actions]
+fzf: fetch-archive https://example.com/fzf-0.65.2.tar.gz ~/.local/fzf archive-root=*
 ```
 
 | Field          | Type   | Required | Description                                                            |
@@ -21,7 +17,7 @@ archive-root = "*"
 | `include`      | glob or list | no | Entries to unpack, by their path once the root is stripped; absent, every entry. See [entry filters](../repoformat.md#entry-filters). |
 | `exclude`      | glob or list | no | Entries not to unpack.                                                 |
 | `executable`   | glob or list | no | Files to make executable, by their path once the root is stripped.     |
-| `trigger` | [trigger](../triggers.md#triggers) | no | When the destination is checked. Defaults to `"missing"`, which seeds only a vacant one. |
+| `trigger` | [trigger](../triggers.md#triggers) | no | When the destination is checked. Defaults to `missing`, which seeds only a vacant one. |
 
 The shared [transfer](../repoformat.md#the-transfer-both-fetching-actions-share) supplies the
 archive. The [seed policy](../safety.md#seeds-do-not-replace-and-so-do-not-refuse)
@@ -52,22 +48,20 @@ refused. Unix modes determine zip symlink and permission metadata.
 
 ## Selecting entries
 
-`archive-root` strips a prefix. `"*"` requires a single top-level directory and
+`archive-root` strips a prefix. `*` requires a single top-level directory and
 strips it; multiple roots fail naming them. An explicit prefix installs only
 entries beneath it. A prefix with nothing beneath it fails. Prefixes follow
 entry-path syntax: absolute paths and `..` are load errors.
 
 Filters and `executable` match paths after root stripping:
 
-```toml
-[[actions]]
-type = "fetch-archive"
-source = "https://example.com/tool.tar.gz"
-dest = "~/.local/tool"
-archive-root = "*"
-include = ["bin", "lib"]
-exclude = "**/*.md"
-executable = ["bin", "lib/*.so"]
+```conf
+[actions]
+fetch-archive https://example.com/tool.tar.gz ~/.local/tool
+  archive-root=*
+  include=[bin, lib]
+  exclude=**/*.md
+  executable=[bin, lib/*.so]
 ```
 
 Directories needed to hold selected entries retain their archive modes.

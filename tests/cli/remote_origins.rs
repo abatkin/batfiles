@@ -19,11 +19,11 @@ const BOTH: [Permission; 2] = [Permission::DynamicVars, Permission::EnvTemplates
 const TOKEN: &str = "BATFILES_TEST_ORIGIN_TOKEN";
 
 impl Permission {
-    /// The `[remotes]` field granting it.
+    /// The `[remotes]` attribute granting it.
     fn field(self) -> &'static str {
         match self {
-            Self::DynamicVars => "allow-dynamic-vars = true",
-            Self::EnvTemplates => "allow-env-templates = true",
+            Self::DynamicVars => "allow-dynamic-vars=true",
+            Self::EnvTemplates => "allow-env-templates=true",
         }
     }
 
@@ -33,25 +33,18 @@ impl Permission {
             // The command runs in the checkout, two levels below the leaf root.
             Self::DynamicVars => {
                 r#"[vars]
-team = { command = "echo ran >> ../../runs; printf platform" }
+team: command="echo ran >> ../../runs; printf platform"
 
-[[actions]]
-type = "create-dir"
-id = "used"
-dest = "~/team"
-when = "team == 'platform'"
+[actions]
+used: create-dir ~/team when="team == 'platform'"
 "#
             }
             Self::EnvTemplates => {
-                r#"[[actions]]
-type = "create-dir"
-id = "used"
-dest = "~/token-${env.BATFILES_TEST_ORIGIN_TOKEN}"
-"#
+                "[actions]\nused: create-dir ~/token-${env.BATFILES_TEST_ORIGIN_TOKEN}\n"
             }
         };
         let origin = BareRepo::new();
-        origin.publish("batfiles.toml", manifest, "a remote using a permission");
+        origin.publish("batfiles.conf", manifest, "a remote using a permission");
         origin
     }
 
@@ -73,19 +66,15 @@ dest = "~/token-${env.BATFILES_TEST_ORIGIN_TOKEN}"
     }
 }
 
-/// Declare `corporate` at `url` with `fields`, included once as `corp`.
-fn declare(tree: &Tree, url: &str, fields: &str) {
+/// Declare `corporate` at `url` with `attributes`, included once as `corp`.
+fn declare(tree: &Tree, url: &str, attributes: &str) {
     tree.write_manifest(&format!(
-        r#"[remotes.corporate]
-type = "git"
-url = "{url}"
-{fields}
+        "[remotes]
+corporate: git \"{url}\" {attributes}
 
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-"#
+[actions]
+corp: include-remote corporate
+"
     ));
 }
 
@@ -281,8 +270,8 @@ fn an_inclusion_granted_neither_permission_is_not_verified() {
     let plain = |name: &str| {
         let origin = BareRepo::new();
         origin.publish(
-            "batfiles.toml",
-            &format!("[[actions]]\ntype = \"create-dir\"\ndest = \"~/{name}\"\n"),
+            "batfiles.conf",
+            &format!("[actions]\ncreate-dir ~/{name}\n"),
             "a remote needing no permission",
         );
         origin

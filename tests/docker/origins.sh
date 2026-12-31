@@ -3,7 +3,7 @@
 # pristine home never holds a fixture. Run when the container starts rather than
 # when the image is built, for the reason the Dockerfile gives.
 #
-# `personal` is the committed `leaf` fixture with `overlay.toml` appended to its
+# `personal` is the committed `leaf` fixture with `overlay.conf` appended to its
 # manifest; `corporate` is the committed `corporate` fixture unchanged. The git
 # invocations mirror `tests/cli/support/git.rs`: only the repository's own
 # config and the identity given here, so the commits are the same on every
@@ -11,7 +11,7 @@
 set -euo pipefail
 
 fixtures=/usr/local/share/batfiles-fixtures
-overlay=/usr/local/share/overlay.toml
+overlay=/usr/local/share/overlay.conf
 origins=/srv
 
 export GIT_CONFIG_NOSYSTEM=1
@@ -45,6 +45,6 @@ publish corporate "$fixtures/corporate"
 
 staged=$(mktemp -d)
 cp -R "$fixtures/leaf/." "$staged/"
-cat "$overlay" >>"$staged/batfiles.toml"
+cat "$overlay" >>"$staged/batfiles.conf"
 publish personal "$staged"
 rm -rf "$staged"

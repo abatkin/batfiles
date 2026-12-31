@@ -3,13 +3,9 @@
 Declares one copy per direct child of a directory, all of them in one
 destination directory.
 
-```toml
-[[actions]]
-type = "copy-dir"
-id = "seeds"
-source-dir = "seed"
-dest-dir = "~"
-dot-prefix = true
+```conf
+[actions]
+seeds: copy-dir seed ~ dot-prefix=true
 ```
 
 | Field        | Type    | Required | Description                                                          |
@@ -19,7 +15,7 @@ dot-prefix = true
 | `dot-prefix` | boolean |    no    | Prefix each installed name with `.`. Defaults to `false`.             |
 | `include`    | glob or list | no  | Entries under `source-dir` to copy, at any depth; absent, every entry. See [entry filters](../repoformat.md#entry-filters). |
 | `exclude`    | glob or list | no  | Entries under `source-dir` not to copy, at any depth.                 |
-| `trigger` | [trigger](../triggers.md#triggers) | no | When each child's destination is checked. Defaults to `"missing"`, which seeds only vacant ones. |
+| `trigger` | [trigger](../triggers.md#triggers) | no | When each child's destination is checked. Defaults to `missing`, which seeds only vacant ones. |
 
 Each direct child is seeded separately. With the default `missing` trigger, an
 occupied child destination is kept, and its siblings are still seeded. Under any

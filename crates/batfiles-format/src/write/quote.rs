@@ -1,4 +1,4 @@
-//! Strings and keys as both formats write them.
+//! Strings and keys as a manifest writes them.
 
 /// Whether `character` shows as nothing, as a space, or as a change of direction, so that a string
 /// has to be read with its escape to be understood. TOML allows no control character but a tab.
@@ -91,7 +91,7 @@ pub(super) fn escaped(character: char, ends: bool) -> String {
     }
 }
 
-/// `parts` as one dotted key of either format, with quotes around each part that needs them. It is on
+/// `parts` as one dotted key, with quotes around each part that needs them. It is on
 /// one line, with control characters escaped, so a message can show it.
 pub fn dotted_key(parts: &[impl AsRef<str>]) -> String {
     let parts: Vec<String> = parts.iter().map(|part| key(part.as_ref())).collect();

@@ -5,7 +5,6 @@ use std::rc::Rc;
 
 use crate::error::Error;
 use crate::manifest::actions::{Action, Contributor};
-use crate::manifest::file::ManifestFormat;
 use crate::manifest::item::{ItemAddress, ItemId};
 use crate::output::Reporter;
 use crate::run::inclusion::Inclusion;
@@ -22,20 +21,13 @@ pub(crate) struct RunRecord {
     pub group_address: Option<ItemAddress>,
     /// How reports name the record, fixed when the record is built.
     pub(super) heading: String,
-    /// The format of the manifest that declares it.
-    pub(super) declared_in: ManifestFormat,
     pub(super) disposition: Disposition,
 }
 
 impl RunRecord {
-    /// The record at the one-based position `number` in the manifest that declares it, whose
-    /// format is `declared_in`: the leaf's, or that of the inclusion `by` names.
-    pub fn new(
-        action: Action,
-        number: usize,
-        by: Contributor<'_>,
-        declared_in: ManifestFormat,
-    ) -> Self {
+    /// The record at the one-based position `number` in the manifest that declares it: the leaf's,
+    /// or that of the inclusion `by` names.
+    pub fn new(action: Action, number: usize, by: Contributor<'_>) -> Self {
         // Unnamed inclusions have no qualifier; assigning unqualified addresses would collide
         // with leaf records.
         let qualifier = by.qualifier();
@@ -45,10 +37,9 @@ impl RunRecord {
                 .map(|id| ItemAddress::qualified(qualifier, id))
         };
         let (address, group_address) = (qualify(action.id()), qualify(action.group()));
-        let heading = action.describe(number, by, declared_in);
+        let heading = action.describe(number, by);
         Self {
             heading,
-            declared_in,
             action,
             address,
             group_address,

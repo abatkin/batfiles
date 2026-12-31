@@ -14,9 +14,8 @@ fn fill(text: &str, values: &[(&str, &str)]) -> String {
 }
 
 /// A tree publishing `tool-<arch>-<profile>.txt` for this machine's architecture and the
-/// `work` profile, with a manifest fetching it through a template; `extra` follows the
-/// fetch's fields.
-fn fetching_by_template(extra: &str) -> Tree {
+/// `work` profile, with a manifest fetching it through a template and `attributes`.
+fn fetching_by_template(attributes: &str) -> Tree {
     let tree = Tree::new();
     let published = tree.path("published");
     fs::create_dir_all(&published).expect("the published directory");
@@ -26,15 +25,17 @@ fn fetching_by_template(extra: &str) -> Tree {
     )
     .expect("the published file");
     tree.write_manifest(&fill(
-        r#"[vars]
-profile = "personal"
+        "[vars]
+profile: personal
 
-[[actions]]
-type = "fetch-file"
-source = "@published@/tool-${facts.arch}-${profile}.txt"
-dest = "~/.local/${profile}/tool"
-@extra@"#,
-        &[("published", &file_url(&published)), ("extra", extra)],
+[actions]
+fetch-file @published@/tool-${facts.arch}-${profile}.txt ~/.local/${profile}/tool
+  @attributes@
+",
+        &[
+            ("published", &file_url(&published)),
+            ("attributes", attributes),
+        ],
     ));
     tree
 }
@@ -97,7 +98,7 @@ fn a_dry_run_evaluates_templates_and_reports_what_they_resolve_to() {
     );
     assert_eq!(snapshot(&tree.path("home")), before);
 
-    tree.write_manifest("[[actions]]\ntype = \"create-dir\"\ndest = \"~/${nope}\"\n");
+    tree.write_manifest("[actions]\ncreate-dir ~/${nope}\n");
     tree.batfiles()
         .args(["sync", "--dry-run"])
         .assert()
@@ -106,19 +107,13 @@ fn a_dry_run_evaluates_templates_and_reports_what_they_resolve_to() {
 }
 
 #[test]
-fn a_template_that_does_not_parse_fails_the_load_naming_its_record_and_field() {
+fn a_template_that_does_not_parse_fails_the_load_where_it_is_written() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[[actions]]
-type = "create-dir"
-dest = "~/first"
-
-[[actions]]
-type = "fetch-file"
-when = "false"
-source = "https://example.com/${version"
-dest = "~/tool"
-"#,
+        "[actions]
+create-dir ~/first
+fetch-file \"https://example.com/${version\" ~/tool when=false
+",
     );
 
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
@@ -126,34 +121,25 @@ dest = "~/tool"
     let stderr = stderr_of(&assertion);
     assert!(
         stderr.contains(&format!(
-            "invalid configuration in {}: action 2: source \
-             \"https://example.com/${{version\" is not a valid template: ",
+            "invalid manifest in {}: unclosed interpolation",
             display(&tree.manifest())
-        )),
+        )) && stderr.contains("at line 3, column 33\n"),
         "{stderr}"
     );
-    assert!(stderr.contains("at character 21"), "no position:\n{stderr}");
     assert!(!tree.home("first").exists(), "the load did not fail first");
 }
 
 /// A manifest whose first action succeeds and whose second resolves `dest` as written.
 fn second_dest(dest: &str) -> String {
     format!(
-        r#"[vars]
-who = "other"
+        "[vars]
+who: other
 
-[[actions]]
-type = "create-dir"
-dest = "~/first"
-
-[[actions]]
-type = "create-dir"
-dest = "{dest}"
-
-[[actions]]
-type = "create-dir"
-dest = "~/third"
-"#
+[actions]
+create-dir ~/first
+create-dir {dest}
+create-dir ~/third
+"
     )
 }
 
@@ -204,7 +190,7 @@ fn a_list_is_not_a_value_a_template_can_write() {
 #[test]
 fn a_doubled_dollar_writes_a_literal_template_opening() {
     let tree = Tree::new();
-    tree.write_manifest("[[actions]]\ntype = \"create-dir\"\ndest = \"~/$${HOME}\"\n");
+    tree.write_manifest("[actions]\ncreate-dir '~/${HOME}'\n");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -235,12 +221,9 @@ fn a_resolved_value_its_field_refuses_is_not_shown() {
     const SECRET: &str = "hunter2";
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[[actions]]
-type = "fetch-file"
-source = "http://127.0.0.1:9/tool"
-dest = "~/tool"
-sha256 = "${env.BATFILES_TEST_TEMPLATE_SECRET}"
-"#,
+        "[actions]
+fetch-file http://127.0.0.1:9/tool ~/tool sha256=${env.BATFILES_TEST_TEMPLATE_SECRET}
+",
     );
 
     let assertion = tree
@@ -275,14 +258,12 @@ fn a_template_selects_a_quoted_url_from_a_dictionary() {
     let server = versions();
     let tree = Tree::new();
     tree.write_manifest(&fill(
-        r#"[vars]
-version = "2"
+        "[vars]
+version: 2
 
-[[actions]]
-type = "fetch-file"
-source = "${{'1': '@server@/pathogen-1.vim', '2': '@server@/pathogen-2.vim'}[version]}"
-dest = "~/pathogen.vim"
-"#,
+[actions]
+fetch-file ${{'1': '@server@/pathogen-1.vim', '2': '@server@/pathogen-2.vim'}[version]} ~/pathogen.vim
+",
         &[("server", server.address())],
     ));
 
@@ -300,13 +281,12 @@ fn a_file_remote_is_fetched_again_only_when_its_resolved_url_changes() {
     let server = versions();
     let tree = Tree::new();
     tree.write_manifest(&fill(
-        r#"[vars]
-version = "1"
+        "[vars]
+version: 1
 
-[remotes.pathogen]
-type = "file"
-url = "@server@/pathogen-${version}.vim"
-"#,
+[remotes]
+pathogen: file url=@server@/pathogen-${version}.vim
+",
         &[("server", server.address())],
     ));
     let materialized = tree.path("repo").join("remotes").join("pathogen");
@@ -347,14 +327,12 @@ url = "@server@/pathogen-${version}.vim"
 fn a_remote_template_fails_the_run_before_any_action() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[remotes.pathogen]
-type = "file"
-url = "https://e.example/${nope}.vim"
+        "[remotes]
+pathogen: file url=https://e.example/${nope}.vim
 
-[[actions]]
-type = "create-dir"
-dest = "~/first"
-"#,
+[actions]
+create-dir ~/first
+",
     );
 
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
@@ -372,15 +350,12 @@ dest = "~/first"
 fn an_apply_command_does_not_evaluate_a_remotes_templates() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[remotes.pathogen]
-type = "file"
-url = "https://e.example/${nope}.vim"
+        "[remotes]
+pathogen: file url=https://e.example/${nope}.vim
 
-[[actions]]
-type = "create-dir"
-id = "first"
-dest = "~/first"
-"#,
+[actions]
+first: create-dir ~/first
+",
     );
 
     tree.batfiles()
@@ -395,20 +370,13 @@ dest = "~/first"
 fn an_excluded_record_never_evaluates_its_templates() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[remotes.pathogen]
-type = "file"
-url = "https://e.example/${nope}.vim"
-when = "false"
+        "[remotes]
+pathogen: file url=https://e.example/${nope}.vim when=false
 
-[[actions]]
-type = "create-dir"
-dest = "~/${nope}"
-when = "false"
-
-[[actions]]
-type = "create-dir"
-dest = "~/ran"
-"#,
+[actions]
+create-dir ~/${nope} when=false
+create-dir ~/ran
+",
     );
 
     let assertion = tree.batfiles().arg("sync").assert().success();
@@ -417,38 +385,27 @@ dest = "~/ran"
 }
 
 /// A remote publishing one record whose `dest` is `dest`, and a leaf including it with the
-/// leaf's own record `leaf_dest` and `remote_fields` on its remote declaration.
-fn including(dest: &str, leaf_dest: &str, remote_fields: &str) -> (BareRepo, Tree) {
+/// leaf's own record `leaf_dest` and `attributes` on its remote declaration.
+fn including(dest: &str, leaf_dest: &str, attributes: &str) -> (BareRepo, Tree) {
     let origin = BareRepo::new();
     origin.publish(
-        "batfiles.toml",
-        &fill(
-            "[[actions]]\ntype = \"create-dir\"\nid = \"cache\"\ndest = \"@dest@\"\n",
-            &[("dest", dest)],
-        ),
+        "batfiles.conf",
+        &fill("[actions]\ncache: create-dir @dest@\n", &[("dest", dest)]),
         "one templated record",
     );
     let tree = Tree::new();
     tree.write_manifest(&fill(
         r#"[vars]
-profile = "personal"
+profile: personal
 
-[remotes.corporate]
-type = "git"
-url = "{origin}"
-@remote_fields@
+[remotes]
+corporate: git "{origin}" @attributes@
 
-[[actions]]
-type = "create-dir"
-dest = "@leaf_dest@"
-
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-vars = { profile = "work" }
+[actions]
+create-dir @leaf_dest@
+corp: include-remote corporate vars.profile=work
 "#,
-        &[("leaf_dest", leaf_dest), ("remote_fields", remote_fields)],
+        &[("leaf_dest", leaf_dest), ("attributes", attributes)],
     ));
     tree.point_at_origin(&origin);
     (origin, tree)
@@ -490,7 +447,7 @@ fn a_contributed_template_reads_env_only_if_its_remote_allows_it() {
     assert!(
         stderr.contains("create-dir corp.cache: dest")
             && stderr.contains("cannot be evaluated at character 12: reads `env`")
-            && stderr.contains("`[remotes.corporate]` sets `allow-env-templates = true`"),
+            && stderr.contains("the leaf's `corporate` remote sets `allow-env-templates=true`"),
         "{stderr}"
     );
     assert!(
@@ -501,7 +458,7 @@ fn a_contributed_template_reads_env_only_if_its_remote_allows_it() {
     let (_origin, tree) = including(
         "~/.cache/${env.BATFILES_TEST_TEMPLATE_TOKEN}",
         "~/.cache/leaf",
-        "allow-env-templates = true",
+        "allow-env-templates=true",
     );
     let assertion = tree
         .batfiles()
@@ -521,10 +478,9 @@ fn a_missing_computed_key_is_reported_without_the_key() {
     const PROFILE: &str = "client-acme-7f3k";
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[[actions]]
-type = "create-dir"
-dest = "~/${{'home': 'h', 'work': 'w'}[env.BATFILES_TEST_TEMPLATE_PROFILE]}"
-"#,
+        "[actions]
+create-dir ~/${{'home': 'h', 'work': 'w'}[env.BATFILES_TEST_TEMPLATE_PROFILE]}
+",
     );
 
     let assertion = tree
@@ -560,13 +516,12 @@ fn a_failure_never_shows_a_variables_value() {
     ] {
         let tree = Tree::new();
         tree.write_manifest(&fill(
-            r#"[vars]
-secret = "@secret@"
+            "[vars]
+secret: @secret@
 
-[[actions]]
-type = "create-dir"
-dest = "@dest@"
-"#,
+[actions]
+create-dir @dest@
+",
             &[("secret", SECRET), ("dest", dest)],
         ));
 

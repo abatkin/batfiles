@@ -6,24 +6,11 @@ use crate::support::*;
 /// Declare three named directory actions: two in one group and one in another.
 fn three_actions(tree: &Tree) {
     tree.write_manifest(
-        r#"[[actions]]
-type = "create-dir"
-id = "zshrc"
-group = "shell"
-dest = "~/zshrc"
-
-[[actions]]
-type = "create-dir"
-id = "zshenv"
-group = "shell"
-dest = "~/zshenv"
-
-[[actions]]
-type = "create-dir"
-id = "gtkrc"
-group = "gui"
-dest = "~/gtkrc"
-"#,
+        "[actions]
+zshrc:  create-dir ~/zshrc group=shell
+zshenv: create-dir ~/zshenv group=shell
+gtkrc:  create-dir ~/gtkrc group=gui
+",
     );
 }
 
@@ -347,14 +334,7 @@ fn a_disabled_entry_matching_nothing_is_silent() {
 #[test]
 fn an_unmatched_skip_is_reported_before_the_run_rather_than_after_it() {
     let tree = Tree::new();
-    tree.write_manifest(
-        r#"[[actions]]
-type = "copy"
-id = "absent"
-source = "nowhere"
-dest = "~/absent"
-"#,
-    );
+    tree.write_manifest("[actions]\nabsent: copy nowhere ~/absent\n");
     let assertion = tree
         .batfiles()
         .args(["sync", "--skip-action", "vimrc"])

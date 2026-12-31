@@ -145,7 +145,7 @@ reported "$log" "is not on PATH"
 reported "$log" "cloned $repo from /srv/personal.git"
 
 is_dir "$repo/.git" "the clone left no git directory"
-is_file "$repo/batfiles.toml" "the clone left no manifest"
+is_file "$repo/batfiles.conf" "the clone left no manifest"
 
 step "the leaf's own actions ran against a home that had none of their parents"
 
@@ -184,7 +184,7 @@ contains "$HOME/.config/agent/settings.json" '"editor.formatOnSave": true' \
 
 step "the inclusion installed what a repository this machine never named declares"
 
-is_file "$remote/batfiles.toml" "the corporate remote was not materialized"
+is_file "$remote/batfiles.conf" "the corporate remote was not materialized"
 links_to "$HOME/.zshrc.corporate" "$remote/files/zshrc" \
     "the included shell settings are not linked"
 links_to "$HOME/.p10k.zsh" "$remote/files/p10k.zsh" \

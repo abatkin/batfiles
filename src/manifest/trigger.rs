@@ -5,7 +5,7 @@
 use std::fmt;
 
 use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, MapAccess, SeqAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use super::duration::FriendlyDuration;
@@ -75,7 +75,7 @@ impl<'de> Deserialize<'de> for RunCommand {
                 if args.is_empty() {
                     return Err(de::Error::custom(
                         "an empty `command` list has nothing to run: write the program and its \
-                         arguments, such as `[\"mise\", \"install\"]`",
+                         arguments, such as `[mise, install]`",
                     ));
                 }
                 Ok(RunCommand::Args(
@@ -135,7 +135,7 @@ pub(crate) enum Trigger {
     /// When it has never succeeded, or one of these changed since its last success.
     /// Never empty: rejected as the document is read.
     After(Vec<AfterTarget>),
-    /// Both table forms at once: rejected as the manifest is validated.
+    /// Both attributes at once: rejected as the manifest is validated.
     EveryAndAfter,
 }
 
@@ -185,9 +185,9 @@ impl<'de> Deserialize<'de> for Trigger {
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(
-                    "`\"always\"`, `\"bootstrap\"`, `\"once\"`, `{ every = \"<duration>\" }`, \
-                     `{ after = <targets> }`, or on a copy, template, edit-config, or fetch \
-                     action `\"missing\"`",
+                    "one of `trigger=always`, `trigger=bootstrap`, `trigger=once`, \
+                     `trigger.every=<duration>`, `trigger.after=<id>`, or on a copy, template, \
+                     edit-config, or fetch action `trigger=missing`",
                 )
             }
 
@@ -197,23 +197,17 @@ impl<'de> Deserialize<'de> for Trigger {
                     "always" => Ok(Trigger::Always),
                     "bootstrap" => Ok(Trigger::Bootstrap),
                     "once" => Ok(Trigger::Once),
-                    other => Err(E::custom(format!(
-                        "`{other}` is not a trigger; write `\"always\"`, `\"bootstrap\"`, \
-                         `\"once\"`, `{{ every = \"24h\" }}`, `{{ after = \"<id>\" }}`, or on a \
-                         copy, template, edit-config, or fetch action `\"missing\"`"
-                    ))),
+                    other => Err(E::invalid_value(Unexpected::Str(other), &self)),
                 }
             }
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Trigger, A::Error> {
-                let table = TriggerTable::deserialize(MapAccessDeserializer::new(map))?;
-                match (table.every, table.after) {
+                let fields = TriggerFields::deserialize(MapAccessDeserializer::new(map))?;
+                match (fields.every, fields.after) {
                     (Some(every), None) => Ok(Trigger::Every(every)),
                     (None, Some(AfterTargets(targets))) => Ok(Trigger::After(targets)),
                     (Some(_), Some(_)) => Ok(Trigger::EveryAndAfter),
-                    (None, None) => Err(de::Error::custom(
-                        "a trigger table writes `every` or `after`",
-                    )),
+                    (None, None) => Err(de::Error::invalid_value(Unexpected::Map, &self)),
                 }
             }
         }
@@ -222,10 +216,10 @@ impl<'de> Deserialize<'de> for Trigger {
     }
 }
 
-/// A trigger written as a table.
+/// The attributes of a trigger that is more than a word.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TriggerTable {
+struct TriggerFields {
     every: Option<FriendlyDuration>,
     after: Option<AfterTargets>,
 }

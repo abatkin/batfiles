@@ -31,7 +31,7 @@ theme = "dark"
 
 Replace the commented starter `batfiles.conf` with:
 
-```text
+```conf
 [actions]
 editor: copy files/editor.toml ~/.config/batfiles-demo/editor.toml group=editor
 ```
@@ -40,10 +40,6 @@ The action is a `copy`, from a source to a destination. The source is relative
 to this repository, and `~` in the destination names your destination home. The
 ID before the colon, `editor`, lets you run the action individually; `group` lets
 you select several related actions together.
-
-The references and other guides show manifests in TOML, the format of
-`batfiles.toml`. A repository can use [either one](repoformat.md#repository-layout),
-but not both.
 
 `copy` installs a starting file, called a *seed*. Later runs keep any existing
 destination, so you can edit it locally. To keep a live connection to the file
@@ -85,7 +81,7 @@ that conflict; `--no-overwrite` keeps it. See [refreshing seeds](safety.md#refre
 
 For real configuration that should always use the repository's copy, use
 `symlink` instead of `copy`. For example, after adding your shell configuration
-at `files/zshrc`:
+at `files/zshrc`, add this under `[actions]`:
 
 ```text
 zshrc: symlink files/zshrc ~/.zshrc group=shell

@@ -5,25 +5,21 @@ Use groups for manual choices and variables with conditions for reusable rules.
 
 ## Declare a default and a condition
 
-Add this `[vars]` table at the top of `batfiles.toml`, before any `[[actions]]`:
+Add this section to `batfiles.conf`:
 
-```toml
+```conf
 [vars]
-work = "false"
+work: false
 ```
 
 Add an action that should run only on a work machine:
 
-```toml
-[[actions]]
-type = "create-dir"
-id = "work-notes"
-group = "work"
-dest = "~/work-notes"
-when = "work"
+```conf
+[actions]
+work-notes: create-dir ~/work-notes group=work when=work
 ```
 
-Variables are strings, including `"true"` and `"false"`. They control
+Variables are strings, `true` and `false` included. They control
 conditions and [templates](#write-a-value-into-a-path).
 
 ## Choose locally or for one run
@@ -73,7 +69,7 @@ batfiles vars eval 'notes-${work}' --var work=true
 
 `vars eval` prints the value, then says whether `when` and `unless` would
 include or skip on a variable holding it: the first prints `false` and says
-`when = "work"` skips. The second shows what `--var work=true` would make of a
+`when=work` skips. The second shows what `--var work=true` would make of a
 template, `notes-true`, which a condition cannot take as true or false. It may run dynamic commands, as
 `vars list` does; add `--no-refresh` to use cached values. See
 [`vars eval`](../commands/vars.md#vars-eval).
@@ -87,17 +83,14 @@ inclusion-specific values.
 
 Conditions can inspect built-in facts:
 
-```toml
-[[actions]]
-type = "create-dir"
-id = "linux-cache"
-dest = "~/.cache/my-tools"
-when = "facts.os == 'linux'"
+```conf
+[actions]
+linux-cache: create-dir ~/.cache/my-tools when="facts.os == 'linux'"
 ```
 
 Other OS values include `macos` and `windows`. Use `unless` for the inverse
 condition; an action cannot declare both. For named profiles, compare strings:
-`when = "profile == 'work'"`, with a declared `profile` variable.
+`when="profile == 'work'"`, with a declared `profile` variable.
 `batfiles facts list` prints this machine's facts. See
 [conditions](../variables.md#conditions) and [host facts](../environment.md#host-facts).
 
@@ -106,11 +99,9 @@ condition; an action cannot declare both. For named profiles, compare strings:
 Destinations, download URLs, and Git refs can be templates, with `${...}`
 around an expression:
 
-```toml
-[[actions]]
-type = "create-dir"
-id = "os-cache"
-dest = "~/.cache/my-tools-${facts.os}"
+```conf
+[actions]
+os-cache: create-dir ~/.cache/my-tools-${facts.os}
 ```
 
 On Linux this creates `~/.cache/my-tools-linux`. A template that cannot be
@@ -118,7 +109,7 @@ resolved fails its action. Write `$${` for a literal `${`. See
 [templates](../variables.md#templates).
 
 A `[vars]` value is a template too, so a variable can be built from others,
-such as `email = "me@${profile}.example.com"`, and a machine that sets
+such as `email: me@${profile}.example.com`, and a machine that sets
 `profile` changes `email` with it. See [variables](../variables.md#variables).
 
 A field takes only `${...}`. A file rendered by a
@@ -146,14 +137,14 @@ with whitespace, escaping, encoding, and limits. See also
 
 A repository can initially disable a group until a user opts into it:
 
-```toml
+```conf
 [default-disabled]
-groups = ["work"]
+group work
 ```
 
-List actions under `actions` the same way. An entry can also be a record with
-a [condition](../variables.md#conditions), such as
-`{ id = "p10k", unless = "facts.os == 'windows'" }`.
+Write `action <id>` for a single action. Either can have a
+[condition](../variables.md#conditions), as in
+`action p10k unless="facts.os == 'windows'"`.
 
 `clone` and `sync --bootstrap` offer these defaults when no `disabled.toml`
 exists. To bootstrap while opting into the work group:
@@ -189,16 +180,16 @@ When a value depends on the machine, a variable can list cases instead of every
 action that uses it carrying its own condition. The first case whose `when` is
 true decides the value, and a case without `when` matches whatever is left:
 
-```toml
-[vars.email]
-cases = [
-  { when = "work && facts.os == 'macos'", command = ["corp-profile", "email"], cache = "1h" },
-  { when = "work", command = ["git", "config", "--get", "user.email"] },
-  { value = "me@example.org" },
-]
+```conf
+[vars]
+email: {
+  command=[corp-profile, email] when="work && facts.os == 'macos'" cache=1h
+  command=[git, config, --get, user.email] when=work
+  me@example.org
+}
 ```
 
-With `work = "false"`, from [the first example](#declare-a-default-and-a-condition),
+With `work: false`, from [the first example](#declare-a-default-and-a-condition),
 `email` is `me@example.org` and no command runs. On a work Mac, the first case
 runs `corp-profile` and caches its answer for an hour; on any other work
 machine, the second asks Git. The specific case comes before the general one,
@@ -206,8 +197,8 @@ since the first match wins, and only the chosen case's command runs.
 `batfiles vars list` shows which case was chosen:
 
 ```text
-email = "me@example.org" (batfiles.toml, case 3)
-work  = "false" (batfiles.toml)
+email = "me@example.org" (batfiles.conf, case 3)
+work  = "false" (batfiles.conf)
 ```
 
 If no layer declared `work`, the first guard could not be evaluated. Rather than

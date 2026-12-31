@@ -175,11 +175,9 @@ does for the installer.
 Run, the stub:
 
 1. Finds its own directory from `$0`, and refuses — printing the `clone`
-   one-liner — when `$0` is not a file or there is no `batfiles.conf` or
-   `batfiles.toml` beside it. That is what happens when the stub is piped into
-   `sh` instead of run from a checkout. With anything of both names beside it, it
-   names both and stops, since a repository [has one
-   manifest](repoformat.md#repository-layout).
+   one-liner — when `$0` is not a file or there is no
+   [`batfiles.conf`](repoformat.md#repository-layout) beside it. That is what
+   happens when the stub is piped into `sh` instead of run from a checkout.
 2. Looks for a binary among the installer's
    [candidates](#resolving-a-binary), taking the first that reports
    `batfiles <version>` in the [version grammar](https://github.com/abatkin/batfiles/blob/main/docs/contributing/distribution.md#versions).

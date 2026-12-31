@@ -248,7 +248,7 @@ warning, at every verbosity, after the inclusion's filters and before the other
 reasons:
 
 ```text
-warning: run corp.setup - skipped: remote `corporate` does not set `allow-commands = true`, so the `run` actions it contributes do not run
+warning: run corp.setup - skipped: remote `corporate` does not set `allow-commands=true`, so the `run` actions it contributes do not run
 ```
 
 An action that is selected but whose [trigger](triggers.md#triggers) does not

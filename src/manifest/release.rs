@@ -56,7 +56,10 @@ pub(crate) fn string_or_table<'de, D: Deserializer<'de>>(
         type Value = Release;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a repository as `OWNER/REPO`, or a release table")
+            f.write_str(
+                "a repository as `OWNER/REPO`, or be written as attributes such as \
+                 `release.repo=OWNER/REPO`",
+            )
         }
 
         fn visit_str<E: de::Error>(self, value: &str) -> Result<Release, E> {
@@ -330,7 +333,7 @@ mod tests {
             ),
             (
                 "release = { repo = \"a/b\", forge = \"other\" }\n",
-                "`[forges.other]`",
+                "`other: <origin> <api>` to `[forges]`",
             ),
         ] {
             let message = refused(document);

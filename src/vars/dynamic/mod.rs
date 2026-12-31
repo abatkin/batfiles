@@ -27,7 +27,6 @@ use crate::location::MachineRoots;
 use crate::manifest::Manifest;
 use crate::manifest::check::ValueRule;
 use crate::manifest::condition::{Bindings, HostNamespaces};
-use crate::manifest::file::ManifestFormat;
 use crate::manifest::item::ItemId;
 use crate::manifest::remote::Tree;
 use crate::manifest::template::{EnvAccess, TemplateString};
@@ -53,8 +52,6 @@ pub(crate) struct DynamicVarResolver {
 struct Settings {
     path: PathBuf,
     policy: CachePolicy,
-    /// The format of the leaf's manifest, which says what a remote may do.
-    leaf: ManifestFormat,
     /// The remotes whose command declarations may run.
     allowed: BTreeSet<ItemId>,
     reporter: Reporter,
@@ -228,7 +225,6 @@ impl DynamicVarResolver {
             settings: Settings {
                 path: state.dynamic_vars_cache_path(),
                 policy,
-                leaf: leaf.format,
                 allowed: leaf
                     .remotes
                     .iter()
@@ -289,7 +285,6 @@ impl DynamicVarResolver {
                                         Some(remote) => Payload::Refused {
                                             declaration: declaration(spec),
                                             remote: remote.clone(),
-                                            leaf: self.settings.leaf,
                                         },
                                         None => Payload::Dynamic(declaration(spec)),
                                     },
@@ -321,9 +316,8 @@ impl DynamicVarResolver {
             1,
             &format!(
                 "remote `{remote}` is not allowed to run dynamic-variable commands, so it \
-                 does not declare {}; set `{}` on it to run them",
-                unrun.join(", "),
-                self.settings.leaf.enabled("allow-dynamic-vars")
+                 does not declare {}; set `allow-dynamic-vars=true` on it to run them",
+                unrun.join(", ")
             ),
         );
     }

@@ -1,6 +1,6 @@
 # Batfiles documentation
 
-Keep ordinary files in Git, declare where they belong in `batfiles.toml`, and
+Keep ordinary files in Git, declare where they belong in `batfiles.conf`, and
 run `batfiles sync`.
 
 ## Start here

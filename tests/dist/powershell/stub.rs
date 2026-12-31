@@ -127,44 +127,29 @@ fn a_stub_that_is_not_run_from_a_checkout_names_the_clone_one_liner() {
 }
 
 #[test]
-fn either_manifest_makes_a_checkout_and_both_stop_the_stub() {
+fn only_a_batfiles_conf_makes_a_checkout() {
     let (machine, dir) = checkout();
     put_stand_in(&machine.on_path().join("batfiles.exe"), "1.0.0");
-    let (native, toml) = (dir.join("batfiles.conf"), dir.join("batfiles.toml"));
-    let runs = || {
-        let assertion = machine
-            .pwsh_file(&dir.join("install.ps1"), &[])
-            .assert()
-            .success();
-        assert_eq!(stdout_of(&assertion), synced("1.0.0", &dir, ""));
-    };
-    runs();
-    fs::rename(&native, &toml).expect("a manifest in TOML");
-    runs();
+    let stub = || machine.pwsh_file(&dir.join("install.ps1"), &[]);
 
-    let requests = machine.tree.server.requests();
-    let refused = |both: &str| {
-        // Pinned to a release that has to be downloaded, so that nothing found would be enough.
-        let mut stub = machine.pwsh_file(&dir.join("install.ps1"), &[]);
-        stub.env("BATFILES_VERSION", "1.2.3");
-        let assertion = stub.assert().code(1);
+    fs::write(dir.join("batfiles.toml"), "[nonsense\n").expect("an ordinary file");
+    let assertion = stub().assert().success();
+    assert_eq!(stdout_of(&assertion), synced("1.0.0", &dir, ""));
+
+    let refused = || {
+        let assertion = stub().assert().code(1);
         let stderr = stderr_of(&assertion);
-        // Each on its own, since PowerShell wraps a long error between words.
-        for name in ["batfiles.conf", "batfiles.toml"] {
-            assert!(stderr.contains(name), "{both}: no `{name}` in:\n{stderr}");
-        }
-        assert!(!stderr.contains("clone"), "{both}: {stderr}");
-        assert_eq!(stdout_of(&assertion), "", "{both}");
-        assert_eq!(machine.tree.server.requests(), requests, "{both}");
-        assert!(machine.installed().is_empty(), "{both}");
+        assert!(
+            stderr.contains("this runs from a checkout of a batfiles repository"),
+            "{stderr}"
+        );
+        assert_eq!(stdout_of(&assertion), "");
     };
-    fs::write(&native, "").expect("a second manifest");
-    refused("two files");
-    for manifest in [&native, &toml] {
-        fs::remove_file(manifest).expect("the manifest");
-        fs::create_dir(manifest).expect("a directory of its name");
-    }
-    refused("two directories");
+    let manifest = dir.join("batfiles.conf");
+    fs::remove_file(&manifest).expect("the manifest");
+    refused();
+    fs::create_dir(&manifest).expect("a directory of its name");
+    refused();
 }
 
 #[test]

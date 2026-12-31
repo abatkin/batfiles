@@ -1,5 +1,6 @@
-//! Read TOML into a [`Document`]. `toml_edit` decides what the text means; this puts its tables
-//! back in the order they were written, and gives each comment to the value it goes with.
+//! Read TOML, which data is written in, into a [`Document`]. `toml_edit` decides what the text means;
+//! this puts its tables back in the order they were written, and gives each comment within brackets
+//! or braces to the value it goes with.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -7,19 +8,13 @@ use std::ops::Range;
 use toml_edit::{InlineTable, Item, Key, TableLike};
 
 use crate::depth;
-use crate::document::{Comments, Content, Data, Document, Entry, Line, List, Table, Value};
-use crate::lines::{comment, comments_between, line_around, whole_lines};
-use crate::records::DATA;
+use crate::document::{Comments, Content, Document, Entry, Line, List, Table, Value};
+use crate::lines::{comments_between, line_around, whole_lines};
 use crate::syntax::{SyntaxError, moved};
-use crate::write::Format;
 
+/// Read a whole document. The comments on its headers and on the lines of its fields are left out.
 pub(crate) fn read(text: &str) -> Result<Document, SyntaxError> {
     Ok(convert(text, &parse(text)?))
-}
-
-/// Read a document of nothing but data, in which `data` is a key like any other.
-pub(crate) fn read_data(text: &str) -> Result<Document, SyntaxError> {
-    Ok(convert_plain(text, &parse(text)?))
 }
 
 /// Read the part of `text` at `range` as a TOML document of its own, locating it in the whole.
@@ -66,7 +61,7 @@ fn move_spans(table: &mut Table, offset: usize) {
                     move_value(item, offset);
                 }
             }
-            Content::Table(table) | Content::Data(Data { table, .. }) => move_spans(table, offset),
+            Content::Table(table) => move_spans(table, offset),
             _ => {}
         }
     }
@@ -136,39 +131,15 @@ fn table_with<'t>(table: &'t Table, key: &str) -> Option<&'t Table> {
     }
 }
 
-/// A manifest, whose `[data]` keeps its own text.
 fn convert(text: &str, parsed: &toml_edit::Document<&str>) -> Document {
-    let mut document = convert_plain(text, parsed);
-    if let Some(section) = document.sections.get_mut(DATA)
-        && let Content::Table(table) = &mut section.content
-    {
-        let end = parsed
-            .trailing()
-            .span()
-            .map_or(text.len(), |span| span.start);
-        let table = without_comments(std::mem::take(table));
-        section.comments = Comments::default();
-        section.content = Content::Data(Data {
-            table,
-            text: data_text(text, parsed.as_table(), end),
-        });
-    }
-    document
-}
-
-/// Every top-level key alike.
-fn convert_plain(text: &str, parsed: &toml_edit::Document<&str>) -> Document {
-    let mut sections = table(text, parsed.as_table(), &Placed::Lines);
-    sections.closing = whole_lines(written(text, Some(parsed.trailing())));
     Document {
-        sections,
-        format: Format::Toml,
+        sections: table(text, parsed.as_table(), &Placed::Lines),
     }
 }
 
 /// How the comments around the fields of a table are found.
 enum Placed {
-    /// The fields are lines of their own, which the parser gives their comments.
+    /// The fields are lines of their own, whose comments are left out.
     Lines,
     /// The fields are between braces, and these are the comments of each, by where it starts.
     Between(BTreeMap<usize, Comments>),
@@ -218,10 +189,7 @@ fn field(text: &str, key: &Key, item: &Item, placed: &Placed) -> Option<Value> {
         },
         Item::Value(source) => {
             let comments = match placed {
-                Placed::Lines => Comments {
-                    above: whole_lines(written(text, key.leaf_decor().prefix())),
-                    beside: comment(written(text, source.decor().suffix())),
-                },
+                Placed::Lines => Comments::default(),
                 Placed::Between(comments) => {
                     let mut comments = comments.get(&key_start(key)).cloned().unwrap_or_default();
                     // The parser allows line breaks around an `=` between braces.
@@ -251,15 +219,11 @@ fn field(text: &str, key: &Key, item: &Item, placed: &Placed) -> Option<Value> {
     })
 }
 
-/// A table with a header, or one that a header or dotted key within it implies, which has no
-/// comments of its own.
+/// A table with a header, or one that a header or dotted key within it implies.
 fn header_table(text: &str, source: &toml_edit::Table) -> Value {
     Value {
         content: Content::Table(table(text, source, &Placed::Lines)),
-        comments: Comments {
-            above: whole_lines(written(text, source.decor().prefix())),
-            beside: comment(written(text, source.decor().suffix())),
-        },
+        comments: Comments::default(),
         span: source.span(),
     }
 }
@@ -330,90 +294,4 @@ fn key_start(key: &Key) -> usize {
 fn written<'t>(text: &'t str, raw: Option<&toml_edit::RawString>) -> &'t str {
     raw.and_then(toml_edit::RawString::span)
         .map_or("", |span| &text[span])
-}
-
-/// Every statement of `text` that declares data, up to `end`, where the last statement ends. A
-/// statement is a header with the fields under it, or a field before any header, each with the
-/// lines above it, so the statements of one section in order are a document too.
-fn data_text(text: &str, root: &toml_edit::Table, end: usize) -> String {
-    let mut statements = Vec::new();
-    for (name, _) in root {
-        if let Some((key, item)) = root.get_key_value(name) {
-            statements_of(text, key, item, name == DATA, false, &mut statements);
-        }
-    }
-    statements.sort_unstable();
-    let ends = statements
-        .iter()
-        .skip(1)
-        .map(|(start, _)| *start)
-        .chain([end]);
-    statements
-        .iter()
-        .zip(ends)
-        .filter(|((_, is_data), _)| *is_data)
-        .map(|((start, _), end)| &text[*start..end])
-        .collect()
-}
-
-/// Add where each statement of `item`, written under `key`, starts, and whether it is data.
-/// `under_header` is whether a field of its table is part of a header's statement.
-fn statements_of(
-    text: &str,
-    key: &Key,
-    item: &Item,
-    is_data: bool,
-    under_header: bool,
-    statements: &mut Vec<(usize, bool)>,
-) {
-    // Any space and comments above a statement start at the beginning of a line.
-    let mut start_at = |above: Option<&toml_edit::RawString>, span: Option<Range<usize>>| {
-        let start = above
-            .and_then(toml_edit::RawString::span)
-            .or(span)
-            .map_or(0, |span| span.start);
-        statements.push((line_around(text, start).0, is_data));
-    };
-    match item {
-        Item::Value(_) if !under_header => start_at(key.leaf_decor().prefix(), key.span()),
-        Item::Value(_) | Item::None => {}
-        Item::Table(table) => {
-            let has_header = table.position().is_some();
-            if has_header {
-                start_at(table.decor().prefix(), table.span());
-            }
-            let under_header = under_header || has_header;
-            for (name, _) in table {
-                if let Some((key, item)) = table.get_key_value(name) {
-                    statements_of(text, key, item, is_data, under_header, statements);
-                }
-            }
-        }
-        Item::ArrayOfTables(tables) => {
-            for table in tables {
-                let table = Item::Table(table.clone());
-                statements_of(text, key, &table, is_data, under_header, statements);
-            }
-        }
-    }
-}
-
-/// `table` with no comments at any depth.
-fn without_comments(mut table: Table) -> Table {
-    fn clear(value: &mut Value) {
-        value.comments = Comments::default();
-        match &mut value.content {
-            Content::List(list) => {
-                list.closing.clear();
-                list.items.iter_mut().for_each(clear);
-            }
-            Content::Table(table) => *table = without_comments(std::mem::take(table)),
-            _ => {}
-        }
-    }
-    table.closing.clear();
-    for entry in &mut table.entries {
-        clear(&mut entry.value);
-    }
-    table
 }

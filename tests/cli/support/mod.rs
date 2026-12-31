@@ -22,8 +22,7 @@ pub(crate) use archive::{
 #[cfg(unix)]
 pub(crate) use filesystem::link_target;
 pub(crate) use filesystem::{
-    backup_of, backups_of, canonical, copy_native_fixture, copy_tree, display, entries,
-    fixture_tree, snapshot, written,
+    backup_of, backups_of, canonical, copy_tree, display, entries, fixture_tree, snapshot, written,
 };
 #[cfg(unix)]
 pub(crate) use forge::{ForgeAsset, ForgeRelease, ForgeServer};

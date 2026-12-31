@@ -9,15 +9,7 @@ use crate::support::*;
 fn a_symlink_action_parses_with_every_field_it_accepts() {
     let tree = Tree::new();
     tree.repo_file("files/zshrc", "# zsh\n");
-    tree.write_manifest(
-        r#"[[actions]]
-type = "symlink"
-id = "zshrc"
-group = "shell"
-source = "files/zshrc"
-dest = "~/.zshrc"
-"#,
-    );
+    tree.write_manifest("[actions]\nzshrc: symlink files/zshrc ~/.zshrc group=shell\n");
 
     tree.batfiles().arg("sync").assert().success();
     assert!(tree.home(".zshrc").is_symlink());
@@ -50,11 +42,9 @@ fn every_action_in_the_manifest_runs() {
     let tree = Tree::new();
     tree.repo_file("shell/zshrc", "# zsh\n");
     tree.repo_file("shell/inputrc", "# readline\n");
-    tree.write_manifest(&format!(
-        "{}{}",
-        one_symlink("shell/zshrc", "~/.zshrc"),
-        one_symlink("shell/inputrc", "~/.inputrc")
-    ));
+    tree.write_manifest(
+        "[actions]\nsymlink shell/zshrc ~/.zshrc\nsymlink shell/inputrc ~/.inputrc\n",
+    );
 
     tree.batfiles().arg("sync").assert().success();
     assert!(tree.home(".zshrc").is_symlink());
@@ -194,7 +184,7 @@ fn a_symlink_inside_its_source_is_refused_even_over_a_link_it_could_repair() {
     std::os::unix::fs::symlink(tree.path("nowhere"), repo.join("seed/inner"))
         .expect("a replaceable link");
     fs::write(
-        repo.join("batfiles.toml"),
+        repo.join("batfiles.conf"),
         one_symlink("seed", "~/dotfiles/seed/inner"),
     )
     .expect("a manifest");
@@ -222,7 +212,7 @@ fn a_symlink_whose_destination_is_inside_its_source_is_refused() {
     let tree = Tree::new();
     let repo = seeded_repository_in_the_home(&tree);
     fs::write(
-        repo.join("batfiles.toml"),
+        repo.join("batfiles.conf"),
         one_symlink("seed", "~/dotfiles/seed/inner"),
     )
     .expect("a manifest");
@@ -246,7 +236,7 @@ fn a_symlink_dir_whose_destination_is_inside_its_source_is_refused() {
     let tree = Tree::new();
     let repo = seeded_repository_in_the_home(&tree);
     fs::write(
-        repo.join("batfiles.toml"),
+        repo.join("batfiles.conf"),
         one_symlink_dir("seed", "~/dotfiles/seed/inner", false),
     )
     .expect("a manifest");
@@ -532,19 +522,16 @@ fn dot_prefix_dots_every_installed_name_and_nothing_else() {
     );
 }
 
-/// A `symlink-dir` over `files` into `~/installed`, with filter fields appended.
+/// A `symlink-dir` over `files` into `~/installed`, with `filters` as attributes.
 fn filtered_symlink_dir(filters: &str) -> String {
-    format!(
-        "{}{filters}\n",
-        one_symlink_dir("files", "~/installed", false)
-    )
+    format!("[actions]\nsymlink-dir files ~/installed dot-prefix=false {filters}\n")
 }
 
 #[test]
 fn include_links_only_the_children_it_matches() {
     let tree = Tree::new();
     with_children(&tree);
-    tree.write_manifest(&filtered_symlink_dir(r#"include = ["*rc", "config"]"#));
+    tree.write_manifest(&filtered_symlink_dir("include=[*rc, config]"));
 
     tree.batfiles().arg("sync").assert().success();
     assert_eq!(
@@ -552,7 +539,7 @@ fn include_links_only_the_children_it_matches() {
         ["ackrc", "config", "zshrc"]
     );
 
-    tree.write_manifest(&filtered_symlink_dir(r#"include = "z*""#));
+    tree.write_manifest(&filtered_symlink_dir("include=z*"));
     fs::remove_dir_all(tree.home("installed")).expect("a fresh destination");
     tree.batfiles().arg("sync").assert().success();
     assert_eq!(entries(&tree.home("installed")), ["zshrc"]);
@@ -563,9 +550,7 @@ fn exclude_leaves_out_the_children_it_matches_and_beats_include() {
     let tree = Tree::new();
     with_children(&tree);
     tree.repo_file("files/.hidden", "# dotted\n");
-    tree.write_manifest(&filtered_symlink_dir(
-        "include = \"*\"\nexclude = [\"config\", \"a*\"]",
-    ));
+    tree.write_manifest(&filtered_symlink_dir("include=* exclude=[config, a*]"));
 
     tree.batfiles().arg("sync").assert().success();
     assert_eq!(entries(&tree.home("installed")), [".hidden", "zshrc"]);
@@ -575,10 +560,7 @@ fn exclude_leaves_out_the_children_it_matches_and_beats_include() {
 fn a_filter_matches_the_source_name_before_dot_prefix() {
     let tree = Tree::new();
     with_children(&tree);
-    tree.write_manifest(&format!(
-        "{}include = \"zshrc\"\n",
-        one_symlink_dir("files", "~", true)
-    ));
+    tree.write_manifest("[actions]\nsymlink-dir files ~ dot-prefix=true include=zshrc\n");
 
     tree.batfiles().arg("sync").assert().success();
     assert_eq!(entries(&tree.path("home")), [".zshrc"]);
@@ -588,7 +570,7 @@ fn a_filter_matches_the_source_name_before_dot_prefix() {
 fn a_pattern_that_matched_nothing_is_said_at_verbose_only() {
     let tree = Tree::new();
     with_children(&tree);
-    tree.write_manifest(&filtered_symlink_dir(r#"exclude = ["config", "*.bak"]"#));
+    tree.write_manifest(&filtered_symlink_dir("exclude=[config, *.bak]"));
 
     let quiet = tree
         .batfiles()
@@ -621,7 +603,7 @@ fn a_pattern_that_matched_nothing_is_said_at_verbose_only() {
 fn filters_that_select_no_child_still_make_the_destination() {
     let tree = Tree::new();
     with_children(&tree);
-    tree.write_manifest(&filtered_symlink_dir("include = []"));
+    tree.write_manifest(&filtered_symlink_dir("include=[]"));
 
     let assertion = tree
         .batfiles()
@@ -641,7 +623,7 @@ fn filters_that_select_no_child_still_make_the_destination() {
 fn a_dry_run_reports_only_the_children_a_filter_selects() {
     let tree = Tree::new();
     with_children(&tree);
-    tree.write_manifest(&filtered_symlink_dir(r#"exclude = "config""#));
+    tree.write_manifest(&filtered_symlink_dir("exclude=config"));
 
     let assertion = tree
         .batfiles()
@@ -963,7 +945,7 @@ fn through_an_aliased_parent(tree: &Tree, existing: &str) -> (String, PathBuf) {
     std::os::unix::fs::symlink(existing, &link).expect("the existing link");
 
     fs::write(
-        repo.join("batfiles.toml"),
+        repo.join("batfiles.conf"),
         one_symlink_dir("bin", "~/bin", false),
     )
     .expect("a manifest");
@@ -1118,16 +1100,12 @@ fn personal_composed_with(origin: &BareRepo) -> Tree {
     let tree = Tree::fixture("leaf");
     let personal = fs::read_to_string(tree.manifest()).expect("the fixture manifest");
     tree.write_manifest(&format!(
-        r#"[remotes.corporate]
-type = "git"
-url = "{}"
+        "[remotes]
+corporate: git {}
 
 {personal}
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-"#,
+corp: include-remote corporate
+",
         display(&origin.origin())
     ));
     tree

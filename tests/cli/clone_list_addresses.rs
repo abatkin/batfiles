@@ -8,9 +8,9 @@ use crate::support::*;
 const ENTRIES: [&str; 4] = ["zsh-z", "p10k", "fzf", "work-tools"];
 
 /// A leaf whose one action, `plugins` in group `shell`, clones `plugins.txt`
-/// into `~/.plugins`, with `fields` added to the record and `before` written
+/// into `~/.plugins`, with `attributes` added to the record and `before` written
 /// ahead of the actions. Returns the repositories it names, by entry.
-fn listed(before: &str, fields: &str) -> (BareRepo, Tree) {
+fn listed(before: &str, attributes: &str) -> (BareRepo, Tree) {
     let origin = BareRepo::new();
     let repository = |name| display(&origin.another(name));
     let list = format!(
@@ -22,18 +22,13 @@ fn listed(before: &str, fields: &str) -> (BareRepo, Tree) {
     );
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"{before}
+        "{before}
 [vars]
-work = "false"
+work: false
 
-[[actions]]
-type = "git-clone-list"
-id = "plugins"
-group = "shell"
-source = "plugins.txt"
-dest-dir = "~/.plugins"
-{fields}
-"#
+[actions]
+plugins: git-clone-list plugins.txt ~/.plugins group=shell {attributes}
+"
     ));
     tree.repo_file("plugins.txt", &list);
     (origin, tree)
@@ -208,7 +203,7 @@ fn naming_an_entry_does_not_waive_its_lists_exclusions() {
             reason: "group `shell` is disabled",
         },
         Case {
-            fields: "when = \"work\"",
+            fields: "when=work",
             disable: None,
             reason: "when \"work\" is false",
         },
@@ -295,7 +290,7 @@ fn a_group_run_honors_a_skip_naming_an_entry() {
 
 #[test]
 fn a_bootstrap_adopts_a_default_disabled_entry() {
-    let (_origin, tree) = listed("[[default-disabled.actions]]\nid = \"plugins.p10k\"\n", "");
+    let (_origin, tree) = listed("[default-disabled]\naction plugins.p10k\n", "");
 
     tree.batfiles()
         .args(["sync", "--bootstrap"])

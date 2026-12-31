@@ -9,20 +9,12 @@ use crate::support::*;
 fn remote_declaring(vars: &str) -> BareRepo {
     let origin = BareRepo::new();
     origin.publish(
-        "batfiles.toml",
+        "batfiles.conf",
         &format!(
-            r#"{vars}[[actions]]
-type = "create-dir"
-id = "work-tools"
-dest = "~/.cache/work-tools"
-when = "profile == 'work'"
-
-[[actions]]
-type = "create-dir"
-id = "personal-tools"
-dest = "~/.cache/personal-tools"
-unless = "profile == 'work'"
-"#
+            "{vars}[actions]
+work-tools:     create-dir ~/.cache/work-tools when=\"profile == 'work'\"
+personal-tools: create-dir ~/.cache/personal-tools unless=\"profile == 'work'\"
+"
         ),
         "two records one variable decides",
     );
@@ -35,30 +27,27 @@ fn remote() -> BareRepo {
 }
 
 /// A leaf including that remote, with `leaf_vars` in its own `[vars]` and
-/// whatever the case writes on the inclusion. `remote_vars` is what the remote
-/// declares for itself.
-fn composed(remote_vars: &str, leaf_vars: &str, record: &str) -> (BareRepo, Tree) {
+/// the `attributes` the case writes on the inclusion. `remote_vars` is what the
+/// remote declares for itself.
+fn composed(remote_vars: &str, leaf_vars: &str, attributes: &str) -> (BareRepo, Tree) {
     let origin = remote_declaring(remote_vars);
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.corporate]
-type = "git"
-url = "{{origin}}"
+        "[remotes]
+corporate: git \"{{origin}}\"
 
-{leaf_vars}[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-{record}"#
+{leaf_vars}[actions]
+corp: include-remote corporate {attributes}
+"
     ));
     tree.point_at_origin(&origin);
     (origin, tree)
 }
 
-/// A leaf declaring `profile = "personal"` and including a remote that declares
+/// A leaf where `profile` is `personal`, including a remote that declares
 /// nothing of its own.
-fn including(record: &str) -> (BareRepo, Tree) {
-    composed("", "[vars]\nprofile = \"personal\"\n\n", record)
+fn including(attributes: &str) -> (BareRepo, Tree) {
+    composed("", "[vars]\nprofile: personal\n", attributes)
 }
 
 /// Return whether stderr contains an exact heading line, ignoring surrounding whitespace.
@@ -90,7 +79,7 @@ fn an_inclusion_writing_no_overrides_leaves_the_runs_variables_alone() {
 
 #[test]
 fn an_override_decides_a_contributed_records_condition() {
-    let (_origin, tree) = including("vars = { profile = \"work\" }\n");
+    let (_origin, tree) = including("vars.profile=work");
 
     let assertion = tree.batfiles().args(["sync", "-v"]).assert().success();
     let stderr = stderr_of(&assertion);
@@ -107,24 +96,15 @@ fn an_override_does_not_reach_the_leafs_own_records() {
     let origin = remote();
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[remotes.corporate]
-type = "git"
-url = "{origin}"
+        r#"[remotes]
+corporate: git "{origin}"
 
 [vars]
-profile = "personal"
+profile: personal
 
-[[actions]]
-type = "create-dir"
-id = "leaf-work"
-dest = "~/.cache/leaf-work"
-when = "profile == 'work'"
-
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-vars = { profile = "work" }
+[actions]
+leaf-work: create-dir     ~/.cache/leaf-work when="profile == 'work'"
+corp:      include-remote corporate vars.profile=work
 "#,
     );
     tree.point_at_origin(&origin);
@@ -145,23 +125,15 @@ fn an_override_reaches_only_the_inclusion_that_wrote_it() {
     let origin = remote();
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[remotes.corporate]
-type = "git"
-url = "{origin}"
+        r#"[remotes]
+corporate: git "{origin}"
 
 [vars]
-profile = "personal"
+profile: personal
 
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-vars = { profile = "work" }
-
-[[actions]]
-type = "include-remote"
-id = "lab"
-remote = "corporate"
+[actions]
+corp: include-remote corporate vars.profile=work
+lab:  include-remote corporate
 "#,
     );
     tree.point_at_origin(&origin);
@@ -203,7 +175,7 @@ fn the_machine_the_environment_and_the_command_line_all_beat_an_override() {
             vec!["--var", "profile=personal"],
         ),
     ] {
-        let (_origin, tree) = including("vars = { profile = \"work\" }\n");
+        let (_origin, tree) = including("vars.profile=work");
         if !machine.is_empty() {
             tree.write_machine_vars(machine);
         }
@@ -224,22 +196,21 @@ fn the_machine_the_environment_and_the_command_line_all_beat_an_override() {
 
 #[test]
 fn an_override_beats_the_leafs_own_declaration_of_the_same_name() {
-    let (_origin, tree) = including("vars = { profile = \"work\" }\n");
+    let (_origin, tree) = including("vars.profile=work");
 
     let assertion = tree.batfiles().args(["sync", "-vv"]).assert().success();
     let stderr = stderr_of(&assertion);
 
     assert_eq!(included_profile(&tree), "work");
     assert!(
-        stderr.contains("profile = \"personal\" (batfiles.toml)"),
+        stderr.contains("profile = \"personal\" (batfiles.conf)"),
         "the run's own set stopped reading the leaf's value:\n{stderr}"
     );
 }
 
 #[test]
 fn an_inclusions_own_condition_is_decided_without_its_overrides() {
-    let (_origin, tree) =
-        including("when = \"profile == 'work'\"\nvars = { profile = \"work\" }\n");
+    let (_origin, tree) = including(r#"when="profile == 'work'" vars.profile=work"#);
 
     let assertion = tree.batfiles().args(["sync", "-v"]).assert().success();
     let stderr = stderr_of(&assertion);
@@ -261,19 +232,14 @@ fn a_remotes_own_condition_is_decided_without_an_inclusions_overrides() {
     let origin = remote();
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[remotes.corporate]
-type = "git"
-url = "{origin}"
-when = "profile == 'work'"
+        r#"[remotes]
+corporate: git "{origin}" when="profile == 'work'"
 
 [vars]
-profile = "personal"
+profile: personal
 
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-vars = { profile = "work" }
+[actions]
+corp: include-remote corporate vars.profile=work
 "#,
     );
     tree.point_at_origin(&origin);
@@ -301,31 +267,23 @@ fn an_included_clone_lists_entries_are_decided_in_the_inclusions_scope() {
         "a list one variable decides",
     );
     origin.publish(
-        "batfiles.toml",
-        r#"[[actions]]
-type = "git-clone-list"
-id = "plugins"
-source = "plugins.txt"
-dest-dir = "~/.plugins"
-"#,
+        "batfiles.conf",
+        "[actions]\nplugins: git-clone-list plugins.txt ~/.plugins\n",
         "clone what the list names",
     );
 
-    for (record, cloned) in [("vars = { profile = \"work\" }\n", true), ("", false)] {
+    for (attributes, cloned) in [("vars.profile=work", true), ("", false)] {
         let tree = Tree::new();
         tree.write_manifest(&format!(
-            r#"[remotes.corporate]
-type = "git"
-url = "{{origin}}"
+            "[remotes]
+corporate: git \"{{origin}}\"
 
 [vars]
-profile = "personal"
+profile: personal
 
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-{record}"#
+[actions]
+corp: include-remote corporate {attributes}
+"
         ));
         tree.point_at_origin(&origin);
 
@@ -342,7 +300,7 @@ remote = "corporate"
 
 #[test]
 fn an_inclusions_overrides_are_reported_at_the_second_verbose_level() {
-    let (_origin, tree) = including("vars = { profile = \"work\" }\n");
+    let (_origin, tree) = including("vars.profile=work");
 
     let assertion = tree.batfiles().args(["sync", "-vv"]).assert().success();
     let stderr = stderr_of(&assertion);
@@ -352,21 +310,21 @@ fn an_inclusions_overrides_are_reported_at_the_second_verbose_level() {
         "the block was not reported:\n{stderr}"
     );
     assert!(
-        stderr.contains("profile = \"work\" (include-remote `corp`; over batfiles.toml)"),
+        stderr.contains("profile = \"work\" (include-remote `corp`; over batfiles.conf)"),
         "the line did not name the inclusion and what it overrode:\n{stderr}"
     );
 }
 
 #[test]
 fn an_override_the_machine_beat_is_reported_with_the_layer_that_won() {
-    let (_origin, tree) = including("vars = { profile = \"work\" }\n");
+    let (_origin, tree) = including("vars.profile=work");
     tree.write_machine_vars("profile = \"lab\"\n");
 
     let assertion = tree.batfiles().args(["sync", "-vv"]).assert().success();
     let stderr = stderr_of(&assertion);
 
     assert!(
-        stderr.contains("profile = \"lab\" (vars.toml; over include-remote `corp`, batfiles.toml)"),
+        stderr.contains("profile = \"lab\" (vars.toml; over include-remote `corp`, batfiles.conf)"),
         "the block did not say the override lost:\n{stderr}"
     );
 }
@@ -376,17 +334,14 @@ fn an_inclusion_with_no_id_is_headed_by_where_it_was_written() {
     let origin = remote();
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[remotes.corporate]
-type = "git"
-url = "{origin}"
+        r#"[remotes]
+corporate: git "{origin}"
 
 [vars]
-profile = "personal"
+profile: personal
 
-[[actions]]
-type = "include-remote"
-remote = "corporate"
-vars = { profile = "work" }
+[actions]
+include-remote corporate vars.profile=work
 "#,
     );
     tree.point_at_origin(&origin);
@@ -425,23 +380,15 @@ fn an_unopened_inclusion_reports_nothing_about_its_overrides() {
     let origin = remote();
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[remotes.corporate]
-type = "git"
-url = "{origin}"
+        r#"[remotes]
+corporate: git "{origin}"
 
 [vars]
-profile = "personal"
+profile: personal
 
-[[actions]]
-type = "create-dir"
-id = "cache"
-dest = "~/.cache/leaf"
-
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-vars = { profile = "work" }
+[actions]
+cache: create-dir     ~/.cache/leaf
+corp:  include-remote corporate vars.profile=work
 "#,
     );
     tree.point_at_origin(&origin);
@@ -461,7 +408,7 @@ vars = { profile = "work" }
 }
 
 /// The `[vars]` a remote declares in its own manifest, for the cases below.
-const REMOTE_VARS: &str = "[vars]\nprofile = \"work\"\n\n";
+const REMOTE_VARS: &str = "[vars]\nprofile: work\n";
 
 #[test]
 fn a_remotes_own_vars_decide_its_records_where_nothing_overrides_them() {
@@ -484,7 +431,7 @@ fn the_leaf_the_inclusion_and_this_machine_all_beat_a_remotes_own_vars() {
     for (what, leaf_vars, record, machine, env, args) in [
         (
             "the leaf's own [vars]",
-            "[vars]\nprofile = \"personal\"\n\n",
+            "[vars]\nprofile: personal\n",
             "",
             "",
             None,
@@ -493,7 +440,7 @@ fn the_leaf_the_inclusion_and_this_machine_all_beat_a_remotes_own_vars() {
         (
             "the inclusion's overrides",
             "",
-            "vars = { profile = \"personal\" }\n",
+            "vars.profile=personal",
             "",
             None,
             Vec::new(),
@@ -540,20 +487,12 @@ fn a_remotes_own_vars_do_not_reach_the_leafs_own_records() {
     let origin = remote_declaring(REMOTE_VARS);
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[remotes.corporate]
-type = "git"
-url = "{origin}"
+        r#"[remotes]
+corporate: git "{origin}"
 
-[[actions]]
-type = "create-dir"
-id = "leaf-work"
-dest = "~/.cache/leaf-work"
-when = "vars.profile == 'work'"
-
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
+[actions]
+leaf-work: create-dir     ~/.cache/leaf-work when="vars.profile == 'work'"
+corp:      include-remote corporate
 "#,
     );
     tree.point_at_origin(&origin);
@@ -571,27 +510,17 @@ remote = "corporate"
 #[test]
 fn a_remotes_own_vars_do_not_reach_another_inclusions_records() {
     let work = remote_declaring(REMOTE_VARS);
-    let lab = remote_declaring("[vars]\nprofile = \"personal\"\n\n");
+    let lab = remote_declaring("[vars]\nprofile: personal\n");
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.corporate]
-type = "git"
-url = "{}"
+        "[remotes]
+corporate:  git {}
+laboratory: git {}
 
-[remotes.laboratory]
-type = "git"
-url = "{}"
-
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-
-[[actions]]
-type = "include-remote"
-id = "lab"
-remote = "laboratory"
-"#,
+[actions]
+corp: include-remote corporate
+lab:  include-remote laboratory
+",
         display(&work.origin()),
         display(&lab.origin())
     ));
@@ -621,7 +550,7 @@ remote = "laboratory"
 
 #[test]
 fn an_inclusions_own_condition_is_decided_without_its_remotes_vars() {
-    let (_origin, tree) = composed(REMOTE_VARS, "", "when = \"profile == 'work'\"\n");
+    let (_origin, tree) = composed(REMOTE_VARS, "", r#"when="profile == 'work'""#);
 
     let assertion = tree.batfiles().args(["sync", "-v"]).assert().success();
     let stderr = stderr_of(&assertion);
@@ -649,29 +578,23 @@ fn an_included_clone_lists_entries_read_the_remotes_own_vars() {
         "a list one variable decides",
     );
     origin.publish(
-        "batfiles.toml",
-        r#"[vars]
-profile = "work"
+        "batfiles.conf",
+        "[vars]
+profile: work
 
-[[actions]]
-type = "git-clone-list"
-id = "plugins"
-source = "plugins.txt"
-dest-dir = "~/.plugins"
-"#,
+[actions]
+plugins: git-clone-list plugins.txt ~/.plugins
+",
         "clone what the list names",
     );
 
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[remotes.corporate]
-type = "git"
-url = "{origin}"
+        r#"[remotes]
+corporate: git "{origin}"
 
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
+[actions]
+corp: include-remote corporate
 "#,
     );
     tree.point_at_origin(&origin);
@@ -697,14 +620,14 @@ fn a_remotes_own_vars_are_reported_under_the_inclusion_that_opened_them() {
         "the block was not reported:\n{stderr}"
     );
     assert!(
-        stderr.contains("profile = \"work\" (batfiles.toml of include-remote `corp`)"),
+        stderr.contains("profile = \"work\" (batfiles.conf of include-remote `corp`)"),
         "the line did not name the manifest the value came from:\n{stderr}"
     );
 }
 
 #[test]
 fn a_remotes_declaration_the_leaf_overrode_is_reported_as_having_lost() {
-    let (_origin, tree) = composed(REMOTE_VARS, "[vars]\nprofile = \"personal\"\n\n", "");
+    let (_origin, tree) = composed(REMOTE_VARS, "[vars]\nprofile: personal\n", "");
 
     let assertion = tree.batfiles().args(["sync", "-vv"]).assert().success();
     let stderr = stderr_of(&assertion);
@@ -712,7 +635,7 @@ fn a_remotes_declaration_the_leaf_overrode_is_reported_as_having_lost() {
     assert_eq!(included_profile(&tree), "personal");
     assert!(
         stderr.contains(
-            "profile = \"personal\" (batfiles.toml; over batfiles.toml of include-remote `corp`)"
+            "profile = \"personal\" (batfiles.conf; over batfiles.conf of include-remote `corp`)"
         ),
         "the block did not say the remote's declaration lost:\n{stderr}"
     );
@@ -733,14 +656,14 @@ fn a_remote_declaring_nothing_leaves_an_inclusion_with_no_block() {
 
 #[test]
 fn vars_list_does_not_list_what_an_included_remote_declared() {
-    let (_origin, tree) = composed(REMOTE_VARS, "[vars]\neditor = \"vi\"\n\n", "");
+    let (_origin, tree) = composed(REMOTE_VARS, "[vars]\neditor: vi\n", "");
     tree.batfiles().arg("sync").assert().success();
 
     let assertion = tree.batfiles().args(["vars", "list"]).assert().success();
     let stdout = stdout_of(&assertion);
 
     assert!(
-        stdout.contains("editor = \"vi\" (batfiles.toml)"),
+        stdout.contains("editor = \"vi\" (batfiles.conf)"),
         "the leaf's own variables were not listed:\n{stdout}"
     );
     assert!(

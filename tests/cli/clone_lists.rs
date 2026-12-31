@@ -9,14 +9,7 @@ use crate::support::*;
 /// given.
 fn one_list(list: &str) -> Tree {
     let tree = Tree::new();
-    tree.write_manifest(
-        r#"[[actions]]
-type = "git-clone-list"
-id = "plugins"
-source = "plugins.txt"
-dest-dir = "~/.plugins"
-"#,
-    );
+    tree.write_manifest("[actions]\nplugins: git-clone-list plugins.txt ~/.plugins\n");
     tree.repo_file("plugins.txt", list);
     tree
 }
@@ -112,10 +105,7 @@ fn an_entry_carries_a_condition_of_its_own() {
         origin = display(&origin.origin())
     ));
     tree.write_manifest(&format!(
-        r#"[vars]
-work = "false"
-
-{}"#,
+        "[vars]\nwork: false\n\n{}",
         fs::read_to_string(tree.manifest()).expect("the manifest")
     ));
 
@@ -143,16 +133,12 @@ fn naming_a_list_waives_its_own_condition_and_decides_its_entries_all_the_same()
     let origin = BareRepo::new();
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[vars]
-work = "false"
+        "[vars]
+work: false
 
-[[actions]]
-type = "git-clone-list"
-id = "plugins"
-source = "plugins.txt"
-dest-dir = "~/.plugins"
-when = "work"
-"#,
+[actions]
+plugins: git-clone-list plugins.txt ~/.plugins when=work
+",
     );
     tree.repo_file(
         "plugins.txt",
@@ -376,15 +362,12 @@ fn an_action_after_one_is_carried_out() {
     let origin = BareRepo::new();
     let tree = Tree::new();
     tree.repo_file("shell/zshrc", "# zshrc\n");
-    tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "git-clone-list"
-source = "plugins.txt"
-dest-dir = "~/.plugins"
-
-{}"#,
-        one_copy("shell/zshrc", "~/.zshrc")
-    ));
+    tree.write_manifest(
+        "[actions]
+git-clone-list plugins.txt ~/.plugins
+copy shell/zshrc ~/.zshrc
+",
+    );
     tree.repo_file("plugins.txt", &format!("{}\n", display(&origin.origin())));
 
     tree.batfiles().arg("sync").assert().success();
@@ -417,15 +400,12 @@ fn what_was_not_cloned_is_said_at_a_volume_quiet_does_not_hide() {
 fn a_malformed_list_stops_the_run_before_the_first_action() {
     let tree = Tree::new();
     tree.repo_file("shell/zshrc", "# zshrc\n");
-    tree.write_manifest(&format!(
-        r#"{}
-[[actions]]
-type = "git-clone-list"
-source = "plugins.txt"
-dest-dir = "~/.plugins"
-"#,
-        one_symlink("shell/zshrc", "~/.zshrc")
-    ));
+    tree.write_manifest(
+        "[actions]
+symlink shell/zshrc ~/.zshrc
+git-clone-list plugins.txt ~/.plugins
+",
+    );
     tree.repo_file(
         "plugins.txt",
         "https://e.example/a.git\n\
@@ -464,10 +444,9 @@ fn a_nul_stops_the_run_before_the_first_action() {
         ),
     ] {
         let tree = one_list(list);
-        let lists = fs::read_to_string(tree.manifest()).expect("the manifest");
-        tree.write_manifest(&format!(
-            "[[actions]]\ntype = \"create-dir\"\ndest = \"~/made\"\n\n{lists}"
-        ));
+        tree.write_manifest(
+            "[actions]\ncreate-dir ~/made\ngit-clone-list plugins.txt ~/.plugins\n",
+        );
 
         let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
 
@@ -539,7 +518,7 @@ fn a_clone_keeps_the_control_characters_that_messages_escape() {
 #[cfg(unix)]
 #[test]
 fn control_characters_in_the_name_of_a_list_are_escaped_in_messages() {
-    let tree = Tree::native();
+    let tree = Tree::new();
     tree.write_manifest("[actions]\nplugins: git-clone-list \"plug\\nins.txt\" ~/.plugins\n");
     let error = || stderr_of(&tree.batfiles().arg("sync").assert().failure().code(1));
 
@@ -570,7 +549,7 @@ fn control_characters_in_the_name_of_a_list_are_escaped_in_messages() {
 #[test]
 fn control_characters_in_the_dest_dir_are_escaped_in_messages() {
     let origin = BareRepo::new();
-    let tree = Tree::native();
+    let tree = Tree::new();
     tree.write_manifest("[actions]\nplugins: git-clone-list plugins.txt \"~/.plug\\nins\"\n");
     tree.repo_file("plugins.txt", &format!("{}\n", display(&origin.origin())));
     let said = |arguments: &[&str], expected: &str| {
@@ -593,13 +572,7 @@ fn control_characters_in_the_dest_dir_are_escaped_in_messages() {
 #[test]
 fn a_list_the_repository_does_not_have_is_a_missing_source() {
     let tree = Tree::new();
-    tree.write_manifest(
-        r#"[[actions]]
-type = "git-clone-list"
-source = "plugins.txt"
-dest-dir = "~/.plugins"
-"#,
-    );
+    tree.write_manifest("[actions]\ngit-clone-list plugins.txt ~/.plugins\n");
 
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
 
@@ -906,9 +879,9 @@ fn a_literal_placeholder_is_kept_and_an_interpolation_is_refused() {
 }
 
 #[test]
-fn a_native_manifest_reads_the_same_list_and_addresses_an_entry_by_its_label() {
+fn an_entry_is_addressed_by_its_label() {
     let origin = BareRepo::new();
-    let tree = Tree::native();
+    let tree = Tree::new();
     tree.write_manifest("[actions]\nplugins: git-clone-list plugins.txt ~/.plugins\n");
     tree.repo_file(
         "plugins.txt",
@@ -931,30 +904,18 @@ fn a_native_manifest_reads_the_same_list_and_addresses_an_entry_by_its_label() {
 #[test]
 fn the_list_is_a_repository_path_and_the_clone_directory_is_a_dest_dir() {
     let tree = Tree::new();
-    tree.write_manifest(
-        r#"[[actions]]
-type = "git-clone-list"
-source = "plugins.txt"
-dest = "~/.plugins"
-"#,
-    );
+    tree.write_manifest("[actions]\ngit-clone-list plugins.txt dest=~/.plugins\n");
 
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
 
     assert!(
-        stderr_of(&assertion).contains("unknown field `dest`"),
+        stderr_of(&assertion).contains("`dest-dir` is missing: `git-clone-list` needs"),
         "{}",
         stderr_of(&assertion)
     );
 
     let tree = Tree::new();
-    tree.write_manifest(
-        r#"[[actions]]
-type = "git-clone-list"
-source = "../outside.txt"
-dest-dir = "~/.plugins"
-"#,
-    );
+    tree.write_manifest("[actions]\ngit-clone-list ../outside.txt ~/.plugins\n");
 
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
 

@@ -1,30 +1,19 @@
-//! Write a manifest [`Document`] as text in either format, in one canonical form. Nothing is
-//! evaluated, and what the format does not say is not checked.
+//! Write a manifest [`Document`] as text in one canonical form. Nothing is evaluated, and what the
+//! syntax does not say is not checked.
 
-mod canonical;
 mod data;
-mod expression;
+mod dotted;
 mod layout;
-mod native;
+mod manifest;
 mod quote;
 mod same;
-mod toml;
 
 use crate::document::{Document, Line};
 use crate::path::FieldPath;
 
 pub use quote::dotted_key;
 
-/// A format that a manifest is written in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Format {
-    /// `batfiles.conf`.
-    Native,
-    /// `batfiles.toml`.
-    Toml,
-}
-
-/// What a format cannot say.
+/// What a manifest has no way to write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteError {
     /// The field or record of the document that cannot be written.
@@ -49,29 +38,21 @@ const MAX_BRACKETS: usize = 80;
 const MAX_TOML_KEY_PARTS: usize = 79;
 
 impl Document {
-    /// This manifest as text in `format`, wrapped where it can be to `width` columns. Writing what
-    /// that text is read as gives the same text. A manifest that validation refuses can be written
-    /// in the format it was read from, and in the other if that has a way to say the same.
-    pub fn write(&self, format: Format, width: usize) -> Result<String, WriteError> {
-        let sections = canonical::canonical(self, format);
-        match format {
-            Format::Native => native::write(sections, width),
-            Format::Toml => toml::write(sections, width),
-        }
+    /// This manifest as text, wrapped where it can be to `width` columns. Writing what that text is
+    /// read as gives the same text. Any manifest that was read can be written, one that validation
+    /// refuses included. The error is for one that was edited to hold what the syntax cannot say.
+    pub fn write(&self, width: usize) -> Result<String, WriteError> {
+        manifest::write(self, width)
     }
 
-    /// Whether this manifest and `other` say the same thing, whichever format each was read from.
-    /// The order of sections, records, and data counts only within a section, and that of a record's
-    /// fields does not. Comments and empty sections do not count either. The only different spellings
-    /// taken as the same are a repository path as a table, a candidate that is only an `id`, an empty
-    /// `vars`, `env`, or `data`, and an `edit-config` `template` with nothing to evaluate.
+    /// Whether this manifest and `other` say the same thing in the same order. Only their comments,
+    /// blank lines, and spelling can differ.
     pub fn says_the_same_as(&self, other: &Self) -> bool {
-        same::is_same(self, other)
+        same::is_same_table(&self.sections, &other.sections)
     }
 
     /// The text of every comment from its `#`, sorted, with one that is repeated there as often as
-    /// it was written. One in an `edit-config` expression is as the native format would write it above
-    /// the assignment: after a `#`, and with an escape for each control character.
+    /// it was written. A `//` comment is part of its `edit-config` expression, and is not here.
     pub fn comments(&self) -> Vec<String> {
         same::comments(self)
     }
