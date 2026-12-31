@@ -133,14 +133,14 @@ value depends on its field. `records.rs` describes each section, its record
 types, their positional fields and attributes, and how to read each value.
 A new field or type goes there as well as in the manifest types, and a test
 beside those types fails until the two agree. The reader applies quotes and
-escapes, and hands on each template as its text. It
-parses every interpolation for its end and its errors, but evaluates nothing.
+escapes, and hands on each template as its text. It parses every interpolation
+for its end and its errors, but evaluates nothing.
 
 `Document::write` writes only parsed manifests, including those that validation
 refuses. It uses the record descriptions to quote values and wraps to the
 requested width where it can. Text that is written, read, and written again
-does not change. A `WriteError` locates a failure to represent a value within
-the [nesting limit](../variables.md#nesting-limit) or other syntax rules.
+does not change. Any manifest that was read can be written, so a `WriteError`
+means that the document is a clone list or a `data.toml`.
 `Document::says_the_same_as` compares two documents without their places and
 comments, and `Document::comments` lists the comments for a comparison of their
 own. A caller checks a rewrite with these, so `write/same.rs` reads both
