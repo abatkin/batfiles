@@ -613,7 +613,7 @@ struct Described {
 impl Described {
     /// Whether what the record starts with is an alternative to a `command`, and not required.
     fn is_alternative(&self) -> bool {
-        [VARIABLE.name, CASE.name].contains(&self.shape.name)
+        self.shape.takes_command()
     }
 
     /// A record that has `field` before its required fields, but not `without`.
@@ -735,7 +735,7 @@ fn records_are_described_as_the_manifest_types_read_them() {
         let is_action = records::ACTIONS.iter().any(|one| one.name == shape.name)
             && record.around.0.starts_with("actions");
         // A variable with only a value is that string and has no table.
-        let has_value = shape.name != VARIABLE.name;
+        let has_value = !shape.is_variable();
         let positional = || shape.positional.iter().filter(|_| has_value);
 
         let expected = expected(&record.record("nope = 1", ""));
@@ -845,7 +845,7 @@ fn a_bad_value_is_refused_in_the_native_formats_own_terms() {
             }
             check(&positional[..position]);
         }
-        let is_alternative = [VARIABLE.name, CASE.name].contains(&shape.name);
+        let is_alternative = shape.takes_command();
         for field in shape.attributes() {
             let keys = [field.name.to_owned(), format!("{}.nope", field.name)];
             let inner = field.fields.iter();

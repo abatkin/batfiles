@@ -37,14 +37,19 @@ pub struct RecordType {
     pub block: Option<&'static str>,
 }
 
-/// What a record starts with, after any label.
+/// What a record is. The first two start with their type, after any label, and any other with its
+/// first value, since where it is says what it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordKind {
-    /// The type of a manifest's record.
+    /// An action or a remote.
     Typed,
-    /// The first value of a manifest's record, whose section says what it is.
-    Untyped,
-    /// The first value of an entry of a clone list.
+    /// One that `[default-disabled]` lists.
+    Candidate,
+    Forge,
+    Variable,
+    /// One of the cases of a variable.
+    Case,
+    /// An entry of a clone list.
     CloneList,
 }
 
@@ -57,7 +62,27 @@ impl RecordType {
     /// Whether a record like this writes `name` as its type. For any other, `name` is only what an
     /// error calls it.
     pub fn writes_type(&self) -> bool {
-        self.kind == RecordKind::Typed
+        matches!(self.kind, RecordKind::Typed | RecordKind::Candidate)
+    }
+
+    /// Whether this is what `[default-disabled]` lists. One with only an `id` is that string.
+    pub(crate) fn is_candidate(&self) -> bool {
+        self.kind == RecordKind::Candidate
+    }
+
+    /// Whether this is a variable. One with only a value is that string, and not a table.
+    pub fn is_variable(&self) -> bool {
+        self.kind == RecordKind::Variable
+    }
+
+    /// Whether this is one of the cases of a variable.
+    pub(crate) fn is_case(&self) -> bool {
+        self.kind == RecordKind::Case
+    }
+
+    /// Whether a record like this can have a `command` in place of its value.
+    pub fn takes_command(&self) -> bool {
+        self.is_variable() || self.is_case()
     }
 
     /// The fields written as `key=value`, in any order.
@@ -381,7 +406,7 @@ pub const REMOTES: &[RecordType] = &[
 
 /// A `[forges]` record.
 pub const FORGE: RecordType = RecordType {
-    kind: RecordKind::Untyped,
+    kind: RecordKind::Forge,
     name: "a forge",
     positional: &[literal("origin"), literal("api")],
     attributes: &[&[literal("credentials")]],
@@ -390,7 +415,7 @@ pub const FORGE: RecordType = RecordType {
 
 /// A `[vars]` record. One with only a value is that string, and not a table.
 pub const VARIABLE: RecordType = RecordType {
-    kind: RecordKind::Untyped,
+    kind: RecordKind::Variable,
     name: "a variable",
     positional: &[template("value")],
     attributes: &[CAPTURE],
@@ -399,7 +424,7 @@ pub const VARIABLE: RecordType = RecordType {
 
 /// One line of a variable's block.
 pub const CASE: RecordType = RecordType {
-    kind: RecordKind::Untyped,
+    kind: RecordKind::Case,
     name: "a case",
     positional: &[template("value")],
     attributes: &[&[literal("when")], CAPTURE],
@@ -424,7 +449,7 @@ pub const CANDIDATES: &[(&str, RecordType)] = &[
 
 const fn candidate(name: &'static str) -> RecordType {
     RecordType {
-        kind: RecordKind::Typed,
+        kind: RecordKind::Candidate,
         name,
         positional: ADDRESS,
         attributes: &[GATE],

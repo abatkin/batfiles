@@ -187,7 +187,7 @@ fn wrong_value(
     expected: &str,
 ) -> String {
     if let [] | ["value"] = keys {
-        return match shape.name == records::VARIABLE.name || shape.name == records::CASE.name {
+        return match shape.takes_command() {
             true => format!("{} holds one string; a list goes in `[data]`", shape.name),
             false => format!("`{}` takes one address", shape.name),
         };

@@ -187,7 +187,6 @@ fn record(
     path: &FieldPath,
     width: usize,
 ) -> Result<Record, WriteError> {
-    let is_candidate = CANDIDATES.iter().any(|(_, one)| one.name == shape.name);
     let mut written = Record {
         label: label.map(|label| self::label(label, path)).transpose()?,
         type_name: shape.writes_type().then_some(shape.name),
@@ -199,7 +198,7 @@ fn record(
     };
     let Content::Table(table) = &record.content else {
         let first = shape.positional.first();
-        let Some(field) = first.filter(|_| is_candidate || shape.name == VARIABLE.name) else {
+        let Some(field) = first.filter(|_| shape.is_candidate() || shape.is_variable()) else {
             return Err(unwritable(path, &record.content));
         };
         written.positional.push(Word {
@@ -210,7 +209,7 @@ fn record(
         return Ok(written);
     };
     // One that is only an ID is read as that ID, and this is not one that can be.
-    if is_candidate
+    if shape.is_candidate()
         && let [Entry { key, value, .. }] = table.entries.as_slice()
         && key == "id"
     {
@@ -218,9 +217,7 @@ fn record(
     }
     written.closing = notes(&table.closing);
     for (index, field) in shape.positional.iter().enumerate() {
-        // The only values that can be left out have a command in their place.
-        let is_alternative = field.name == "value";
-        if table.get(field.name).is_none() && !is_alternative {
+        if table.get(field.name).is_none() && !shape.takes_command() {
             return Err(WriteError::new(
                 path,
                 format!(
@@ -240,9 +237,9 @@ fn record(
                 Content::String(id) => written.label = Some(self::label(id, &path)?),
                 content => return Err(unwritable(&path, content)),
             },
-            ("type", None) if shape.writes_type() && !is_candidate => {}
+            ("type", None) if shape.writes_type() && !shape.is_candidate() => {}
             // A variable that is a table is never only a value.
-            (_, Some(field)) if shape.name != VARIABLE.name => written.positional.push(Word {
+            (_, Some(field)) if !shape.is_variable() => written.positional.push(Word {
                 key: String::new(),
                 node: word(&value.content, field.kind, Place::Position, &path)?,
                 comments: Comments::default(),
@@ -254,7 +251,7 @@ fn record(
         }
     }
     if let (Some(name), None) = (shape.block, &written.block)
-        && shape.name != VARIABLE.name
+        && !shape.is_variable()
     {
         let message = format!("`{name}` is missing, which the native format writes as a block");
         return Err(WriteError::new(path, message));
@@ -266,7 +263,7 @@ fn record(
                 "the native format cannot write this without a value",
             ));
         }
-        if shape.name == CASE.name && table.get("command").is_none() {
+        if shape.is_case() && table.get("command").is_none() {
             return Err(WriteError::new(
                 path,
                 "a case that the native format can write has a value or a `command`",
