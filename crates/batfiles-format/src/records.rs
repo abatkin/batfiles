@@ -10,15 +10,34 @@ use crate::path::{FieldPath, Step};
 /// The section that holds plain TOML, which a document keeps as text.
 pub(crate) const DATA: &str = "data";
 
-/// Every section of a manifest.
-pub const SECTIONS: [&str; 6] = [
-    "remotes",
-    "forges",
-    "actions",
-    "vars",
-    DATA,
-    "default-disabled",
+/// The records a manifest section holds, or its plain TOML data.
+#[derive(Clone, Copy)]
+pub(crate) enum Section {
+    Named(&'static [RecordType]),
+    List(&'static [RecordType]),
+    Data,
+}
+
+const SECTIONS: &[(&str, Section)] = &[
+    ("remotes", Section::Named(REMOTES)),
+    ("forges", Section::Named(&[FORGE])),
+    ("actions", Section::List(ACTIONS)),
+    ("vars", Section::Named(&[VARIABLE])),
+    (DATA, Section::Data),
+    ("default-disabled", Section::List(CANDIDATES)),
 ];
+
+/// The section names in the order used in diagnostics.
+pub fn section_names() -> impl Iterator<Item = &'static str> {
+    SECTIONS.iter().map(|&(name, _)| name)
+}
+
+pub(crate) fn section(name: &str) -> Option<Section> {
+    SECTIONS
+        .iter()
+        .find(|(key, _)| *key == name)
+        .map(|&(_, section)| section)
+}
 
 /// The section that holds the entries of a clone list, which writes no header for it.
 pub const ENTRIES: &str = "entries";
@@ -79,24 +98,6 @@ impl RecordType {
     }
 }
 
-/// Whether the records of `section` are a list. Those of any other have names, and are a table.
-pub(crate) fn is_list(section: &str) -> bool {
-    ["actions", "default-disabled", ENTRIES].contains(&section)
-}
-
-/// What a record of `section` can be. None if it has no records.
-pub(crate) fn section_types(section: &str) -> Option<&'static [RecordType]> {
-    match section {
-        "actions" => Some(ACTIONS),
-        "remotes" => Some(REMOTES),
-        "default-disabled" => Some(CANDIDATES),
-        "forges" => Some(std::slice::from_ref(&FORGE)),
-        "vars" => Some(std::slice::from_ref(&VARIABLE)),
-        ENTRIES => Some(std::slice::from_ref(&ENTRY)),
-        _ => None,
-    }
-}
-
 /// Which of `types` describes `record`: the one that is its `type`, or the only one there is.
 pub(crate) fn shape_of(
     types: &'static [RecordType],
@@ -120,7 +121,13 @@ pub fn record_at(document: &Document, path: &FieldPath) -> Option<(usize, &'stat
     let [Step::Key(section), _, inside @ ..] = steps else {
         return None;
     };
-    let types = section_types(section)?;
+    let types = match section.as_str() {
+        ENTRIES => std::slice::from_ref(&ENTRY),
+        name => match self::section(name)? {
+            Section::Named(types) | Section::List(types) => types,
+            Section::Data => return None,
+        },
+    };
     if let [Step::Key(cases), Step::Index(_), ..] = inside
         && section == "vars"
         && VARIABLE.block == Some(cases)

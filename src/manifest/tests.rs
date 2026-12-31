@@ -8,16 +8,6 @@ use super::*;
 mod records;
 mod rewriting;
 
-/// The path spelled `a.b.0.c`, where a number is an index.
-fn path(written: &str) -> FieldPath {
-    written
-        .split('.')
-        .fold(FieldPath::default(), |path, step| match step.parse() {
-            Ok(index) => path.index(index),
-            Err(_) => path.key(step),
-        })
-}
-
 fn document(text: &str) -> Document {
     Document::from_manifest(text)
         .unwrap_or_else(|error| panic!("{} at {:?}\n{text}", error.message, error.span))
@@ -78,21 +68,11 @@ editor: edit-config
 "##;
 
 #[test]
-fn an_edited_document_is_built_and_written_alike_and_keeps_its_comments() {
-    let mut document = document(TWO_ACTIONS);
-    let before = built(&document);
-    assert_eq!(before.matches("${work}").count(), 1, "{before}");
-
-    let template = document
-        .get_mut(&path("actions.1.values.1.template"))
-        .expect("the template");
-    template.content = Content::String("${work} again".to_owned());
-
+fn a_document_is_built_and_written_alike_and_keeps_its_comments() {
+    let document = document(TWO_ACTIONS);
     let written = write(&document);
     let read = self::document(&written);
-    let after = built(&document);
-    assert_eq!(after, before.replace("${work}", "${work} again"));
-    assert_eq!(built(&read), after);
+    assert_eq!(built(&read), built(&document));
 
     assert_eq!(
         written,
@@ -117,7 +97,7 @@ tools: run [
 editor: edit-config ~/.config/editor.json trigger.after=tools {
   theme = "dark"
   # who I am
-  name = "${work} again" # a template
+  name = "${work}" # a template
 }
 # the end
 "##
@@ -227,6 +207,14 @@ fn a_bad_action_field_is_located_at_its_value() {
         ("- ▶ran a", "`ran`"),
         ("▶two:", "type"),
         ("▷two: run a\n▶two: run b", "`two`"),
+        (
+            "two: run a trigger.after=▶two\ntwo: run b",
+            "the action itself",
+        ),
+        (
+            "▷two: run a\nmiddle: run b trigger.after=two\n▶two: run c",
+            "action 4 repeats",
+        ),
     ] {
         action_refused(record, message);
     }
@@ -395,7 +383,9 @@ fn a_literal_placeholder_in_a_template_is_the_text_it_was_written_as() {
     ] {
         let manifest =
             Manifest::parse(&format!("[vars]\na: {written}\n"), ReadAs::Leaf).expect(written);
-        let [VarSpec::Static(value)] = &manifest.vars.values().collect::<Vec<_>>()[..] else {
+        let [VarSpec::Single(vars::VarPayload::Value(value))] =
+            &manifest.vars.values().collect::<Vec<_>>()[..]
+        else {
             panic!("{written} is not a static value");
         };
         assert_eq!(value.literal(), literal, "{written}");

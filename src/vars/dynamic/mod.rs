@@ -31,7 +31,7 @@ use crate::manifest::item::ItemId;
 use crate::manifest::remote::Tree;
 use crate::manifest::template::{EnvAccess, TemplateString};
 use crate::manifest::trigger::RunCommand;
-use crate::manifest::vars::{CasePayload, CommandSpec, DynamicVarSpec, VarSpec};
+use crate::manifest::vars::{CommandSpec, DynamicVarSpec, VarPayload, VarSpec};
 use crate::output::Reporter;
 use crate::vars::cases::{Case, CaseDeclaration, Payload};
 use crate::vars::name::VarName;
@@ -266,8 +266,8 @@ impl DynamicVarResolver {
                     resolver: Rc::clone(self),
                 };
                 let value = match spec {
-                    VarSpec::Static(value) => VarValue::written(value),
-                    VarSpec::Dynamic(spec) => {
+                    VarSpec::Single(VarPayload::Value(value)) => VarValue::written(value),
+                    VarSpec::Single(VarPayload::Dynamic(spec)) => {
                         if refused.is_some() {
                             unrun.push(format!("`{name}`"));
                             return None;
@@ -280,8 +280,8 @@ impl DynamicVarResolver {
                             .map(|case| Case {
                                 when: case.when.clone(),
                                 payload: match &case.payload {
-                                    CasePayload::Value(value) => Payload::Value(value.clone()),
-                                    CasePayload::Dynamic(spec) => match &refused {
+                                    VarPayload::Value(value) => Payload::Value(value.clone()),
+                                    VarPayload::Dynamic(spec) => match &refused {
                                         Some(remote) => Payload::Refused {
                                             declaration: declaration(spec),
                                             remote: remote.clone(),

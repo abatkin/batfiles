@@ -251,8 +251,7 @@ pub(super) fn without_braces(expression: &str) -> String {
 }
 
 /// What ends an error in an interpolation: advice for who writes a manifest.
-pub(super) const HOW_TO_QUOTE: &str =
-    "; for text that is not an expression, use single quotes or `$${`";
+const HOW_TO_QUOTE: &str = "; for text that is not an expression, use single quotes or `$${`";
 
 fn malformed(error: &ExpressionError, start: usize) -> SyntaxError {
     let span = error

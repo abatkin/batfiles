@@ -40,8 +40,15 @@ const MAX_TOML_KEY_PARTS: usize = 79;
 impl Document {
     /// This manifest as text, wrapped where it can be to `width` columns. Writing what that text is
     /// read as gives the same text. Any manifest that was read can be written, one that validation
-    /// refuses included. The error is for one that was edited to hold what the syntax cannot say.
+    /// refuses included. Clone lists and `data.toml` documents cannot be written as manifests.
     pub fn write(&self, width: usize) -> Result<String, WriteError> {
+        if !self.is_manifest {
+            let mut path = FieldPath::default();
+            if let Some(entry) = self.sections.entries.first() {
+                path = path.key(&entry.key);
+            }
+            return Err(WriteError::new(&path, "only a manifest can be written"));
+        }
         manifest::write(self, width)
     }
 

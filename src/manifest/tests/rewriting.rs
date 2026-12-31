@@ -192,7 +192,7 @@ fn lines_of(document: &Document) -> Vec<String> {
         }
     }
     let mut lines = Vec::new();
-    table(&mut lines, &document.sections);
+    table(&mut lines, document.sections());
     lines.sort();
     lines
 }
@@ -310,42 +310,29 @@ fn unindented(expression: &str) -> String {
     kept
 }
 
-/// `document` with each `edit-config` expression [`unindented`], since a manifest keeps one as it is
-/// written.
-fn with_expressions_unindented(mut document: Document) -> Document {
-    let actions = match document.sections.get_mut("actions") {
-        Some(Value {
-            content: Content::List(actions),
-            ..
-        }) => &mut actions.items,
-        _ => return document,
-    };
-    for action in actions {
-        let Content::Table(action) = &mut action.content else {
+/// What the manifest declares, ignoring only indentation in `edit-config` expressions.
+fn unindented_declaration(document: &Document) -> Option<String> {
+    let mut fields: ManifestFields = document.read().ok()?;
+    for action in &mut fields.actions {
+        let Action::EditConfig(action) = action else {
             continue;
         };
-        let Some(Content::List(values)) = action.get_mut("values").map(|value| &mut value.content)
-        else {
-            continue;
-        };
-        for value in &mut values.items {
-            if let Content::Table(value) = &mut value.content
-                && let Some(expression) = value.get_mut("expression")
-                && let Content::String(expression) = &mut expression.content
-            {
-                *expression = unindented(expression);
+        for assignment in &mut action.values {
+            if let assignment::AssignmentSource::Expression(expression) = &mut assignment.source {
+                *expression = unindented(expression.source()).into();
             }
         }
     }
-    document
+    let manifest = Manifest::from_fields(fields, ReadAs::Leaf).ok()?;
+    Some(format!("{manifest:#?}"))
 }
 
 #[test]
 fn only_the_indentation_of_an_expression_is_ignored() {
     let shown = |argument: &str, expression: &str| {
-        built(&with_expressions_unindented(document(&format!(
+        unindented_declaration(&document(&format!(
             "[actions]\n- run [a, {argument}]\n- edit-config ~/a.json {{\n  b = ${{{expression}}}\n}}\n"
-        ))))
+        ))).expect("valid manifest")
     };
     // Building a manifest refuses an expression that does not parse.
     for (one, other) in [
@@ -385,7 +372,7 @@ fn a_line_with_the_wrong_indentation_is_refused_or_means_the_same() {
         .chain([INDENTED.to_owned()]);
     let mut refused = 0;
     for text in manifests {
-        let expected = built(&with_expressions_unindented(document(&text)));
+        let expected = unindented_declaration(&document(&text)).expect("valid fixture");
         let lines: Vec<&str> = text.lines().collect();
         for (index, line) in lines.iter().enumerate() {
             for indent in ["", " ", "  ", "   ", "    ", "      ", "\t"] {
@@ -395,7 +382,7 @@ fn a_line_with_the_wrong_indentation_is_refused_or_means_the_same() {
                 let changed = changed.join("\n");
                 let read = Document::from_manifest(&changed)
                     .ok()
-                    .and_then(|document| declared(&with_expressions_unindented(document)));
+                    .and_then(|document| unindented_declaration(&document));
                 match read {
                     Some(read) => assert!(
                         read == expected,

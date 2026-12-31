@@ -15,10 +15,8 @@ use crate::vars::name::VarName;
 /// A static string, dynamic-variable declaration, or list of cases from `[vars]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VarSpec {
-    /// A value written in the manifest: a template, evaluated when the variable is first read.
-    Static(TemplateString),
-    /// A value captured by running a command.
-    Dynamic(DynamicVarSpec),
+    /// A template or command with no guard.
+    Single(VarPayload),
     /// The value of the first case whose guard holds. Never empty, and only the last case may
     /// lack a guard.
     Cases(Vec<CaseSpec>),
@@ -30,15 +28,15 @@ pub(crate) enum VarSpec {
 pub(crate) struct CaseSpec {
     /// The guard; a case without one always matches.
     pub when: Option<Condition>,
-    pub payload: CasePayload,
+    pub payload: VarPayload,
 }
 
-/// What a chosen case makes its variable.
+/// The source of a variable, declared directly or in a case.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CasePayload {
-    /// A template, as a static `[vars]` value is.
+pub(crate) enum VarPayload {
+    /// A template evaluated when the variable is first read.
     Value(TemplateString),
-    /// A command, as a dynamic declaration is.
+    /// A command that captures the value.
     Dynamic(DynamicVarSpec),
 }
 
@@ -96,10 +94,6 @@ impl VarFields {
     /// The declaration of the variable `name`: a static value, a list of cases, or a dynamic
     /// declaration.
     pub fn into_spec(self, name: &VarName) -> Result<VarSpec, ManifestError> {
-        // The syntax lets a variable with a value have nothing else.
-        if let Some(value) = self.value {
-            return Ok(VarSpec::Static(value));
-        }
         let record = DeclarationName::Var(name.clone());
         let dynamic = DynamicFields {
             command: self.command,
@@ -108,7 +102,9 @@ impl VarFields {
             cache: self.cache,
         };
         let Some(cases) = self.cases else {
-            return dynamic.into_spec(record).map(VarSpec::Dynamic);
+            return dynamic
+                .into_payload(self.value, record)
+                .map(VarSpec::Single);
         };
         let path = record.path();
         if let Some(field) = dynamic.first_present() {
@@ -149,20 +145,9 @@ impl CaseFields {
             command_timeout: self.command_timeout,
             cache: self.cache,
         };
-        let payload = match self.value {
-            Some(value) => {
-                if let Some(field) = dynamic.first_present() {
-                    let path = record.path();
-                    return Err(ManifestErrorKind::FieldBesideValue { record, field }
-                        .between_fields(["value", field].map(|field| path.clone().key(field))));
-                }
-                CasePayload::Value(value)
-            }
-            None => CasePayload::Dynamic(dynamic.into_spec(record)?),
-        };
         Ok(CaseSpec {
             when: self.when,
-            payload,
+            payload: dynamic.into_payload(self.value, record)?,
         })
     }
 }
@@ -180,8 +165,20 @@ impl DynamicFields {
         .find_map(|(field, present)| present.then_some(field))
     }
 
-    /// The declaration of `record`, refusing one with no `command` or a zero `command-timeout`.
-    fn into_spec(self, record: DeclarationName) -> Result<DynamicVarSpec, ManifestError> {
+    /// A value stands alone. Otherwise a command is required.
+    fn into_payload(
+        self,
+        value: Option<TemplateString>,
+        record: DeclarationName,
+    ) -> Result<VarPayload, ManifestError> {
+        if let Some(value) = value {
+            if let Some(field) = self.first_present() {
+                let path = record.path();
+                return Err(ManifestErrorKind::FieldBesideValue { record, field }
+                    .between_fields(["value", field].map(|field| path.clone().key(field))));
+            }
+            return Ok(VarPayload::Value(value));
+        }
         let path = record.path();
         let Some(command) = self.command else {
             return Err(ManifestErrorKind::VariableUnsourced { record }.at(path));
@@ -194,12 +191,12 @@ impl DynamicFields {
                 ManifestErrorKind::CaptureTimeoutZero { record }.at(path.key("command-timeout"))
             );
         }
-        Ok(DynamicVarSpec {
+        Ok(VarPayload::Dynamic(DynamicVarSpec {
             command,
             capture: self.capture.unwrap_or_default(),
             command_timeout: self.command_timeout,
             cache: self.cache,
-        })
+        }))
     }
 }
 
@@ -261,11 +258,11 @@ has_op: command="command -v op >/dev/null"
 
         assert_eq!(
             var(&vars, "work"),
-            &VarSpec::Static(TemplateString::from("false".to_owned()))
+            &VarSpec::Single(VarPayload::Value(template("false")))
         );
         assert_eq!(
             var(&vars, "email"),
-            &VarSpec::Dynamic(DynamicVarSpec {
+            &VarSpec::Single(VarPayload::Dynamic(DynamicVarSpec {
                 command: RunCommand::Args(
                     ["git", "config", "user.email"]
                         .map(|part| TemplateString::from(part.to_owned()))
@@ -274,18 +271,18 @@ has_op: command="command -v op >/dev/null"
                 capture: CaptureMode::Stdout,
                 command_timeout: None,
                 cache: Some(duration("24h")),
-            })
+            }))
         );
         assert_eq!(
             var(&vars, "has_op"),
-            &VarSpec::Dynamic(DynamicVarSpec {
+            &VarSpec::Single(VarPayload::Dynamic(DynamicVarSpec {
                 command: RunCommand::Shell(TemplateString::from(
                     "command -v op >/dev/null".to_owned()
                 )),
                 capture: CaptureMode::Status,
                 command_timeout: Some(duration("5s")),
                 cache: None,
-            })
+            }))
         );
     }
 
@@ -331,7 +328,7 @@ vault: command="op vault get ${vault}" capture=status
         )
         .expect("templated fields");
         let variables = |name: &str| -> Vec<String> {
-            let VarSpec::Dynamic(spec) = var(&vars, name) else {
+            let VarSpec::Single(VarPayload::Dynamic(spec)) = var(&vars, name) else {
                 panic!("not a command declaration");
             };
             spec.command
@@ -409,7 +406,7 @@ email: {
             &VarSpec::Cases(vec![
                 CaseSpec {
                     when: condition("work && facts.os == 'macos'"),
-                    payload: CasePayload::Dynamic(DynamicVarSpec {
+                    payload: VarPayload::Dynamic(DynamicVarSpec {
                         command: RunCommand::Args(vec![
                             template("corp-profile"),
                             template("email")
@@ -421,7 +418,7 @@ email: {
                 },
                 CaseSpec {
                     when: condition("work"),
-                    payload: CasePayload::Dynamic(DynamicVarSpec {
+                    payload: VarPayload::Dynamic(DynamicVarSpec {
                         command: RunCommand::Shell(template("work-email")),
                         capture: CaptureMode::Stdout,
                         command_timeout: Some(duration("2s")),
@@ -430,7 +427,7 @@ email: {
                 },
                 CaseSpec {
                     when: None,
-                    payload: CasePayload::Value(template("me@${domain}")),
+                    payload: VarPayload::Value(template("me@${domain}")),
                 },
             ])
         );

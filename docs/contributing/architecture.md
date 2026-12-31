@@ -122,27 +122,25 @@ policy differs from seeds.
 | `crates/batfiles-format` | Manifest text, the document it is read into, how each record type is written, and the writer of a document as text. Also the text of clone lists and `data.toml`, and the nesting guard for TOML that `toml_edit` parses. It takes text from its caller, touches no files, and prints nothing. |
 
 `batfiles-format` reads the text of a leaf or included manifest into a
-`Document`: its sections, records, and fields in the order they were written,
-each with its typed value, its comments and blank lines, and its place in the
-text. A document knows nothing of what batfiles accepts, so it holds any manifest
-that parses, including one that validation refuses. `[data]` also keeps its
-original text, and cannot be edited. `data.toml` is read into a document too, in
-which every top-level key is data. So is a clone list, whose entries are records
-with no section header or type.
+read-only `Document`. It keeps sections, records, and fields in source order,
+each with its typed value and place in the text. Comments and blank lines stay
+with their values, except in `[data]`, which keeps its original text. A
+`data.toml` document holds only data and omits comments. A clone list has one
+section of entries with no section header or type.
 
 A record gives its required fields without their names, and what quotes mean in a
-value depends on its field, so the reader has to know each record type. `records.rs` describes them: the fields that have a position, in
-order, the attributes, and which are booleans, templates, or tables. A new field
-or type goes there as well as in the manifest types, and a test beside those
-types fails until the two agree. The reader applies quotes and escapes, and hands on each template as its text. It
+value depends on its field. `records.rs` describes each section, its record
+types, their positional fields and attributes, and how to read each value.
+A new field or type goes there as well as in the manifest types, and a test
+beside those types fails until the two agree. The reader applies quotes and
+escapes, and hands on each template as its text. It
 parses every interpolation for its end and its errors, but evaluates nothing.
 
-`Document::write` writes a document as text, for a width that it wraps to where
-it can, taking positions and quoting rules from `records.rs`. Text that is
-written, read, and written again does not change. Every manifest that was read
-can be written, including one that validation refuses. A `WriteError` names a
-field that was edited to hold what the syntax cannot say, or that [nests
-deeper](../variables.md#nesting-limit) than the reader allows.
+`Document::write` writes only parsed manifests, including those that validation
+refuses. It uses the record descriptions to quote values and wraps to the
+requested width where it can. Text that is written, read, and written again
+does not change. A `WriteError` locates a failure to represent a value within
+the [nesting limit](../variables.md#nesting-limit) or other syntax rules.
 `Document::says_the_same_as` compares two documents without their places and
 comments, and `Document::comments` lists the comments for a comparison of their
 own. A caller checks a rewrite with these, so `write/same.rs` reads both

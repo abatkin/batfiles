@@ -203,7 +203,9 @@ impl<'de> Deserializer<'de> for ValueReader<'de> {
         visitor: V,
     ) -> Result<V::Value, ReadError> {
         match &self.0.content {
-            Content::String(text) => visitor.visit_enum(Named(text)),
+            Content::String(text) => {
+                visitor.visit_enum(BorrowedStrDeserializer::<ReadError>::new(text))
+            }
             Content::Table(table) => visitor.visit_enum(Tagged { table, variants }),
             _ => Err(ReadError::of(
                 Problem::WrongValue("a string".to_owned()),
@@ -312,52 +314,6 @@ impl<'de> MapAccess<'de> for Fields<'de> {
             .take()
             .ok_or_else(|| de::Error::custom("a value was read before its key"))?;
         read_value(seed, &entry.value, Step::Key(entry.key.clone()))
-    }
-}
-
-/// A string read as an enum, which can only be a variant with no content.
-struct Named<'de>(&'de str);
-
-impl Named<'_> {
-    fn refused(&self) -> ReadError {
-        let expected = format!("a table with a `{TAG}` field");
-        de::Error::invalid_type(Unexpected::Str(self.0), &expected.as_str())
-    }
-}
-
-impl<'de> EnumAccess<'de> for Named<'de> {
-    type Error = ReadError;
-    type Variant = Self;
-
-    fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Result<(V::Value, Self), ReadError> {
-        Ok((
-            seed.deserialize(BorrowedStrDeserializer::new(self.0))?,
-            self,
-        ))
-    }
-}
-
-impl<'de> VariantAccess<'de> for Named<'de> {
-    type Error = ReadError;
-
-    fn unit_variant(self) -> Result<(), ReadError> {
-        Ok(())
-    }
-
-    fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, _: T) -> Result<T::Value, ReadError> {
-        Err(self.refused())
-    }
-
-    fn tuple_variant<V: Visitor<'de>>(self, _: usize, _: V) -> Result<V::Value, ReadError> {
-        Err(self.refused())
-    }
-
-    fn struct_variant<V: Visitor<'de>>(
-        self,
-        _: &'static [&'static str],
-        _: V,
-    ) -> Result<V::Value, ReadError> {
-        Err(self.refused())
     }
 }
 

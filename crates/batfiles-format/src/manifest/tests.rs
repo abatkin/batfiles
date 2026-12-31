@@ -68,7 +68,7 @@ fn path(written: &str) -> FieldPath {
 /// The value at `written` in the document `text` holds.
 fn at(text: &str, written: &str) -> Value {
     read_manifest(text)
-        .get_mut(&path(written))
+        .get(&path(written))
         .unwrap_or_else(|| panic!("nothing at {written}\n{text}"))
         .clone()
 }
@@ -987,8 +987,8 @@ fn a_dash_and_the_space_after_it_mean_nothing() {
 
 #[test]
 fn a_clone_list_keeps_its_comments_and_blank_lines() {
-    let mut document = clone_list("# top\n\na: b # beside\n  # own\n\n# end\n");
-    let entry = document.get_mut(&path("entries.0")).expect("an entry");
+    let document = clone_list("# top\n\na: b # beside\n  # own\n\n# end\n");
+    let entry = document.get(&path("entries.0")).expect("an entry");
     assert_eq!(entry.comments.above, [comment("# top"), Line::Blank]);
     assert_eq!(entry.comments.beside.as_deref(), Some("# beside"));
     let table = entry.content.as_table().expect("a table");

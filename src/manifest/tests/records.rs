@@ -145,7 +145,11 @@ fn described() -> Vec<Described> {
 
 #[test]
 fn records_are_described_as_the_manifest_types_read_them() {
-    assert_same(expected("nope = 1"), records::SECTIONS.to_vec(), "sections");
+    assert_same(
+        expected("nope = 1"),
+        records::section_names().collect(),
+        "sections",
+    );
     for (text, types) in [
         ("actions = [{ type = 'nope' }]", records::ACTIONS),
         ("remotes.a = { type = 'nope' }", records::REMOTES),

@@ -1,7 +1,6 @@
 mod generated;
 
 use super::*;
-use crate::document::{Content, List, Table, Value};
 use crate::manifest::tests::content;
 
 #[track_caller]
@@ -592,152 +591,24 @@ fn a_key_has_as_many_parts_as_are_read() {
 }
 
 #[test]
-fn an_edited_document_keeps_its_comments_and_everything_else() {
-    let text = "[vars]\nwork: false # mine\n\n[actions]\n# tools\n\
-                tools: run [a, b] # first\n  # when\n  when=work\n";
-    let mut document = read(text);
-    document
-        .get_mut(&path("actions.0.command.1"))
-        .expect("an argument")
-        .content = Content::String("c d".to_owned());
-    assert_eq!(
-        write(&document, 120),
-        text.replace("[a, b]", "[a, \"c d\"]")
-    );
-}
-
-/// An edit can leave what no manifest says, and the error is at the field that has it.
-#[test]
-fn what_no_manifest_can_say_is_an_error() {
-    let text = "[actions]
-run a env.A=b
-edit-config ~/a.json {
-  a = 1
-  b = ${x}
-}
-
-[remotes]
-core: git x
-
-[vars]
-v: {
-  command=x command-timeout=1m
-}
-w: x
-";
-    let string = |text: &str| Content::String(text.to_owned());
-    let list = || Content::List(List::default());
-    let table = || Content::Table(Table::default());
-    for (at, content, error_at, message) in [
-        ("actions.0.type", string("rnu"), None, "not one of them"),
-        (
-            "actions.0.type",
-            Content::Integer(1),
-            None,
-            "not one of them",
-        ),
-        (
-            "actions.0.command",
-            string("echo ${broken"),
-            None,
-            "unclosed interpolation, expected '}'",
-        ),
-        ("actions.0.command", table(), None, "a table"),
-        (
-            "actions.0.env.A",
-            string("${1 +}"),
-            None,
-            "expected an expression",
-        ),
-        ("actions.0.env.A", Content::Integer(1), None, "a number"),
-        ("actions.0", list(), None, "a list"),
-        ("actions", table(), None, "a table"),
-        ("actions.1.dest", list(), Some(""), ""),
-        ("actions.1.values", table(), None, "a table"),
-        ("actions.1.values.0", table(), None, "an assignment has"),
-        (
-            "actions.1.values.0.path",
-            list(),
-            Some("actions.1.values.0"),
-            "an assignment has",
-        ),
-        ("actions.1.values.0.value", string("\0"), Some(""), ""),
-        (
-            "actions.1.values.1.expression",
-            string("1 // } x"),
-            None,
-            "",
-        ),
-        ("actions.1.values.1.expression", string("a\u{1b}"), None, ""),
-        ("remotes", list(), None, "a list"),
-        ("remotes.core.type", string("gti"), None, "not one of them"),
-        ("vars.v.cases.0", table(), None, "cannot have these fields"),
-        ("vars.w", table(), None, "cannot have these fields"),
-        ("vars.w.value", Content::Boolean(true), None, "`true`"),
-    ] {
-        let mut document = read(text);
-        document.get_mut(&path(at)).expect(at).content = content;
-        let error_at = error_at.unwrap_or(at);
-        match document.write(120) {
-            Ok(written) => {
-                assert!(error_at.is_empty(), "{at}\n{written}");
-                assert!(read(&written).says_the_same_as(&document), "{at}");
-            }
-            Err(error) => {
-                assert_eq!(error.path, path(error_at), "{error:?}");
-                assert!(error.message.contains(message), "{error:?}");
-                // The advice on quotes is for who wrote the text.
-                assert!(!error.message.contains("single quotes"), "{error:?}");
-            }
-        }
-    }
-    let mut document = read(text);
-    let mut unknown = document.sections.entries[0].clone();
-    unknown.key = "nope".to_owned();
-    document.sections.entries.push(unknown);
-    let error = document.write(120).expect_err("an unknown section");
-    assert_eq!(error.path, path("nope"));
-
-    // `[data]` under a name that is another section's, or no section's.
-    for name in ["vars", "nope"] {
-        let mut document = read("[data]\na = 1\n");
-        document.sections.entries[0].key = name.to_owned();
-        let error = document.write(120).expect_err("data by another name");
-        assert_eq!(error.path, path(name));
-    }
-
-    // A clone list's one section is not a manifest's.
+fn only_a_manifest_can_be_written() {
     let entries = Document::from_clone_list("https://example.org/x.git\n", |_| true);
     let error = entries.expect("a clone list").write(120);
     assert_eq!(error.expect_err("a clone list").path, path("entries"));
 
-    // Only an action has an `id` for a label.
-    let mut document = read("[vars]\nv: {\n  abc when=x\n}\n");
-    let Some(Value {
-        content: Content::Table(case),
-        ..
-    }) = document.get_mut(&path("vars.v.cases.0"))
-    else {
-        panic!("a case");
-    };
-    let when = case.entries.iter_mut().find(|entry| entry.key == "when");
-    when.expect("a condition").key = "id".to_owned();
-    let error = document.write(120).expect_err("a case with an ID");
-    assert_eq!(error.path, path("vars.v.cases.0.id"));
+    for text in [
+        "",
+        "actions = []",
+        "vars.v.cases = [{value = 'abc', id = 'x'}]",
+    ] {
+        let data = Document::from_data_toml(text).expect("valid TOML");
+        assert!(data.write(120).is_err(), "{text}");
+    }
+}
 
-    // Two sources, of which an assignment has one.
-    let mut document = read(text);
-    let assignment = document.get_mut(&path("actions.1.values.0"));
-    let Some(Value {
-        content: Content::Table(assignment),
-        ..
-    }) = assignment
-    else {
-        panic!("an assignment");
-    };
-    let mut second = assignment.entries[1].clone();
-    second.key = "template".to_owned();
-    assignment.entries.push(second);
-    let error = document.write(120).expect_err("two sources");
-    assert_eq!(error.path, path("actions.1.values.0"));
+#[test]
+fn a_case_cannot_have_an_action_label() {
+    let text = "[vars]\nv: {\n  abc id=x\n}\n";
+    let error = Document::from_manifest(text).expect_err("a case with an ID");
+    assert_eq!(&text[error.span], "id=");
 }

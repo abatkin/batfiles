@@ -23,9 +23,8 @@ fn path(written: &str) -> FieldPath {
 
 /// The value at `written` in `document`.
 fn at(document: &Document, written: &str) -> Value {
-    let mut document = document.clone();
     document
-        .get_mut(&path(written))
+        .get(&path(written))
         .unwrap_or_else(|| panic!("nothing at {written}"))
         .clone()
 }
@@ -171,21 +170,11 @@ fn a_field_is_located_by_its_path() {
 }
 
 #[test]
-fn a_nested_field_can_be_edited_and_removed() {
-    let mut document = manifest(MANIFEST);
-    let trigger = document.get_mut(&path("actions.1.trigger")).expect("there");
-    let Content::Table(trigger) = &mut trigger.content else {
-        panic!("a table");
-    };
-    trigger.get_mut("after").expect("there").content = Content::String("c".to_owned());
-    trigger.entries.remove(1);
-    assert_eq!(
-        at(&document, "actions.1.trigger.after").content,
-        Content::String("c".to_owned())
-    );
-    assert_eq!(document.get_mut(&path("actions.1.trigger.every")), None);
-    assert_eq!(document.get_mut(&path("actions.2")), None);
-    assert_eq!(document.get_mut(&FieldPath::default()), None);
+fn a_missing_field_has_no_value() {
+    let document = manifest(MANIFEST);
+    assert_eq!(document.get(&path("actions.1.trigger.missing")), None);
+    assert_eq!(document.get(&path("actions.2")), None);
+    assert_eq!(document.get(&FieldPath::default()), None);
 }
 
 const DATA: &str = r##"[vars]
@@ -209,7 +198,7 @@ all = { x = [1, 2] }
 #[test]
 fn data_keeps_its_own_text() {
     let text = format!("{DATA}\n# about actions\n[actions]\nrun a\n");
-    let mut document = manifest(&text);
+    let document = manifest(&text);
     let section = document.sections.get("data").expect("data");
     assert_eq!(section.comments, Comments::default());
     assert_eq!(keys(&section.content), ["nested", "list", "last"]);
@@ -221,9 +210,17 @@ fn data_keeps_its_own_text() {
 
     let span = document.span(&path("data.last.of.all.x.1"), Part::Value);
     assert_eq!(&text[span], "2");
-    // Editing the values would leave the text behind.
-    assert_eq!(document.get_mut(&path("data")), None);
-    assert_eq!(document.get_mut(&path("data.nested")), None);
+}
+
+#[test]
+fn nested_data_comments_belong_only_to_the_original_text() {
+    let fields = "items = [{\n  # key\n  x = [1, # item\n  ]\n}]\n";
+    let document = manifest(&format!("[data]\n{fields}"));
+    assert_eq!(document.comments(), ["# item", "# key"]);
+    for key in ["data.items.0.x", "data.items.0.x.0"] {
+        assert_eq!(at(&document, key).comments, Comments::default());
+    }
+    assert!(data(fields).comments().is_empty());
 }
 
 #[test]
@@ -286,10 +283,8 @@ fn a_refused_value_is_reported_by_its_path() {
     let error = data("shapes = ['circle']")
         .read::<Shapes>()
         .expect_err("a circle has a radius");
-    assert_eq!(
-        error.to_string(),
-        "invalid type: string \"circle\", expected a table with a `type` field"
-    );
+    assert_eq!(error.path(), &path("shapes.0"));
+    assert_eq!(error.part(), Part::Value);
     for (shape, message, written, part) in [
         (
             "type = 'circle'",

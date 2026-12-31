@@ -228,13 +228,13 @@ impl Manifest {
                 positions.entry(id).or_insert(index + 1);
             }
         }
-        let mut seen: BTreeMap<&ItemId, usize> = BTreeMap::new();
         for (index, action) in self.actions.iter().enumerate() {
             let action_number = index + 1;
             let record = DeclarationName::Action(action_number);
 
             if let Some(id) = action.id()
-                && let Some(first) = seen.insert(id, action_number)
+                && let Some(&first) = positions.get(id)
+                && first != action_number
             {
                 return Err(ManifestErrorKind::DuplicateActionId {
                     id: id.clone(),

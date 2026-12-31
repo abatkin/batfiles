@@ -323,7 +323,7 @@ fn documented_action_types(document: &str) -> Option<Vec<String>> {
 fn declared_action_types(manifest: &str) -> Vec<String> {
     let document = Document::from_manifest(manifest)
         .unwrap_or_else(|error| panic!("{error:?} in the manifest:\n{manifest}"));
-    let actions = document.sections.get("actions");
+    let actions = document.sections().get("actions");
     let actions = actions.and_then(|actions| actions.content.as_list());
     let mut types: Vec<String> = actions
         .into_iter()

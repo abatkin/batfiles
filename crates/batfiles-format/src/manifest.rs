@@ -15,14 +15,14 @@ use toml_parser::lexer::TokenKind;
 use self::text::{KeyPart, Reader};
 use crate::document::{Comments, Content, Data, Document, Entry, Line, List, Table, Value};
 use crate::lines;
-use crate::records::{DATA, ENTRIES, SECTIONS, is_list};
+use crate::records::{self, DATA, ENTRIES, Section};
 use crate::syntax::SyntaxError;
 use crate::toml;
 
 pub(crate) use self::quoted::{OPENER, as_template, literal_of_template};
 pub(crate) use self::record::MAX_KEY_PARTS;
 pub(crate) use self::record::kind_at;
-pub(crate) use self::written::{Place, is_expression, is_label, is_template, is_word};
+pub(crate) use self::written::{Place, is_word};
 
 /// The byte order mark a file may start with.
 pub(crate) const BYTE_ORDER_MARK: &str = "\u{feff}";
@@ -90,7 +90,7 @@ fn other_section(line: &str) -> Option<&str> {
     let name = name.trim();
     let rest = rest.trim();
     let is_header = rest.is_empty() || rest.starts_with('#');
-    (is_header && name != DATA && SECTIONS.contains(&name)).then_some(name)
+    (is_header && name != DATA && records::section(name).is_some()).then_some(name)
 }
 
 impl Reader<'_> {
@@ -101,7 +101,10 @@ impl Reader<'_> {
             let above = self.margin("record or section")?;
             if self.next().is_none() {
                 sections.closing = above;
-                return Ok(Document { sections });
+                return Ok(Document {
+                    sections,
+                    is_manifest: true,
+                });
             }
             if self.next() != Some('[') {
                 match sections.entries.last_mut() {
@@ -152,7 +155,10 @@ impl Reader<'_> {
                     entries: vec![section],
                     closing: above,
                 };
-                return Ok(Document { sections });
+                return Ok(Document {
+                    sections,
+                    is_manifest: false,
+                });
             }
             entries.items.push(self.clone_list_entry(above)?);
         }
@@ -186,7 +192,7 @@ impl Reader<'_> {
         }
         let Some(mut section) = toml::read_part(self.text, span.clone())
             .ok()
-            .and_then(|document| document.sections.entries.into_iter().next())
+            .and_then(|document| document.entries.into_iter().next())
         else {
             return refused(
                 "a section starts with its name in brackets, on a line of its own, such as \
@@ -195,14 +201,14 @@ impl Reader<'_> {
             );
         };
         let name = section.key.as_str();
-        if name == DATA {
-            return Ok(section);
-        }
-        if !SECTIONS.contains(&name) {
+        let Some(kind) = records::section(name) else {
             return refused(format!(
                 "there is no `{name}` section: a manifest has `[{}]`",
-                SECTIONS.join("]`, `[")
+                records::section_names().collect::<Vec<_>>().join("]`, `[")
             ));
+        };
+        if matches!(kind, Section::Data) {
+            return Ok(section);
         }
         let inner = match &section.value.content {
             Content::Table(table) => table.entries.first().map(|entry| entry.key.as_str()),
@@ -216,7 +222,7 @@ impl Reader<'_> {
             ));
         }
         section.value.comments.beside = lines::comment(self.line());
-        if is_list(name) {
+        if matches!(kind, Section::List(_)) {
             section.value.content = Content::List(List::default());
         }
         Ok(section)
@@ -235,9 +241,7 @@ impl Reader<'_> {
         let (parts, _) = reader.key()?;
         let first = parts.into_iter().next()?;
         let is_quoted = self.text[first.span].starts_with(['"', '\'']);
-        SECTIONS
-            .contains(&first.name.as_str())
-            .then_some((first.name, is_quoted))
+        records::section(&first.name).map(|_| (first.name, is_quoted))
     }
 
     /// The section that the header at `at`, the start of a line within `[data]`, starts or was
@@ -298,7 +302,7 @@ impl Reader<'_> {
         let part = above_at..self.at;
         let document = toml::read_part(self.text, part.clone())?;
         let mut section = None;
-        for entry in document.sections.entries {
+        for entry in document.entries {
             if entry.key != DATA {
                 return Err(SyntaxError::new(
                     entry.key_span.unwrap_or_default(),
@@ -325,7 +329,7 @@ impl Reader<'_> {
                 key,
                 value: Value {
                     content: Content::Data(Data {
-                        table: without_comments(table),
+                        table,
                         text: self.text[part].to_owned(),
                     }),
                     comments: Comments::default(),
@@ -389,26 +393,6 @@ impl Reader<'_> {
         };
         Some(self.text.get(start..end)?.trim_end_matches([' ', ',']))
     }
-}
-
-/// `table` with no comments at any depth.
-fn without_comments(mut table: Table) -> Table {
-    fn clear(value: &mut Value) {
-        value.comments = Comments::default();
-        match &mut value.content {
-            Content::List(list) => {
-                list.closing.clear();
-                list.items.iter_mut().for_each(clear);
-            }
-            Content::Table(table) => *table = without_comments(std::mem::take(table)),
-            _ => {}
-        }
-    }
-    table.closing.clear();
-    for entry in &mut table.entries {
-        clear(&mut entry.value);
-    }
-    table
 }
 
 /// How a manifest writes a record of `section`, called `name` if it has one.

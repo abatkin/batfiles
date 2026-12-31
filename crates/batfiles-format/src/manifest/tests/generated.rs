@@ -596,7 +596,7 @@ pub(crate) fn manifest(seed: u64) -> (Writer, Table) {
         comments: 0,
     };
     let mut expected = Table::default();
-    for name in crate::records::SECTIONS {
+    for name in crate::records::section_names() {
         if writer.random.chance(60) {
             let section = writer.section(name);
             put(&mut expected, name, section);

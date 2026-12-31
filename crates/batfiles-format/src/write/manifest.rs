@@ -7,15 +7,10 @@ use super::layout::{INDENT, Item, Node, columns};
 use super::{Output, WriteError, notes, quote, unspaced};
 use crate::document::{Comments, Content, Document, Entry, Line, Value};
 use crate::manifest::{
-    MAX_KEY_PARTS, OPENER, Place, as_template, is_expression, is_label, is_template, is_word,
-    kind_at, literal_of_template,
+    MAX_KEY_PARTS, OPENER, Place, as_template, is_word, kind_at, literal_of_template,
 };
 use crate::path::FieldPath;
-use crate::records::{CASE, DATA, Kind, RecordType, SECTIONS, is_list, section_types, shape_of};
-
-/// Why something in an `edit-config` block cannot be written.
-const NOT_ASSIGNMENT: &str = "an assignment has a `path` of one key or more, and then one of `value`, \
-     `expression`, and `template`";
+use crate::records::{self, CASE, Kind, RecordType, Section, shape_of};
 
 /// The longest value that the ones below it are aligned past.
 const MAX_ALIGNED: usize = 40;
@@ -76,9 +71,7 @@ pub(super) fn write(document: &Document, width: usize) -> Result<String, WriteEr
 fn section(output: &mut Output, section: &Entry, width: usize) -> Result<(), WriteError> {
     let Entry { key, value, .. } = section;
     output.blank();
-    if let Content::Data(data) = &value.content
-        && key == DATA
-    {
+    if let Content::Data(data) = &value.content {
         output.text.push_str(&data::tidy(data.text()));
         return Ok(());
     }
@@ -97,28 +90,22 @@ fn records(
     path: &FieldPath,
     width: usize,
 ) -> Result<Vec<Record>, WriteError> {
-    // A clone list has a section of its own, which no manifest has.
-    let types = section_types(name).filter(|_| SECTIONS.contains(&name));
-    let types = types.ok_or_else(|| {
-        let message = format!("a manifest has no `{name}` section of records");
-        WriteError::new(path, message)
-    })?;
-    match content {
-        Content::List(list) if is_list(name) => {
+    match (records::section(name), content) {
+        (Some(Section::List(types)), Content::List(list)) => {
             let records = list.items.iter().enumerate();
             let records = records.map(|(index, value)| {
                 record(types, None, value, &path.clone().index(index), width)
             });
             records.collect()
         }
-        Content::Table(table) if !is_list(name) => {
+        (Some(Section::Named(types)), Content::Table(table)) => {
             let records = table.entries.iter();
             let records = records.map(|Entry { key, value, .. }| {
                 record(types, Some(key), value, &path.clone().key(key), width)
             });
             records.collect()
         }
-        content => Err(unwritable(path, content)),
+        _ => Err(unwritable(path, content)),
     }
 }
 
@@ -153,7 +140,7 @@ fn record(
         )
     })?;
     let mut written = Record {
-        label: label.map(|label| self::label(label, path)).transpose()?,
+        label: label.map(|label| format!("{label}:")),
         type_name: shape.writes_type().then_some(shape.name),
         positional: Vec::new(),
         attributes: Vec::new(),
@@ -161,37 +148,23 @@ fn record(
         comments: record.comments.clone(),
         closing: notes(&table.closing),
     };
-    for field in shape.positional {
-        match table.get(field.name) {
-            Some(value) => written.positional.push(Word {
-                key: String::new(),
-                node: word(
-                    &value.content,
-                    field.kind,
-                    Place::Position,
-                    &path.clone().key(field.name),
-                )?,
-                comments: Comments::default(),
-            }),
-            None if shape.takes_command() => {}
-            None => {
-                let message = format!("this has no `{}`", field.name);
-                return Err(WriteError::new(path, message));
-            }
-        }
-    }
     for Entry { key, value, .. } in &table.entries {
         let path = path.clone().key(key);
-        let is_positional = shape.positional.iter().any(|field| field.name == key);
         let is_block = shape.block == Some(key);
-        if is_block {
+        if let Some(field) = shape.positional.iter().find(|field| field.name == key) {
+            written.positional.push(Word {
+                key: String::new(),
+                node: word(&value.content, field.kind, Place::Position, &path)?,
+                comments: Comments::default(),
+            });
+        } else if is_block {
             written.block = Some(block(key, value, &path, width)?);
-        } else if key == "id" && !is_positional && label.is_none() && shape.writes_type() {
+        } else if key == "id" && shape.writes_type() && label.is_none() {
             let Content::String(id) = &value.content else {
                 return Err(unwritable(&path, &value.content));
             };
-            written.label = Some(self::label(id, &path)?);
-        } else if !is_positional && !(key == "type" && shape.writes_type()) {
+            written.label = Some(format!("{id}:"));
+        } else if key != "type" || !shape.writes_type() {
             attribute(shape, key, value, &path, &mut written.attributes)?;
             continue;
         }
@@ -203,20 +176,6 @@ fn record(
         let above = &mut written.comments.above;
         above.extend(notes(&every_line(&mut comments)));
     }
-    let has_value = !written.positional.is_empty();
-    let has_block = written.block.is_some();
-    let is_whole = match (shape.takes_command(), shape.block) {
-        // A variable with a value has nothing else.
-        (true, Some(_)) => has_value != (has_block || !written.attributes.is_empty()),
-        (true, None) => has_value || table.get("command").is_some(),
-        (false, block) => has_block || block.is_none(),
-    };
-    if !is_whole {
-        return Err(WriteError::new(
-            path,
-            "a record cannot have these fields and no others",
-        ));
-    }
     if written.starts_with_attribute()
         && let Some(first) = written.attributes.first_mut()
     {
@@ -225,19 +184,6 @@ fn record(
         written.comments.above.extend(notes(&lines));
     }
     Ok(written)
-}
-
-fn label(label: &str, path: &FieldPath) -> Result<String, WriteError> {
-    match is_label(label) {
-        true => Ok(format!("{label}:")),
-        false => Err(WriteError::new(
-            path,
-            format!(
-                "a record cannot start with the name {}",
-                quote::double(label)
-            ),
-        )),
-    }
 }
 
 /// Add the attribute `name`, with a word for each field if it is a table.
@@ -251,15 +197,6 @@ fn attribute(
     let field = shape.attributes().find(|field| field.name == name);
     let mut value = value.clone();
     settle(&mut value);
-    // The reader takes these for something else, or for a value whose quotes are missing.
-    let is_refused = ["id", "type"].contains(&name)
-        || shape.positional.iter().any(|field| field.name == "value");
-    if field.is_none() && is_refused {
-        return Err(WriteError::new(
-            path,
-            format!("a record like this has no `{name}`"),
-        ));
-    }
     let is_data = field.is_some_and(|field| field.kind == Kind::Data);
     let goes_on = |key: &[String], value: &Value| {
         let is_only =
@@ -291,7 +228,7 @@ fn attribute(
 
 /// `content`, which is read as `kind` says, at `place`.
 fn word(content: &Content, kind: Kind, place: Place, path: &FieldPath) -> Result<Node, WriteError> {
-    let text = match content {
+    match content {
         Content::List(list) if place != Place::Item => {
             let items = list.items.iter().enumerate().map(|(index, item)| {
                 let path = path.clone().index(index);
@@ -300,32 +237,20 @@ fn word(content: &Content, kind: Kind, place: Place, path: &FieldPath) -> Result
                     comments: item.comments.clone(),
                 })
             });
-            return Ok(Node::List(
+            Ok(Node::List(
                 items.collect::<Result<_, _>>()?,
                 list.closing.clone(),
-            ));
+            ))
         }
-        Content::Boolean(boolean) => boolean.to_string(),
+        Content::Boolean(boolean) => Ok(Node::Text(boolean.to_string())),
         Content::String(text) => {
             let is_template = [Kind::Template, Kind::Templates].contains(&kind);
-            // The last spelling can hold any text, so what is wrong in that is wrong in the text.
-            let mut why = None;
-            for written in spellings(text, is_template) {
-                match is_word(&written, kind, place, content) {
-                    Ok(true) => return Ok(Node::Text(written)),
-                    Ok(false) => why = None,
-                    Err(error) => why = Some(error.message),
-                }
-            }
-            return Err(match why {
-                Some(why) => WriteError::new(path, format!("this text cannot be written: {why}")),
-                None => unwritable(path, content),
-            });
+            spellings(text, is_template)
+                .into_iter()
+                .find(|written| is_word(written, kind, place, content))
+                .map(Node::Text)
+                .ok_or_else(|| unwritable(path, content))
         }
-        content => return Err(unwritable(path, content)),
-    };
-    match is_word(&text, kind, place, content) {
-        Ok(true) => Ok(Node::Text(text)),
         _ => Err(unwritable(path, content)),
     }
 }
@@ -398,58 +323,31 @@ fn assignment(
     path: &FieldPath,
     width: usize,
 ) -> Result<String, WriteError> {
-    let refused = |path: &FieldPath, why: &str| WriteError::new(path, why);
-    let entries = match &value.content {
-        Content::Table(table) => table.entries.as_slice(),
-        _ => &[],
+    let invalid = || WriteError::new(path, "expected an edit-config assignment");
+    let table = value.content.as_table().ok_or_else(invalid)?;
+    let [keys, source] = table.entries.as_slice() else {
+        return Err(invalid());
     };
-    let [
-        Entry {
-            key: first,
-            value: keys,
-            ..
-        },
-        Entry {
-            key: source, value, ..
-        },
-    ] = entries
-    else {
-        return Err(refused(path, NOT_ASSIGNMENT));
-    };
-    let keys = match &keys.content {
-        Content::List(keys) if first == "path" && !keys.items.is_empty() => &keys.items,
-        _ => return Err(refused(path, NOT_ASSIGNMENT)),
-    };
-    let keys = keys.iter().map(|key| match &key.content {
+    let keys = keys.value.content.as_list().ok_or_else(invalid)?;
+    let keys = keys.items.iter().map(|key| match &key.content {
         Content::String(key) => Ok(key),
-        content => Err(unwritable(&path.clone().key("path"), content)),
+        _ => Err(invalid()),
     });
     let key = quote::dotted_key(&keys.collect::<Result<Vec<_>, _>>()?);
-    let path = path.clone().key(source);
-    let mut value = value.clone();
+    let path = path.clone().key(&source.key);
+    let mut value = source.value.clone();
     settle(&mut value);
     comments
         .above
         .extend(notes(&every_line(&mut value.comments)));
-    let (written, is_same) = match (source.as_str(), &value.content) {
-        ("value", _) => (literal(&value, Strings::Escaped, &path)?, Ok(true)),
-        ("template", Content::String(template)) => {
-            let written = quote::double(template);
-            let is_same = is_template(&written, template);
-            (Node::Text(written), is_same)
-        }
+    let written = match (source.key.as_str(), &value.content) {
+        ("value", _) => literal(&value, Strings::Escaped, &path)?,
+        ("template", Content::String(template)) => Node::Text(quote::double(template)),
         ("expression", Content::String(expression)) => {
-            let written = format!("{OPENER}{expression}}}");
-            let is_same = is_expression(&written, expression);
-            (Node::Text(written), is_same)
+            Node::Text(format!("{OPENER}{expression}}}"))
         }
-        _ => return Err(refused(&path, NOT_ASSIGNMENT)),
+        _ => return Err(invalid()),
     };
-    match is_same {
-        Ok(true) => {}
-        Ok(false) => return Err(refused(&path, "this would be read as something else")),
-        Err(error) => return Err(refused(&path, &error.message)),
-    }
     let start = format!("{key} = ");
     let text = written.laid_out(INDENT, INDENT + columns(&start), 0, width);
     Ok(start + &text)

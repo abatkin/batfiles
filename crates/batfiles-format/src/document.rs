@@ -13,13 +13,11 @@ use crate::read::{self, ReadError};
 use crate::syntax::SyntaxError;
 use crate::toml;
 
-/// A manifest, a clone list, or a `data.toml` as written, valid or not. Every field may be edited but
-/// those of a manifest's `[data]`. The comments of a `data.toml` are not here.
+/// A read-only manifest, clone list, or `data.toml` as parsed, before validation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
-    /// An entry for each section, whose key is the section's name, or for each top-level key of a
-    /// `data.toml`. A clone list has the one section [`ENTRIES`](crate::records::ENTRIES).
-    pub sections: Table,
+    pub(crate) sections: Table,
+    pub(crate) is_manifest: bool,
 }
 
 /// A value, with the comments that belong to the field, record, or list item it is the value of.
@@ -27,7 +25,7 @@ pub struct Document {
 pub struct Value {
     pub content: Content,
     pub comments: Comments,
-    /// Where it was read from: a record's header, or the value itself. Editing leaves it.
+    /// Where it was read from: a record's header, or the value itself.
     pub(crate) span: Option<Range<usize>>,
 }
 
@@ -71,7 +69,7 @@ pub struct Entry {
     pub(crate) key_span: Option<Range<usize>>,
 }
 
-/// The `[data]` section, which is read but never edited, so that its two forms always agree.
+/// The parsed fields and original text of a manifest's `[data]` section.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Data {
     pub(crate) table: Table,
@@ -107,9 +105,12 @@ impl Document {
     /// Read the text of a machine-local `data.toml`, whose every top-level key is data, one named
     /// `data` or `actions` included.
     pub fn from_data_toml(text: &str) -> Result<Self, SyntaxError> {
-        let document = toml::read(text)?;
-        depth::check_entries(&document.sections)?;
-        Ok(document)
+        let sections = toml::read(text)?;
+        depth::check_entries(&sections)?;
+        Ok(Self {
+            sections,
+            is_manifest: false,
+        })
     }
 
     /// Read the text of a `batfiles.conf`. In a [template](crate::records::Kind::Template), a `${`
@@ -135,22 +136,10 @@ impl Document {
         read::from_table(&self.sections)
     }
 
-    /// The value at `path`, to edit. None if nothing is there, or if it is in a
-    /// manifest's `[data]`.
-    pub fn get_mut(&mut self, path: &FieldPath) -> Option<&mut Value> {
-        let (first, rest) = path.steps().split_first()?;
-        let Step::Key(section) = first else {
-            return None;
-        };
-        let start = self.sections.get_mut(section)?;
-        let value =
-            rest.iter()
-                .try_fold(start, |value, step| match (&mut value.content, step) {
-                    (Content::Table(table), Step::Key(key)) => table.get_mut(key),
-                    (Content::List(list), Step::Index(index)) => list.items.get_mut(*index),
-                    _ => None,
-                })?;
-        (!matches!(value.content, Content::Data(_))).then_some(value)
+    /// The sections in source order, the single `entries` section of a clone list, or the
+    /// top-level keys of a `data.toml`.
+    pub fn sections(&self) -> &Table {
+        &self.sections
     }
 
     /// The value at `path`, or None if nothing is there.
@@ -222,13 +211,6 @@ impl Table {
 
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.entry(key).map(|entry| &entry.value)
-    }
-
-    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
-        self.entries
-            .iter_mut()
-            .find(|entry| entry.key == key)
-            .map(|entry| &mut entry.value)
     }
 }
 

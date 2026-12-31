@@ -37,7 +37,7 @@ fn a_dry_runs_lines_are_the_real_runs_lines_in_another_tense() {
     with_existing_content(&tree);
     let manifest = fs::read_to_string(tree.manifest()).expect("the fixture manifest");
     let manifest = Document::from_manifest(&manifest).expect("a manifest");
-    let actions = manifest.sections.get("actions").expect("its actions");
+    let actions = manifest.sections().get("actions").expect("its actions");
     assert_eq!(
         actions.content.as_list().map(|list| list.items.len()),
         Some(PARITY_ACTIONS),

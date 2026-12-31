@@ -20,7 +20,7 @@ use crate::manifest::entry_filter::{GlobFilter, Pattern};
 use crate::manifest::item::ItemId;
 use crate::manifest::repo_path::{REMOTE_PREFIX, RepoPath};
 use crate::manifest::template::TemplateString;
-use crate::manifest::vars::{CasePayload, VarSpec};
+use crate::manifest::vars::{VarPayload, VarSpec};
 use crate::output::quoted_value;
 use crate::source::fetch::{FileUrlError, file_url_path};
 use crate::vars::name::VarName;
@@ -1223,22 +1223,19 @@ fn is_host(host: &str) -> bool {
 /// satisfies its field's rule. A templated field is checked when it is evaluated. Every case is
 /// checked, whatever its guard would decide.
 pub(super) fn check_var(spec: &VarSpec, name: &VarName) -> Result<(), ManifestError> {
-    let record = DeclarationName::Var(name.clone());
+    let check = |payload: &VarPayload, record: &DeclarationName| match payload {
+        VarPayload::Value(value) => check_template(value, "value", ValueRule::Text, record),
+        VarPayload::Dynamic(spec) => check_command(&spec.command, record),
+    };
     match spec {
-        VarSpec::Static(value) => check_template(value, "value", ValueRule::Text, &record),
-        VarSpec::Dynamic(spec) => check_command(&spec.command, &record),
+        VarSpec::Single(payload) => check(payload, &DeclarationName::Var(name.clone())),
         VarSpec::Cases(cases) => cases.iter().enumerate().try_for_each(|(index, case)| {
             let record = DeclarationName::VarCase {
                 name: Box::new(name.clone()),
                 case: index + 1,
             };
             check_conditions(case.when.as_ref(), None, &record)?;
-            match &case.payload {
-                CasePayload::Value(value) => {
-                    check_template(value, "value", ValueRule::Text, &record)
-                }
-                CasePayload::Dynamic(spec) => check_command(&spec.command, &record),
-            }
+            check(&case.payload, &record)
         }),
     }
 }
