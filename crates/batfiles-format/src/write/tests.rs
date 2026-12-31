@@ -1376,7 +1376,7 @@ fn an_error_says_what_is_wrong_with_text_or_a_type() {
         (
             "actions = [{ type = \"run\", command = \"echo ${broken\" }]",
             action.clone().key("command"),
-            "expected '}'",
+            "unclosed interpolation, expected '}'",
         ),
         (
             "actions = [{ type = \"run\", command = \"a\", env = { A = \"${1 +}\" } }]",
@@ -1408,6 +1408,8 @@ fn an_error_says_what_is_wrong_with_text_or_a_type() {
         let error = document.write(Format::Native, 120).expect_err(text);
         assert_eq!(error.path, path, "{error:?}");
         assert!(error.message.contains(message), "{error:?}");
+        // Quotes do not change what TOML text means.
+        assert!(!error.message.contains("quotes"), "{error:?}");
     }
 }
 
