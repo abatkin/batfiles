@@ -1,7 +1,7 @@
 # `fmt`
 
 ```text
-batfiles fmt [--width <columns>] [--check] [--dry-run]
+batfiles fmt [--width <columns>] [--check | --dry-run]
 ```
 
 Format the `batfiles.conf` of the
@@ -15,9 +15,7 @@ Format the `batfiles.conf` of the
 
 The file is reported only if it changes, as `formatted <path>`, or as
 `would format <path>` in a dry run. `-v` also reports one that is `unchanged`.
-`--check` fails with an error that names the file, which `--quiet` keeps. With
-both options, the dry run's line is printed and `--check` decides the exit
-status.
+`--check` fails with an error that names the file, which `--quiet` keeps.
 
 The width is not remembered. A repository that uses another one passes the same
 `--width` every time, to `--check` too.

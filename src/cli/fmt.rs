@@ -19,7 +19,7 @@ pub(crate) struct FmtArgs {
     pub check: bool,
 
     /// Write nothing, and report whether formatting would change the file
-    #[arg(long)]
+    #[arg(long, conflicts_with = "check")]
     pub dry_run: bool,
 }
 
@@ -51,10 +51,10 @@ mod tests {
     }
 
     #[test]
-    fn check_and_dry_run_go_together() {
-        let Command::Fmt(args) = parse(&["batfiles", "fmt", "--check", "--dry-run"]).command else {
-            panic!("expected fmt");
-        };
-        assert!(args.check && args.dry_run);
+    fn check_and_dry_run_are_mutually_exclusive() {
+        assert_eq!(
+            error_kind(&["batfiles", "fmt", "--check", "--dry-run"]),
+            ErrorKind::ArgumentConflict
+        );
     }
 }

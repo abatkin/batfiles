@@ -13,7 +13,7 @@ const UNFORMATTED: &str = "[vars]\na:   1\nlonger: 2\n";
 const FORMATTED: &str = "[vars]\na:      1\nlonger: 2\n";
 
 /// The flags of every mode, in place first.
-const MODES: [&[&str]; 4] = [&[], &["--check"], &["--dry-run"], &["--check", "--dry-run"]];
+const MODES: [&[&str]; 3] = [&[], &["--check"], &["--dry-run"]];
 
 fn leaf(manifest: &str) -> Tree {
     let tree = Tree::new();
@@ -43,12 +43,10 @@ fn said(code: i32, stderr: &str) -> (i32, String) {
 fn each_mode_reports_a_manifest_that_is_not_formatted() {
     let would = "would format MANIFEST\n";
     let not = "error: MANIFEST is not formatted\n";
-    let both = format!("{would}{not}");
     for (args, code, stderr, quiet) in [
         (MODES[0], 0, "formatted MANIFEST\n", ""),
         (MODES[1], 1, not, not),
         (MODES[2], 0, would, ""),
-        (MODES[3], 1, &both, not),
     ] {
         for (option, stderr) in [(None, stderr), (Some("--quiet"), quiet)] {
             let tree = leaf(UNFORMATTED);
@@ -141,6 +139,15 @@ fn a_width_of_zero_is_a_usage_error_before_the_manifest_is_read() {
         assert!(stderr.contains("--width"), "{stderr}");
         assert!(!stderr.contains("MANIFEST"), "{stderr}");
     }
+}
+
+#[test]
+fn check_and_dry_run_together_are_a_usage_error() {
+    let tree = leaf(UNFORMATTED);
+    let (code, stderr) = fmt(&tree, &["--check", "--dry-run"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("cannot be used with"), "{stderr}");
+    assert_eq!(text(&tree.manifest()), UNFORMATTED);
 }
 
 #[test]
@@ -265,7 +272,7 @@ fn nothing_is_executed_evaluated_fetched_or_written_beside_the_manifest() {
     let (fresh, broken) = seen.split_at(MODES.len());
     assert_eq!(fresh, broken, "the machine changed what `fmt` does");
     let codes: Vec<i32> = fresh.iter().map(|(_, (code, _), _)| *code).collect();
-    assert_eq!(codes, [0, 1, 0, 1]);
+    assert_eq!(codes, [0, 1, 0]);
 }
 
 /// The command in [`demanding`] does run for a command that evaluates variables.
@@ -341,7 +348,7 @@ fn the_replacement_keeps_the_permissions() {
     for mode in [0o600, 0o444, 0o755] {
         let tree = leaf(UNFORMATTED);
         fs::set_permissions(tree.manifest(), fs::Permissions::from_mode(mode)).expect("a mode");
-        for args in [MODES[3], MODES[0], MODES[0]] {
+        for args in [MODES[1], MODES[2], MODES[0], MODES[0]] {
             fmt(&tree, args);
             let metadata = fs::metadata(tree.manifest()).expect("the manifest");
             assert_eq!(metadata.permissions().mode() & 0o777, mode, "fmt {args:?}");
@@ -366,13 +373,9 @@ fn a_symlink_is_read_through_but_never_replaced() {
                 (1, refusal),
                 (1, "error: MANIFEST is not formatted\n"),
                 (0, "would format MANIFEST\n"),
-                (
-                    1,
-                    "would format MANIFEST\nerror: MANIFEST is not formatted\n",
-                ),
             ],
         ),
-        (FORMATTED, [(0, ""); 4]),
+        (FORMATTED, [(0, ""); 3]),
     ] {
         fs::write(&target, contents).expect("the target");
         for (args, (code, stderr)) in MODES.into_iter().zip(expected) {

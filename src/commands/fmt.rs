@@ -99,24 +99,18 @@ fn format_file(
         return Ok(());
     }
 
-    let mode = RunMode::new(args.dry_run);
-    let report = || {
-        let verb = Verb::Format.for_mode(mode);
-        reporter.info(&format!("{verb} {}", shown_path(path)));
-    };
-    if !mode.writes() {
-        report();
-    }
     if args.check {
         return Err(FormatError::NotFormatted {
             path: path.to_path_buf(),
         }
         .into());
     }
+    let mode = RunMode::new(args.dry_run);
     if mode.writes() {
         replace(path, &text, &formatted)?;
-        report();
     }
+    let verb = Verb::Format.for_mode(mode);
+    reporter.info(&format!("{verb} {}", shown_path(path)));
     Ok(())
 }
 
@@ -171,7 +165,7 @@ mod tests {
         let path = dir.path().join(file::FILE_NAME);
         tomlfile::write_text(&path, MANIFEST).expect("a manifest");
 
-        let modes: [&[&str]; 4] = [&[], &["--check"], &["--dry-run"], &["--check", "--dry-run"]];
+        let modes: [&[&str]; 3] = [&[], &["--check"], &["--dry-run"]];
         let mut errors = modes.map(|flags| {
             let Command::Fmt(args) = parse(&[&["batfiles", "fmt"], flags].concat()).command else {
                 panic!("expected fmt");
