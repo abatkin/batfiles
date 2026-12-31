@@ -6,7 +6,16 @@
 //! format does not write goes to what it writes instead: one above or beside a container to the
 //! first thing in it, one after the last thing in it to the lines above what comes next, or in a
 //! small table to that last thing. The only choice left is whether a small table has a line of its
-//! own, and [`dotted`] gives the comments of one that does not to its first field.
+//! own.
+//!
+//! Whatever takes a container away gives all of its comments one place:
+//!
+//! | What takes it | Above or beside it | After the last thing in it |
+//! | --- | --- | --- |
+//! | [`dotted`]: a dotted key for each field of a table | above the first field, or beside an only one | above the last field |
+//! | [`hand_to_items`]: a header for each table of a list | above the first table | above the last table |
+//! | [`lift_fields`]: a table on a line of its own | on the table, with those of its fields | above the table |
+//! | [`all_lines`]: another spelling, or none | above the record, with every comment within | above the record |
 
 use super::expression::{is_unwritable, rewritten};
 use super::{Format, notes};
@@ -166,7 +175,7 @@ fn actions(section: &mut Value, target: Format, owed: &mut Vec<Line>) -> bool {
 }
 
 /// Take a value's own comments, as lines above it.
-fn every_line(comments: &mut Comments) -> Vec<Line> {
+pub(super) fn every_line(comments: &mut Comments) -> Vec<Line> {
     let mut lines = std::mem::take(&mut comments.above);
     lines.extend(comments.beside.take().map(Line::Comment));
     lines
@@ -225,9 +234,7 @@ fn record(record: &mut Value, shape: Option<&'static RecordType>, target: Format
             is_kept
         });
     }
-    table
-        .entries
-        .sort_by_key(|entry| place(&entry.key, shape).unwrap_or(usize::MAX - 1));
+    table.entries.sort_by_key(|entry| place(&entry.key, shape));
     if shape.is_some_and(|shape| shape.block == Some("values"))
         && let Some(values) = table.get_mut("values")
     {
@@ -238,16 +245,14 @@ fn record(record: &mut Value, shape: Option<&'static RecordType>, target: Format
     }
     match target {
         Format::Native => {
-            for (index, entry) in table.entries.iter_mut().enumerate() {
-                let is_block = shape.is_some_and(|shape| shape.block == Some(&entry.key));
-                // Without a type or a value, a record starts with its first attribute.
-                let is_start = index == 0 && shape.is_some_and(|shape| !shape.writes_type());
-                if !is_start && place(&entry.key, shape).is_none() {
+            for entry in &mut table.entries {
+                let place = place(&entry.key, shape);
+                if place == Place::Attribute {
                     continue;
                 }
                 let comments = &mut entry.value.comments;
                 above.extend(notes(&std::mem::take(&mut comments.above)));
-                if !is_block {
+                if place != Place::Block {
                     above.extend(comments.beside.take().map(Line::Comment));
                 }
             }
@@ -258,20 +263,32 @@ fn record(record: &mut Value, shape: Option<&'static RecordType>, target: Format
     record.comments.above.extend(above);
 }
 
-/// Where the field `key` goes in a record if that is fixed: its label, its type, and what it
-/// requires come first, and a block last.
-fn place(key: &str, shape: Option<&RecordType>) -> Option<usize> {
+/// Where a field goes in a record, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    /// The label of an action.
+    Id,
+    Type,
+    /// A value that the native format writes without a key, by its position.
+    Positional(usize),
+    /// Any other field, in the order the author chose.
+    Attribute,
+    Block,
+}
+
+/// Where the field `key` goes in a record of the type `shape`.
+fn place(key: &str, shape: Option<&RecordType>) -> Place {
     let position = |name: &str| {
         let mut fields = shape?.positional.iter();
         fields.position(|field| field.name == name)
     };
     match key {
-        "id" => Some(0),
-        "type" => Some(1),
-        _ if shape.is_some_and(|shape| shape.block == Some(key)) => Some(usize::MAX),
+        "id" => Place::Id,
+        "type" => Place::Type,
+        _ if shape.is_some_and(|shape| shape.block == Some(key)) => Place::Block,
         // A command takes the place of a value.
-        "command" if position("value").is_some() => Some(3),
-        _ => position(key).map(|position| 2 + position),
+        "command" if let Some(value) = position("value") => Place::Positional(value + 1),
+        _ => position(key).map_or(Place::Attribute, Place::Positional),
     }
 }
 
@@ -406,7 +423,7 @@ pub(super) fn settle(value: &mut Value) {
         [] => own.above.extend(closing),
         [only] => {
             let inner = std::mem::take(&mut only.value.comments);
-            own.above.extend(notes(&inner.above));
+            own.above.extend(inner.above);
             own.above.extend(closing);
             if let Some(beside) = inner.beside {
                 let outer = own.beside.replace(beside);
@@ -511,8 +528,7 @@ pub(super) struct Dotted {
     pub value: Value,
 }
 
-/// The fields within `value`, which is [settled](settle), at any depth, for as long as one
-/// `goes_on`. The first field of a table that is no longer written has its comments.
+/// The fields within `value` at any depth, for as long as one `goes_on`.
 pub(super) fn dotted(
     key: Vec<String>,
     mut value: Value,
@@ -524,6 +540,8 @@ pub(super) fn dotted(
         fields.push(Dotted { key, value });
         return;
     }
+    // This leaves no comment after the last field.
+    settle(&mut value);
     let Content::Table(Table { mut entries, .. }) =
         std::mem::replace(&mut value.content, Content::Boolean(false))
     else {

@@ -20,6 +20,7 @@ use crate::toml;
 use crate::write::Format;
 
 pub(crate) use self::quoted::{OPENER, as_template, literal_of_template};
+pub(crate) use self::record::MAX_KEY_PARTS;
 pub(crate) use self::record::kind_at;
 pub(crate) use self::written::{Place, is_expression, is_label, is_template, is_word};
 

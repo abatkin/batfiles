@@ -816,8 +816,8 @@ fn a_manifest_that_is_not_valid_is_kept_in_its_own_format_and_an_error_names_wha
         (
             "[[actions]]\ntype = \"run\"\ncommand = \"a\"\n\n[[actions]]\ntype = \"nope\"\nx = 1\n"
                 .to_owned(),
-            FieldPath::default().key("actions").index(1),
-            "type",
+            FieldPath::default().key("actions").index(1).key("type"),
+            "`nope` is an unknown action type",
         ),
         (
             "[default-disabled]\nactions = [{ id = [\"a\"] }]\n".to_owned(),
@@ -1244,4 +1244,213 @@ fn data_that_nests_too_deep_beside_another_key_has_an_attribute_for_each() {
         deep(81)
     );
     assert!(Document::from_native(&text).is_err());
+}
+
+/// Lists nested `depth` deep around a number.
+fn lists(depth: usize) -> String {
+    format!("{}1{}", "[".repeat(depth), "]".repeat(depth))
+}
+
+/// TOML can declare a table after what is in it, which is the only way to write a value there that
+/// is too deep for its line and has a plain one after it.
+#[test]
+fn a_deep_value_before_a_plain_one_has_its_header_first() {
+    let start = "[[actions]]\ntype = \"edit-config\"\ndest = \"~/a.json\"\n\n\
+                 [[actions.values]]\npath = [\"a\"]\n";
+    let deep = lists(79);
+    for (value, has_native) in [
+        (
+            format!(
+                "[[actions.values.value.items]]\nx = {deep}\n\n\
+                 [actions.values.value]\ny = 2\n"
+            ),
+            false,
+        ),
+        (
+            format!(
+                "[actions.values.value.small]\na = 1\n\n\
+                 # one\n[[actions.values.value.b.items]] # two\nx = {deep}\n\n\
+                 [actions.values.value.b]\ny = 2 # three\n\n\
+                 [actions.values.value]\nz = 3\n\n\
+                 [[actions.values.value.last]]\nx = {deep}\n"
+            ),
+            false,
+        ),
+    ] {
+        let text = format!("{start}\n{value}");
+        let document = read(&text, Format::Toml);
+        let written = write(&document, Format::Toml, 1000);
+        assert_eq!(written, text);
+        assert_says(&written, Format::Toml, &document, 1000, &text);
+        match document.write(Format::Native, 120) {
+            Ok(_) => assert!(has_native, "{text}"),
+            Err(error) => {
+                let values = FieldPath::default().key("actions").index(0).key("values");
+                assert_eq!(error.path, values.index(0).key("value"));
+                assert!(error.message.contains("80"), "{error:?}");
+            }
+        }
+    }
+    // The same in the data of an inclusion, and in a section that batfiles does not know.
+    for text in [
+        format!(
+            "[[actions]]\ntype = \"include-remote\"\nremote = \"a\"\n\n\
+             [[actions.data.items]]\nx = {deep}\n\n[actions.data]\ny = 2\n"
+        ),
+        format!("[[nope.items]]\nx = {deep}\n\n# above\n[nope] # beside\ny = 2\n"),
+    ] {
+        let document = read(&text, Format::Toml);
+        assert_eq!(write(&document, Format::Toml, 1000), text);
+        assert_reformats(&document, Format::Toml, 40, &text);
+    }
+}
+
+/// Every comment on a table and in it has one place once a dotted key takes the table's.
+#[test]
+fn a_table_that_becomes_dotted_words_gives_them_its_comments() {
+    for (text, wide) in [
+        (
+            "[vars]\nv:\n  command.x=a # keep\n  command.y=b\n",
+            "[vars]\n# keep\nv: command.x=a command.y=b\n",
+        ),
+        (
+            "[vars]\n# one\nv: # two\n  # three\n  command.x=a # four\n  # five\n  command.y=b # six\n  # seven\n",
+            "[vars]\n# one\n# three\n# four\nv: command.x=a # two\n  # five\n  command.y=b # six\n  # seven\n",
+        ),
+        (
+            "[vars]\nv: {\n  # one\n  command.x=a # two\n    command.y=b # three\n}\n",
+            "[vars]\nv: {\n  # one\n  command.x=a # two\n    command.y=b # three\n}\n",
+        ),
+    ] {
+        let document = read(text, Format::Native);
+        assert_eq!(write(&document, Format::Native, 120), wide);
+        for width in [1, 20, 120] {
+            assert_reformats(&document, Format::Native, width, text);
+        }
+    }
+    let toml = "[[actions]]\ntype = \"run\"\ncommand = \"a\"\n# one\n\
+                trigger = { # two\n  every = \"1d\", # three\n  after = [\"b\"],\n  # four\n} # five\n";
+    assert_eq!(
+        native_of(toml),
+        "[actions]\nrun a\n  # one\n  # five\n  # two\n  trigger.every=1d # three\n  # four\n  trigger.after=[b]\n"
+    );
+}
+
+#[test]
+fn a_case_needs_a_value_or_a_command_and_not_a_name_like_one() {
+    let path = FieldPath::default().key("vars").key("a").key("cases");
+    for case in [
+        r#"command-timeout = "1m""#,
+        r#"when = "x", command-timeout = "1m""#,
+    ] {
+        let text = format!("[vars]\na = {{ cases = [{{ {case} }}] }}\n");
+        let document = read(&text, Format::Toml);
+        assert_reformats(&document, Format::Toml, 120, &text);
+        let error = document.write(Format::Native, 120).expect_err(&text);
+        assert_eq!(error.path, path.clone().index(0), "{error:?}");
+    }
+    let text = "[vars]\na = { cases = [{ command-timeout = \"1m\", command = \"b\" }] }\n";
+    assert_eq!(
+        native_of(text),
+        "[vars]\na: {\n  command=b command-timeout=1m\n}\n"
+    );
+}
+
+#[test]
+fn a_key_has_as_many_parts_as_each_reader_takes() {
+    for parts in [78, 79, 80] {
+        let key = vec!["k"; parts].join(".");
+        let text = format!("[actions]\ncopy x y {key}=val\n");
+        let document = read(&text, Format::Native);
+        assert_eq!(write(&document, Format::Native, 1000), text);
+        assert_round_trips(&document, 120, &text);
+    }
+    let key = vec!["k"; 81].join(".");
+    assert!(Document::from_native(&format!("[actions]\ncopy x y {key}=val\n")).is_err());
+}
+
+#[test]
+fn an_error_says_what_is_wrong_with_text_or_a_type() {
+    let action = FieldPath::default().key("actions").index(0);
+    for (text, path, message) in [
+        (
+            "actions = [{ type = \"run\", command = \"echo ${broken\" }]",
+            action.clone().key("command"),
+            "expected '}'",
+        ),
+        (
+            "actions = [{ type = \"run\", command = \"a\", env = { A = \"${1 +}\" } }]",
+            action.clone().key("env").key("A"),
+            "expected an expression",
+        ),
+        (
+            "actions = [{ type = \"rnu\", command = \"a\" }]",
+            action.clone().key("type"),
+            "`rnu` is an unknown action type",
+        ),
+        (
+            "remotes = { a = { type = \"gti\" } }",
+            FieldPath::default().key("remotes").key("a").key("type"),
+            "`gti` is an unknown remote type",
+        ),
+        (
+            "actions = [{ type = 1 }]",
+            action.clone().key("type"),
+            "a number",
+        ),
+        (
+            "actions = [{ command = \"a\" }]",
+            action,
+            "this action has no `type`",
+        ),
+    ] {
+        let document = read(text, Format::Toml);
+        let error = document.write(Format::Native, 120).expect_err(text);
+        assert_eq!(error.path, path, "{error:?}");
+        assert!(error.message.contains(message), "{error:?}");
+    }
+}
+
+/// Such a line is read as above the field within, and the next writing has it above the table.
+#[test]
+fn a_blank_line_above_a_dotted_key_is_kept() {
+    for text in [
+        "[remotes]\na = 1\n\nsource.remote = \"x\"\n",
+        "[remotes]\na = 1\n\n# one\n\nsource.remote = \"x\"\nb = 2\n",
+        "[vars]\na = 1\n\nb.cases = [\n  { value = \"x\" },\n]\n",
+    ] {
+        let document = read(text, Format::Toml);
+        assert_eq!(write(&document, Format::Toml, 1), text);
+        for width in [1, 40, 120] {
+            assert_reformats(&document, Format::Toml, width, text);
+        }
+    }
+}
+
+/// TOML has no line breaks there, but the parser that batfiles reads it with takes them.
+#[test]
+fn a_comment_beside_an_equals_sign_is_kept() {
+    for (text, count) in [
+        ("[vars]\na = { command = # one\n  \"b\" }\n", 1),
+        (
+            "[vars]\na = { command # one\n # two\n = # three\n\n # four\n \"b\" } # five\n",
+            5,
+        ),
+        ("data = { a = { b # one\n = 1, c.d # one\n = [] } }\n", 2),
+        ("[data]\na = { b # one\n = 1 }\n", 1),
+        (
+            "[[actions]]\ntype = \"run\"\ncommand = \"a\"\ntrigger = { every # one\n = \"1d\" }\n",
+            1,
+        ),
+    ] {
+        let document = read(text, Format::Toml);
+        assert_eq!(document.comments().len(), count, "{text}");
+        for width in [1, 120] {
+            assert_round_trips(&document, width, text);
+        }
+    }
+    // Not between the parts of a key.
+    for key in ["command # one\n . b", "command . # one\n b"] {
+        assert!(Document::from_toml(&format!("[vars]\na = {{ {key} = 1 }}\n")).is_err());
+    }
 }

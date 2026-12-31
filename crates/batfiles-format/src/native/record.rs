@@ -19,7 +19,7 @@ const ID: &str = "id";
 const VALUE: &str = "value";
 
 /// The most parts a dotted key has, as in TOML, which bounds how deep a document can nest.
-const MAX_KEY_PARTS: usize = 80;
+pub(crate) const MAX_KEY_PARTS: usize = 80;
 
 /// Asked about a line at the left margin that cannot start a record.
 const UNINDENTED: &str =

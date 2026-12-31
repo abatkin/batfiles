@@ -97,6 +97,16 @@ fn misplace_records(random: &mut Random, sections: &mut Table) {
             {
                 misplace(cases);
             }
+            if let Content::Table(variable) = &mut variable.value.content
+                && random.chance(20)
+            {
+                let mut command = Table::default();
+                for key in ["x", "y"] {
+                    put(&mut command, key, Content::String("a".to_owned()));
+                }
+                variable.entries.retain(|entry| entry.key != "command");
+                put(variable, "command", Content::Table(command));
+            }
         }
     }
     for section in &mut sections.entries {
@@ -200,6 +210,11 @@ fn add_to_action(random: &mut Random, action: &mut Value) {
             if random.chance(50) {
                 let mut table = Table::default();
                 put(&mut table, "k", value);
+                if random.chance(50) {
+                    let inner = list([Content::Table(std::mem::take(&mut table))]);
+                    put(&mut table, "items", inner);
+                    put(&mut table, "last", Content::Integer(1));
+                }
                 value = match random.chance(50) {
                     true => Content::Table(table),
                     false => list([Content::Table(table)]),
@@ -344,7 +359,22 @@ impl Writer {
             _ => (vec![value], "[", "]"),
         };
         for table in tables {
-            let entries = &table.content.as_table().expect("a table").entries;
+            let mut entries = table
+                .content
+                .as_table()
+                .expect("a table")
+                .entries
+                .as_slice();
+            // A table that is not in a list can be declared after what is first in it.
+            while let [first, rest @ ..] = entries
+                && open == "["
+                && has_tables(&first.value)
+                && self.random.chance(50)
+            {
+                let keys = [keys, std::slice::from_ref(&first.key)].concat();
+                self.headed(&keys, &first.value);
+                entries = rest;
+            }
             self.text.push_str(open);
             self.keys(keys);
             self.text.push_str(close);

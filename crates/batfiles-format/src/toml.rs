@@ -7,7 +7,7 @@ use std::ops::Range;
 use toml_edit::{InlineTable, Item, Key, TableLike};
 
 use crate::depth;
-use crate::document::{Comments, Content, Data, Document, Entry, List, Table, Value};
+use crate::document::{Comments, Content, Data, Document, Entry, Line, List, Table, Value};
 use crate::lines::{comment, comments_between, line_around, whole_lines};
 use crate::records::DATA;
 use crate::syntax::{SyntaxError, moved};
@@ -223,7 +223,15 @@ fn field(text: &str, key: &Key, item: &Item, placed: &Placed) -> Option<Value> {
                     beside: comment(written(text, source.decor().suffix())),
                 },
                 Placed::Between(comments) => {
-                    comments.get(&key_start(key)).cloned().unwrap_or_default()
+                    let mut comments = comments.get(&key_start(key)).cloned().unwrap_or_default();
+                    // The parser allows line breaks around an `=` between braces.
+                    for space in [key.leaf_decor().suffix(), source.decor().prefix()] {
+                        let lines = whole_lines(written(text, space)).into_iter();
+                        comments
+                            .above
+                            .extend(lines.filter(|line| *line != Line::Blank));
+                    }
+                    comments
                 }
             };
             value(text, source, comments)

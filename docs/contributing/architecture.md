@@ -148,7 +148,8 @@ place for each comment. The writers then only lay the result out, taking
 positions and quoting rules from `records.rs`. Text that is written, read, and
 written again does not change. A document that validation refuses can still be
 written in the format it was read from; a `WriteError` names the field that the
-other format has no way to say, or that nests deeper than its reader allows.
+other format has no way to say, or that [nests
+deeper](../variables.md#nesting-limit) than its reader allows.
 `Document::says_the_same_as` compares two documents without their places and
 comments, and `Document::comments` lists the comments for a comparison of their
 own. A caller checks a rewrite with these, so `write/same.rs` reads both

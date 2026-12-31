@@ -7,7 +7,7 @@ use toml_parser::lexer::TokenKind;
 use super::canonical::{dotted, lift_first, paragraphs_before, settle};
 use super::layout::{Item, ListNode, Node};
 use super::toml::Statements;
-use super::{MAX_BRACKETS, MAX_KEY_PARTS, Output, WriteError, notes, quote, unspaced};
+use super::{MAX_BRACKETS, MAX_TOML_KEY_PARTS, Output, WriteError, notes, quote, unspaced};
 use crate::document::{Content, Data, Table, Value};
 use crate::lines::line_around;
 use crate::native::{BYTE_ORDER_MARK, OPENER, as_template};
@@ -68,13 +68,10 @@ fn node(value: &Value, strings: Strings, is_dotted: bool) -> Node {
         Content::Table(table) | Content::Data(Data { table, .. }) => {
             let mut fields = Vec::new();
             for entry in &table.entries {
-                let goes_on = |key: &[String], _: &Value| is_dotted && key.len() < MAX_KEY_PARTS;
+                let goes_on =
+                    |key: &[String], _: &Value| is_dotted && key.len() < MAX_TOML_KEY_PARTS;
                 let key = vec![entry.key.clone()];
-                let mut value = entry.value.clone();
-                if is_dotted {
-                    settle(&mut value);
-                }
-                dotted(key, value, &goes_on, &mut fields);
+                dotted(key, entry.value.clone(), &goes_on, &mut fields);
             }
             let fields = fields
                 .iter()

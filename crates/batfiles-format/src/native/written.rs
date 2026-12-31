@@ -19,8 +19,13 @@ pub(crate) enum Place {
     Item,
 }
 
-/// Whether `word`, read as `kind` says, is `content`.
-pub(crate) fn is_word(word: &str, kind: Kind, place: Place, content: &Content) -> bool {
+/// Whether `word`, read as `kind` says, is `content`, and why not if something is wrong in it.
+pub(crate) fn is_word(
+    word: &str,
+    kind: Kind,
+    place: Place,
+    content: &Content,
+) -> Result<bool, SyntaxError> {
     let text = match place {
         Place::Item => format!("[{word}]"),
         _ => word.to_owned(),
@@ -29,25 +34,24 @@ pub(crate) fn is_word(word: &str, kind: Kind, place: Place, content: &Content) -
     // A word that starts with `=` would make a key of the one before it.
     let is_key =
         place == Place::Position && (word.starts_with('=') || reader.assigned_key().is_some());
-    if word.is_empty() || is_key || check_characters(&text).is_err() {
-        return false;
+    if word.is_empty() || is_key {
+        return Ok(false);
     }
+    check_characters(&text)?;
     let named = Named {
         name: "",
         has_key: place == Place::Attribute,
         is_scalar: false,
     };
-    let Ok(value) = reader.value(kind, named) else {
-        return false;
-    };
+    let value = reader.value(kind, named)?;
     let read = match &value.content {
         Content::List(list) if place == Place::Item => match list.items.as_slice() {
             [item] => &item.content,
-            _ => return false,
+            _ => return Ok(false),
         },
         read => read,
     };
-    reader.rest().is_empty() && read == content
+    Ok(reader.rest().is_empty() && read == content)
 }
 
 /// Whether a record can start with `label` and a colon.

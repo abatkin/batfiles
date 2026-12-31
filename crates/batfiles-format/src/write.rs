@@ -45,8 +45,8 @@ impl WriteError {
 /// The most brackets and braces that the TOML parser reads within one another.
 const MAX_BRACKETS: usize = 80;
 
-/// The most parts of a key that either reader takes.
-const MAX_KEY_PARTS: usize = 79;
+/// The most parts of a key that the TOML parser reads.
+const MAX_TOML_KEY_PARTS: usize = 79;
 
 impl Document {
     /// This manifest as text in `format`, wrapped where it can be to `width` columns. Writing what

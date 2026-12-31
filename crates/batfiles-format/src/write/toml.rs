@@ -4,7 +4,7 @@
 use super::canonical::{Dotted, dotted, hand_to_items, has_headers, is_tables, lift_first};
 use super::data::{self, Strings, literal};
 use super::layout::{Node, columns, has_comment};
-use super::{MAX_KEY_PARTS, Output, WriteError, notes, quote, unspaced};
+use super::{MAX_TOML_KEY_PARTS, Output, WriteError, notes, quote, unspaced};
 use crate::document::{Comments, Content, Entry, Table, Value};
 use crate::path::FieldPath;
 
@@ -93,8 +93,11 @@ fn headed(
     let written = quote::dotted_key(name);
     match &value.content {
         Content::Table(table) => {
+            let count = before_header(name, path, &table.entries, width);
+            let (before, after) = table.entries.split_at(count);
+            under_headers(output, name, path, before, width)?;
             header(output, &format!("[{written}]"), &value.comments);
-            fields(output, name, path, &table.entries, spacing, width)
+            fields(output, name, path, after, spacing, width)
         }
         Content::List(list) => {
             for (index, item) in list.items.iter().enumerate() {
@@ -108,6 +111,32 @@ fn headed(
         }
         _ => Ok(()),
     }
+}
+
+/// How many of `entries`, the fields of the table at `path`, have to come before its header `name`
+/// to keep their order. One that nests too deep for a line has a header of its own, and nothing
+/// after that is a plain field of this table unless its header is still to come. Only a table can
+/// have that, since the header of a table in a list starts the table.
+fn before_header(name: &[String], path: &FieldPath, entries: &[Entry], width: usize) -> usize {
+    let can_have_header = |entry: &Entry| has_tables(&entry.value.content);
+    let Some(last) = entries.iter().rposition(|entry| !can_have_header(entry)) else {
+        return 0;
+    };
+    let statements = Statements {
+        width,
+        path,
+        is_dotted: false,
+    };
+    let is_too_deep = |entry: &Entry| {
+        let key = vec![entry.key.clone()];
+        let written = statements.write(&mut Output::default(), key, entry.value.clone());
+        written.is_err()
+    };
+    let count = entries[..last].iter().rposition(is_too_deep);
+    let count = count.map_or(0, |index| index + 1);
+    let is_possible =
+        name.len() < MAX_TOML_KEY_PARTS && entries[..count].iter().all(can_have_header);
+    if is_possible { count } else { 0 }
 }
 
 /// Write `entries`, the fields of the table at `path` whose header is `name`, each on a line. One
@@ -138,7 +167,7 @@ fn fields(
             Err(error) => {
                 output.text.truncate(start);
                 let can_have_headers = |entry: &Entry| has_tables(&entry.value.content);
-                if name.len() >= MAX_KEY_PARTS || !rest.iter().all(can_have_headers) {
+                if name.len() >= MAX_TOML_KEY_PARTS || !rest.iter().all(can_have_headers) {
                     return Err(error);
                 }
                 break;
@@ -146,7 +175,19 @@ fn fields(
         }
         rest = after;
     }
-    for entry in rest {
+    under_headers(output, name, path, rest, width)
+}
+
+/// Write `entries`, which are tables and lists of them in the table at `path` whose header is
+/// `name`, each under a header of its own.
+fn under_headers(
+    output: &mut Output,
+    name: &[String],
+    path: &FieldPath,
+    entries: &[Entry],
+    width: usize,
+) -> Result<(), WriteError> {
+    for entry in entries {
         let mut value = entry.value.clone();
         hand_to_items(&mut value);
         let name = [name, std::slice::from_ref(&entry.key)].concat();
@@ -192,7 +233,7 @@ impl Statements<'_> {
     fn write(&self, output: &mut Output, key: Vec<String>, value: Value) -> Result<(), WriteError> {
         let mut fields = Vec::new();
         let goes_on = |key: &[String], value: &Value| {
-            key.len() < MAX_KEY_PARTS && (self.is_dotted || !self.is_line(key, value))
+            key.len() < MAX_TOML_KEY_PARTS && (self.is_dotted || !self.is_line(key, value))
         };
         dotted(key, value, &goes_on, &mut fields);
         for Dotted { key, value } in &fields {

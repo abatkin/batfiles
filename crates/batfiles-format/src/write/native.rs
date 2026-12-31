@@ -1,14 +1,14 @@
 //! Write a document in the native format: a line for each record, aligned with the ones around it,
 //! or several for one that does not fit.
 
-use super::canonical::{Dotted, dotted};
+use super::canonical::{Dotted, dotted, every_line};
 use super::data::{self, Strings, literal};
 use super::layout::{INDENT, Item, ListNode, Node, columns};
-use super::{MAX_KEY_PARTS, Output, WriteError, notes, quote, unspaced};
+use super::{Output, WriteError, notes, quote, unspaced};
 use crate::document::{Comments, Content, Entry, Line, Table, Value};
 use crate::native::{
-    OPENER, Place, as_template, is_expression, is_label, is_template, is_word, kind_at,
-    literal_of_template, refused_character,
+    MAX_KEY_PARTS, OPENER, Place, as_template, is_expression, is_label, is_template, is_word,
+    kind_at, literal_of_template, refused_character,
 };
 use crate::path::FieldPath;
 use crate::records::{
@@ -20,13 +20,13 @@ const MAX_ALIGNED: usize = 40;
 
 /// A record whose words are decided, but not its lines.
 struct Record {
-    /// Its name and a colon, or nothing.
-    label: String,
-    /// The type it writes, or nothing.
-    type_name: &'static str,
-    /// Its values without a key. A record that writes no type and no value has its first attribute
-    /// here instead, since something has to come first.
-    values: Vec<Word>,
+    /// Its name and a colon.
+    label: Option<String>,
+    /// The type it writes.
+    type_name: Option<&'static str>,
+    /// Its values without a key.
+    positional: Vec<Word>,
+    /// Its values with a key, in the order they were written.
     attributes: Vec<Word>,
     block: Option<Block>,
     comments: Comments,
@@ -102,7 +102,7 @@ fn records(
         Content::List(actions) if is_list => {
             for (index, action) in actions.items.iter().enumerate() {
                 let path = path.clone().index(index);
-                let shape = record_type(ACTIONS, action, &path)?;
+                let shape = record_type(ACTIONS, "action", action, &path)?;
                 records.push(record(shape, None, action, &path, width)?);
             }
         }
@@ -123,7 +123,7 @@ fn records(
             for Entry { key, value, .. } in &table.entries {
                 let path = path.clone().key(key);
                 let shape = match name {
-                    "remotes" => record_type(REMOTES, value, &path)?,
+                    "remotes" => record_type(REMOTES, "remote", value, &path)?,
                     "forges" => &FORGE,
                     _ => &VARIABLE,
                 };
@@ -135,16 +135,33 @@ fn records(
     Ok(records)
 }
 
+/// Which of `types` describes `record`, which is a `noun` in an error.
 fn record_type(
     types: &'static [RecordType],
+    noun: &str,
     record: &Value,
     path: &FieldPath,
 ) -> Result<&'static RecordType, WriteError> {
-    typed(types, record).ok_or_else(|| {
-        WriteError::new(
+    if let Some(shape) = typed(types, record) {
+        return Ok(shape);
+    }
+    let Content::Table(table) = &record.content else {
+        return Err(unwritable(path, &record.content));
+    };
+    let field = path.clone().key("type");
+    Err(match table.get("type").map(|value| &value.content) {
+        Some(Content::String(name)) => WriteError::new(
+            &field,
+            format!(
+                "`{}` is an unknown {noun} type, and the native format starts a record with its type",
+                quote::dotted_key(&[name])
+            ),
+        ),
+        Some(content) => unwritable(&field, content),
+        None => WriteError::new(
             path,
-            "the native format writes a record by its type, and this one has none that it knows",
-        )
+            format!("this {noun} has no `type`, which the native format starts a record with"),
+        ),
     })
 }
 
@@ -172,12 +189,9 @@ fn record(
 ) -> Result<Record, WriteError> {
     let is_candidate = CANDIDATES.iter().any(|(_, one)| one.name == shape.name);
     let mut written = Record {
-        label: match label {
-            Some(label) => self::label(label, path)?,
-            None => String::new(),
-        },
-        type_name: if shape.writes_type() { shape.name } else { "" },
-        values: Vec::new(),
+        label: label.map(|label| self::label(label, path)).transpose()?,
+        type_name: shape.writes_type().then_some(shape.name),
+        positional: Vec::new(),
         attributes: Vec::new(),
         block: None,
         comments: record.comments.clone(),
@@ -188,7 +202,7 @@ fn record(
         let Some(field) = first.filter(|_| is_candidate || shape.name == VARIABLE.name) else {
             return Err(unwritable(path, &record.content));
         };
-        written.values.push(Word {
+        written.positional.push(Word {
             key: String::new(),
             node: word(&record.content, field.kind, Place::Position, path)?,
             comments: Comments::default(),
@@ -223,12 +237,12 @@ fn record(
         let position = shape.positional.iter().find(|field| field.name == key);
         match (key.as_str(), position) {
             ("id", None) if label.is_none() && shape.writes_type() => match &value.content {
-                Content::String(id) => written.label = self::label(id, &path)?,
+                Content::String(id) => written.label = Some(self::label(id, &path)?),
                 content => return Err(unwritable(&path, content)),
             },
             ("type", None) if shape.writes_type() && !is_candidate => {}
             // A variable that is a table is never only a value.
-            (_, Some(field)) if shape.name != VARIABLE.name => written.values.push(Word {
+            (_, Some(field)) if shape.name != VARIABLE.name => written.positional.push(Word {
                 key: String::new(),
                 node: word(&value.content, field.kind, Place::Position, &path)?,
                 comments: Comments::default(),
@@ -245,21 +259,24 @@ fn record(
         let message = format!("`{name}` is missing, which the native format writes as a block");
         return Err(WriteError::new(path, message));
     }
-    if !shape.writes_type() && written.values.is_empty() {
+    if written.starts_with_attribute() {
         if written.attributes.is_empty() && written.block.is_none() {
             return Err(WriteError::new(
                 path,
                 "the native format cannot write this without a value",
             ));
         }
-        if shape.name == CASE.name && !written.attributes[0].key.starts_with("command") {
+        if shape.name == CASE.name && table.get("command").is_none() {
             return Err(WriteError::new(
                 path,
                 "a case that the native format can write has a value or a `command`",
             ));
         }
-        let first = written.attributes.drain(..1.min(written.attributes.len()));
-        written.values = first.collect();
+        // It is on the record's own line, and what is above or beside that is about the record.
+        if let Some(first) = written.attributes.first_mut() {
+            let lines = every_line(&mut first.comments);
+            written.comments.above.extend(notes(&lines));
+        }
     }
     Ok(written)
 }
@@ -351,17 +368,28 @@ fn word(content: &Content, kind: Kind, place: Place, path: &FieldPath) -> Result
         Content::Boolean(boolean) => boolean.to_string(),
         Content::String(text) => {
             let is_template = [Kind::Template, Kind::Templates].contains(&kind);
-            return spellings(text, is_template)
-                .into_iter()
-                .find(|written| is_word(written, kind, place, content))
-                .map(Node::Text)
-                .ok_or_else(|| unwritable(path, content));
+            // The last spelling can hold any text, so what is wrong in that is wrong in the text.
+            let mut why = None;
+            for written in spellings(text, is_template) {
+                match is_word(&written, kind, place, content) {
+                    Ok(true) => return Ok(Node::Text(written)),
+                    Ok(false) => why = None,
+                    Err(error) => why = Some(error.message),
+                }
+            }
+            return Err(match why {
+                Some(why) => WriteError::new(
+                    path,
+                    format!("the native format cannot write this text: {why}"),
+                ),
+                None => unwritable(path, content),
+            });
         }
         content => return Err(unwritable(path, content)),
     };
     match is_word(&text, kind, place, content) {
-        true => Ok(Node::Text(text)),
-        false => Err(unwritable(path, content)),
+        Ok(true) => Ok(Node::Text(text)),
+        _ => Err(unwritable(path, content)),
     }
 }
 
@@ -523,9 +551,9 @@ fn write_records(output: &mut Output, mut records: Vec<Record>, indent: usize, w
         let starts_block = |record: &Record| record.comments.above.contains(&Line::Blank);
         let next = rest.iter().skip(1).position(starts_block);
         let (block, after) = rest.split_at_mut(next.map_or(rest.len(), |next| next + 1));
-        if block.iter().any(|record| !record.label.is_empty()) {
-            for record in block.iter_mut().filter(|record| record.label.is_empty()) {
-                record.label = "-".to_owned();
+        if block.iter().any(|record| record.label.is_some()) {
+            for record in block.iter_mut() {
+                record.label.get_or_insert_with(|| "-".to_owned());
             }
         }
         let shared = Columns::of(block);
@@ -543,9 +571,9 @@ impl Columns {
             Some(widest) => widest + 1,
         };
         Self {
-            label: widest(&|record| columns(&record.label)),
-            type_name: widest(&|record| columns(record.type_name)),
-            value: widest(&|record| match record.values.as_slice() {
+            label: widest(&|record| record.label.as_deref().map_or(0, columns)),
+            type_name: widest(&|record| record.type_name.map_or(0, columns)),
+            value: widest(&|record| match record.positional.as_slice() {
                 [first, _, ..] => first
                     .node
                     .one_line()
@@ -577,6 +605,20 @@ impl RenderedLine {
 }
 
 impl Record {
+    /// Whether nothing comes before its first attribute but a label.
+    fn starts_with_attribute(&self) -> bool {
+        self.type_name.is_none() && self.positional.is_empty()
+    }
+
+    /// The words that are always on the first line if they fit, and the attributes that have lines
+    /// of their own if not all fit.
+    fn words(&self) -> (&[Word], &[Word]) {
+        match self.starts_with_attribute() {
+            true => self.attributes.split_at(self.attributes.len().min(1)),
+            false => (&self.positional, &self.attributes),
+        }
+    }
+
     fn write(&mut self, output: &mut Output, shared: &Columns, indent: usize, width: usize) {
         let inner = indent + INDENT;
         // What the comment beside a word goes after ends its line, so a brace cannot follow it.
@@ -625,9 +667,9 @@ impl Record {
 
     /// The label and the type.
     fn start(&self, shared: &Columns) -> String {
-        let mut line = self.label.clone();
-        if !self.type_name.is_empty() {
-            align(&mut line, shared.label, self.type_name);
+        let mut line = self.label.clone().unwrap_or_default();
+        if let Some(type_name) = self.type_name {
+            align(&mut line, shared.label, type_name);
         }
         line
     }
@@ -637,11 +679,11 @@ impl Record {
         shared.label + shared.type_name
     }
 
-    /// The first line up to the last value without a key, if those can all be on it.
+    /// The first line with the words that are always on it, if they can be.
     fn first_line(&self, shared: &Columns) -> Option<String> {
         let mut line = self.start(shared);
         let mut column = self.value_column(shared);
-        for word in &self.values {
+        for word in self.words().0 {
             let value = format!("{}{}", word.key, word.node.one_line()?);
             align(&mut line, column, &value);
             column += shared.value;
@@ -651,12 +693,13 @@ impl Record {
 
     fn one_line(&self, shared: &Columns) -> Option<String> {
         let mut line = self.first_line(shared)?;
-        for (index, word) in self.attributes.iter().enumerate() {
+        let (first, rest) = self.words();
+        for (index, word) in rest.iter().enumerate() {
             if word.comments.beside.is_some() || !notes(&word.comments.above).is_empty() {
                 return None;
             }
             let value = format!("{}{}", word.key, word.node.one_line()?);
-            let column = match index == 0 && self.values.is_empty() {
+            let column = match index == 0 && first.is_empty() {
                 true => self.value_column(shared),
                 false => 0,
             };
@@ -669,7 +712,8 @@ impl Record {
     fn many_lines(&self, shared: &Columns, indent: usize, width: usize) -> Vec<RenderedLine> {
         let inner = indent + INDENT;
         let brace = self.brace().len();
-        let last_value = self.attributes.is_empty();
+        let (first, rest) = self.words();
+        let last_value = rest.is_empty();
         let mut lines = Vec::new();
         let after = if last_value { brace } else { 0 };
         match self.first_line(shared) {
@@ -678,8 +722,8 @@ impl Record {
             }
             _ => {
                 let mut line = self.start(shared);
-                for (index, word) in self.values.iter().enumerate() {
-                    let after = if last_value && index + 1 == self.values.len() {
+                for (index, word) in first.iter().enumerate() {
+                    let after = if last_value && index + 1 == first.len() {
                         brace
                     } else {
                         0
@@ -696,12 +740,8 @@ impl Record {
                 lines.push(RenderedLine::plain(line));
             }
         }
-        for (index, word) in self.attributes.iter().enumerate() {
-            let after = if index + 1 == self.attributes.len() {
-                brace
-            } else {
-                0
-            };
+        for (index, word) in rest.iter().enumerate() {
+            let after = if index + 1 == rest.len() { brace } else { 0 };
             let column = inner + columns(&word.key);
             let value = word.node.laid_out(inner, column, after, width);
             lines.push(RenderedLine {

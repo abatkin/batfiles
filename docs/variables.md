@@ -354,6 +354,12 @@ For example, `a.b = 1` under `[data]` gives `a` depth 1, as `a = { b = 1 }`
 does. `[[data.a]]` with `b = 1` below it gives `a` depth 2, as
 `a = [{ b = 1 }]` does.
 
+One value can have at most 80 brackets and braces within one another. Tables
+from dotted keys and headers do not count toward that, so data that nests deeper
+needs some of those. Only TOML has headers for a literal of `edit-config` or for
+inclusion data, so a manifest can hold a literal there that the native format
+cannot.
+
 This machine's `data.toml` and an inclusion can replace a top-level key; see
 [data precedence](environment.md#data-precedence).
 
