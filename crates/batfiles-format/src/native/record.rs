@@ -19,7 +19,7 @@ const ID: &str = "id";
 const VALUE: &str = "value";
 
 /// The most parts a dotted key has, as in TOML, which bounds how deep a document can nest.
-const MAX_KEY_PARTS: usize = 80;
+pub(crate) const MAX_KEY_PARTS: usize = 80;
 
 /// Asked about a line at the left margin that cannot start a record.
 const UNINDENTED: &str =
@@ -98,9 +98,9 @@ impl Record {
 
 /// How an error names the type of a record.
 fn shown(shape: &RecordType) -> String {
-    match shape.name.starts_with("a ") {
-        true => shape.name.to_owned(),
-        false => format!("`{}`", shape.name),
+    match shape.writes_type() {
+        true => format!("`{}`", shape.name),
+        false => shape.name.to_owned(),
     }
 }
 
@@ -118,16 +118,20 @@ fn positions(shape: &RecordType) -> String {
     }
 }
 
-/// How the value at `rest`, the parts of a key after the one that names `field`, is read.
-fn kind_at(field: &Field, rest: &[KeyPart]) -> Kind {
-    match (field.kind, rest) {
+/// How the value of an attribute is read whose key has `part` right after the name of its
+/// `field`, or nothing. One that `field` does not describe is a template.
+pub(crate) fn kind_at(field: Option<&Field>, part: Option<&str>) -> Kind {
+    let Some(field) = field else {
+        return Kind::Template;
+    };
+    match (field.kind, part) {
         (Kind::Data, _) => Kind::Data,
         (Kind::Templates, _) => Kind::Template,
-        (kind, []) => kind,
-        (_, [part, ..]) => field
+        (kind, None) => kind,
+        (_, Some(part)) => field
             .fields
             .iter()
-            .find(|inner| inner.name == part.name)
+            .find(|inner| inner.name == part)
             .map_or(Kind::Template, |inner| inner.kind),
     }
 }
@@ -309,7 +313,7 @@ impl Reader<'_> {
     }
 
     /// Pass the label here and return it without its colon, if there is one.
-    fn label(&mut self) -> Option<KeyPart> {
+    pub(super) fn label(&mut self) -> Option<KeyPart> {
         let word = self.word();
         let name = self.text[word.clone()].strip_suffix(':')?;
         if name.is_empty() || name.starts_with(['"', '\'']) {
@@ -623,7 +627,7 @@ impl Reader<'_> {
                 ));
             }
         }
-        let kind = field.map_or(Kind::Template, |field| kind_at(field, &parts[1..]));
+        let kind = kind_at(field, parts.get(1).map(|part| part.name.as_str()));
         if kind == Kind::Data && parts.len() > 1 {
             let end = self.toml_end(self.at, false)?;
             let last = parts.last().map_or(start, |part| part.span.start);

@@ -46,6 +46,192 @@ fn both_manifests_of_a_fixture_are_the_same() {
     }
 }
 
+fn read(text: &str, format: Format) -> Document {
+    match format {
+        Format::Native => native(text),
+        Format::Toml => document(text),
+    }
+}
+
+/// Check that `document` declares the same, with the same comments, once it is written in each
+/// format, and once that is written in each again.
+fn assert_rewritten(document: &Document, what: &str) {
+    let declared = built(document);
+    for width in [120, 60] {
+        for first in [Format::Native, Format::Toml] {
+            let text = document.write(first, width).expect(what);
+            let once = read(&text, first);
+            for second in [Format::Native, Format::Toml] {
+                let text = once.write(second, width).expect(what);
+                let twice = read(&text, second);
+                for read in [&once, &twice] {
+                    assert!(read.says_the_same_as(document), "{what}\n{text}");
+                    assert_eq!(built(read), declared, "{what}\n{text}");
+                    assert_eq!(read.comments(), document.comments(), "{what}\n{text}");
+                }
+                assert_eq!(twice.write(second, width).expect(what), text, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fixture_declares_the_same_when_it_is_written_in_either_format() {
+    for (name, toml, conf) in TWINS {
+        assert_rewritten(&document(&addressed(toml)), name);
+        assert_rewritten(&native(&addressed(conf)), name);
+    }
+    assert_rewritten(&native(INDENTED), "INDENTED");
+    assert_rewritten(&document(TWO_ACTIONS), "TWO_ACTIONS");
+}
+
+/// What `document` declares, or none if batfiles refuses it.
+fn declared(document: &Document) -> Option<String> {
+    let manifest = Manifest::from_document(document, ManifestFormat::Toml, ReadAs::Leaf);
+    manifest.ok().map(|manifest| format!("{manifest:#?}"))
+}
+
+/// The writers' own comparison is not asked here, since it could share a mistake with them.
+#[test]
+fn a_rewritten_manifest_is_valid_only_if_the_original_was() {
+    let remote = "[remotes.core]\ntype = \"git\"\nurl = \"https://e.example/a.git\"\n\n";
+    let action = |fields: &str| format!("{remote}[[actions]]\n{fields}\n");
+    let mut texts = Vec::new();
+    for source in [
+        r#""files/a""#,
+        r#""@core""#,
+        r#""@core/x""#,
+        r#""@/x""#,
+        r#"{ remote = "core" }"#,
+        r#"{ remote = "core", path = "" }"#,
+        r#"{ remote = "core", path = "x" }"#,
+        r#"{ remote = "core", path = "/x" }"#,
+        r#"{ remote = "core", path = "../x" }"#,
+        r#"{ remote = "core/x" }"#,
+        r#"{ remote = "core/x", path = "" }"#,
+        r#"{ remote = "core/x", path = "y" }"#,
+        r#"{ remote = "" }"#,
+        r#"{ remote = "", path = "core/x" }"#,
+        r#"{ remote = "@core", path = "x" }"#,
+        r#"{ remote = "core", path = "x", ref = "main" }"#,
+        r#"{ path = "x" }"#,
+        r#"{ path = "@core/x" }"#,
+        "{}",
+    ] {
+        for (kind, from, to) in [
+            ("symlink", "source", "dest"),
+            ("copy-dir", "source-dir", "dest-dir"),
+            ("git-clone-list", "source", "dest-dir"),
+        ] {
+            let fields = format!("type = \"{kind}\"\n{from} = {source}\n{to} = \"~/a\"");
+            texts.push(action(&fields));
+        }
+    }
+    let deep = |depth: usize| format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
+    for value in [
+        r#"value = "${x}""#.to_owned(),
+        r#"template = "$${x}", value = 1"#.to_owned(),
+        r#"template = "${facts.os}""#.to_owned(),
+        r#"expression = "1""#.to_owned(),
+        format!("value = {}", deep(75)),
+    ] {
+        texts.push(action(&format!(
+            "type = \"edit-config\"\ndest = \"~/a.json\"\nvalues = [{{ path = [\"k\"], {value} }}]"
+        )));
+    }
+    for depth in [78, 79, 80] {
+        texts.push(action(&format!(
+            "type = \"edit-config\"\ndest = \"~/a.json\"\n[[actions.values]]\npath = [\"k\"]\n\
+             value = {}",
+            deep(depth)
+        )));
+    }
+    texts.push(action(
+        "type = \"include-remote\"\nremote = \"core\"\nvars = {}\ndata = {}",
+    ));
+    texts.push(action(
+        "type = \"run\"\ncommand = \"a\"\nenv = {}\ntrigger = {}",
+    ));
+    texts.push("[default-disabled]\nactions = [{ id = \"a\" }, { id = \"b/c\" }]\n".to_owned());
+    texts.push("[default-disabled]\ngroups = [{ id = \"a\" }]\nactions = []\n".to_owned());
+    texts.push("[vars]\na = { value = \"x\" }\n".to_owned());
+    for text in [
+        "actions = {}",
+        "remotes = []",
+        "vars = []",
+        "data = []",
+        "unknown = []",
+        "default-disabled = { typo = [] }",
+        "default-disabled = { actions = { a = { id = \"b\" } } }",
+        "vars = { a = { cases = { b = { value = \"c\" } } } }",
+        "actions = [{ type = \"edit-config\", dest = \"~/a.json\", \
+         values = { a = { path = [\"k\"], template = \"hi\" } } }]",
+    ] {
+        texts.push(format!("{text}\n"));
+    }
+
+    let (mut valid, mut invalid) = (0, 0);
+    for text in texts {
+        let document = document(&text);
+        let expected = declared(&document);
+        match &expected {
+            Some(_) => valid += 1,
+            None => invalid += 1,
+        }
+        for format in [Format::Native, Format::Toml] {
+            let written = match document.write(format, 120) {
+                Ok(written) => written,
+                // Only what is not valid can have no native form here.
+                Err(error) => {
+                    let is_allowed = format == Format::Native && expected.is_none();
+                    assert!(is_allowed, "{error:?}\n{text}");
+                    continue;
+                }
+            };
+            assert_eq!(
+                declared(&read(&written, format)),
+                expected,
+                "{text}\n{written}"
+            );
+        }
+    }
+    assert!(valid > 15 && invalid > 40, "{valid} and {invalid}");
+}
+
+/// These are declared in another way once they are native: a comment moves out of an expression, a
+/// control character in a string of one is escaped, and a template with nothing to evaluate is a value.
+#[test]
+fn an_assignment_that_is_declared_in_another_way_is_as_valid_as_it_was() {
+    for (assigned, is_valid) in [
+        (r#"expression = "1 // } x\u001By""#, true),
+        (r#"expression = "[1, // }\n 2] // }""#, true),
+        (r#"expression = "'//}' // }""#, true),
+        (r#"expression = "1 // }\n 2""#, false),
+        (r#"expression = "'a\rb'""#, true),
+        (r#"expression = "1\r""#, false),
+        (r#"expression = "1\r // }\n""#, false),
+        (r#"expression = "\u00A01""#, false),
+        (r#"expression = "1 // }\u000B""#, true),
+        (r#"expression = "'\\\u001b'""#, false),
+        (r#"expression = "// }""#, false),
+        (r#"template = "$${x} it's""#, true),
+    ] {
+        let text = format!(
+            "[[actions]]\ntype = \"edit-config\"\ndest = \"~/a.json\"\n\
+             values = [{{ path = [\"k\"], {assigned} }}]\n"
+        );
+        let document = document(&text);
+        assert_eq!(declared(&document).is_some(), is_valid, "{text}");
+        match document.write(Format::Native, 120) {
+            Ok(written) => {
+                let declared = declared(&native(&written));
+                assert_eq!(declared.is_some(), is_valid, "{text}\n{written}");
+            }
+            Err(error) => assert!(!is_valid, "{error:?}"),
+        }
+    }
+}
+
 /// Every comment and blank line in `document`, in any order.
 fn lines_of(document: &Document) -> Vec<String> {
     fn add(lines: &mut Vec<String>, more: &[Line]) {
@@ -427,7 +613,7 @@ struct Described {
 impl Described {
     /// Whether what the record starts with is an alternative to a `command`, and not required.
     fn is_alternative(&self) -> bool {
-        [VARIABLE.name, CASE.name].contains(&self.shape.name)
+        self.shape.takes_command()
     }
 
     /// A record that has `field` before its required fields, but not `without`.
@@ -481,11 +667,13 @@ impl Described {
             .is_err_and(|error| matches!(error.problem(), Problem::UnknownField(_)));
         if !is_table {
             assert!(field.fields.is_empty(), "{what}");
+            assert_ne!(field.kind, Kind::RepositoryPath, "{what}");
             return;
         }
         let names = expected(&self.record(&format!("{name} = {}", value("{ nope = 1 }")), name));
-        // A repository path has a table spelling, and `@remote/path` says the same.
-        if names != ["remote", "path"] {
+        let is_path = names == ["remote", "path"];
+        assert_eq!(is_path, field.kind == Kind::RepositoryPath, "{what}");
+        if !is_path {
             let described = field.fields.iter().map(|field| field.name).collect();
             assert_same(names, described, &what);
         }
@@ -547,7 +735,7 @@ fn records_are_described_as_the_manifest_types_read_them() {
         let is_action = records::ACTIONS.iter().any(|one| one.name == shape.name)
             && record.around.0.starts_with("actions");
         // A variable with only a value is that string and has no table.
-        let has_value = shape.name != VARIABLE.name;
+        let has_value = !shape.is_variable();
         let positional = || shape.positional.iter().filter(|_| has_value);
 
         let expected = expected(&record.record("nope = 1", ""));
@@ -657,7 +845,7 @@ fn a_bad_value_is_refused_in_the_native_formats_own_terms() {
             }
             check(&positional[..position]);
         }
-        let is_alternative = [VARIABLE.name, CASE.name].contains(&shape.name);
+        let is_alternative = shape.takes_command();
         for field in shape.attributes() {
             let keys = [field.name.to_owned(), format!("{}.nope", field.name)];
             let inner = field.fields.iter();
@@ -695,5 +883,6 @@ fn a_field_is_read_as_its_own_record_type_says() {
     assert_eq!(kind(remotes, "archive", "executable"), Some(Kind::Literal));
     let actions = records::ACTIONS;
     assert_eq!(kind(actions, "fetch-file", "source"), Some(Kind::Template));
-    assert_eq!(kind(actions, "symlink", "source"), Some(Kind::Literal));
+    let path = Some(Kind::RepositoryPath);
+    assert_eq!(kind(actions, "symlink", "source"), path);
 }

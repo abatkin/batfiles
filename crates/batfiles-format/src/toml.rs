@@ -7,10 +7,11 @@ use std::ops::Range;
 use toml_edit::{InlineTable, Item, Key, TableLike};
 
 use crate::depth;
-use crate::document::{Comments, Content, Data, Document, Entry, List, Table, Value};
+use crate::document::{Comments, Content, Data, Document, Entry, Line, List, Table, Value};
 use crate::lines::{comment, comments_between, line_around, whole_lines};
 use crate::records::DATA;
 use crate::syntax::{SyntaxError, moved};
+use crate::write::Format;
 
 pub(crate) fn read(text: &str) -> Result<Document, SyntaxError> {
     Ok(convert(text, &parse(text)?))
@@ -159,7 +160,10 @@ fn convert(text: &str, parsed: &toml_edit::Document<&str>) -> Document {
 fn convert_plain(text: &str, parsed: &toml_edit::Document<&str>) -> Document {
     let mut sections = table(text, parsed.as_table(), &Placed::Lines);
     sections.closing = whole_lines(written(text, Some(parsed.trailing())));
-    Document { sections }
+    Document {
+        sections,
+        format: Format::Toml,
+    }
 }
 
 /// How the comments around the fields of a table are found.
@@ -219,7 +223,15 @@ fn field(text: &str, key: &Key, item: &Item, placed: &Placed) -> Option<Value> {
                     beside: comment(written(text, source.decor().suffix())),
                 },
                 Placed::Between(comments) => {
-                    comments.get(&key_start(key)).cloned().unwrap_or_default()
+                    let mut comments = comments.get(&key_start(key)).cloned().unwrap_or_default();
+                    // The parser allows line breaks around an `=` between braces.
+                    for space in [key.leaf_decor().suffix(), source.decor().prefix()] {
+                        let lines = whole_lines(written(text, space)).into_iter();
+                        comments
+                            .above
+                            .extend(lines.filter(|line| *line != Line::Blank));
+                    }
+                    comments
                 }
             };
             value(text, source, comments)

@@ -4,6 +4,7 @@
 use std::fmt;
 use std::path::Path;
 
+use batfiles_format::dotted_key;
 use serde::Deserialize;
 
 use crate::manifest::data::DataValue;
@@ -128,24 +129,4 @@ impl From<&[String]> for ConfigPath {
     fn from(keys: &[String]) -> Self {
         Self(keys.to_vec())
     }
-}
-
-/// `keys` as the native format writes them in one key, quoting each that needs it.
-pub(crate) fn dotted_key(keys: &[impl AsRef<str>]) -> String {
-    let keys: Vec<String> = keys
-        .iter()
-        .map(|key| match key.as_ref() {
-            key if is_bare(key) => key.to_owned(),
-            key => quoted_value(key),
-        })
-        .collect();
-    keys.join(".")
-}
-
-/// Whether a dotted key can hold `key` without quotes.
-fn is_bare(key: &str) -> bool {
-    !key.is_empty()
-        && key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }

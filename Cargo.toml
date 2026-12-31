@@ -21,12 +21,13 @@ rust-version = "1.94"
 # Dependencies more than one package declares.
 [workspace.dependencies]
 serde = "1"
-simple-expressions = "0.8.1"
+simple-expressions = "0.8.2"
 toml_datetime = "1"
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+unicode-width = { version = "0.2", default-features = false }
 
 [dependencies]
-# Reads manifest text.
+# Reads and writes manifest text.
 batfiles-format = { path = "crates/batfiles-format" }
 
 # CLI parsing and help.
@@ -96,7 +97,7 @@ toml_edit.workspace = true
 saphyr-parser = "0.4.1"
 
 # How many terminal cells text takes, which places the marks under a quoted manifest line.
-unicode-width = { version = "0.2", default-features = false }
+unicode-width.workspace = true
 
 # Whether two paths reach one file, which std cannot say on Windows.
 [target.'cfg(windows)'.dependencies]

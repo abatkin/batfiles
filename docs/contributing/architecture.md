@@ -119,7 +119,7 @@ policy differs from seeds.
 | Package | Owns |
 | --- | --- |
 | `batfiles`, at the root | The binary, and everything the other package does not: file access, output, the manifest types under `src/manifest/`, and their validation. Its `Cargo.toml` holds the version the release scripts read. |
-| `crates/batfiles-format` | Manifest text in TOML or the native format, the document either is read into, and how the native format writes each record type. Also the text of clone lists and `data.toml`, and the nesting guard for TOML that `toml_edit` parses. It takes text from its caller, touches no files, and prints nothing. |
+| `crates/batfiles-format` | Manifest text in TOML or the native format, the document either is read into, how the native format writes each record type, and the writers of a document as text in either format. Also the text of clone lists and `data.toml`, and the nesting guard for TOML that `toml_edit` parses. It takes text from its caller, touches no files, and prints nothing. |
 
 `batfiles-format` reads the text of a leaf or included manifest into a
 `Document`: its sections, records, and fields in the order they were written,
@@ -140,6 +140,21 @@ or type goes there as well as in the manifest types, and a test beside those
 types fails until the two agree. The reader applies the native format's quotes
 and escapes, and hands on each template as TOML would hold it. It parses every
 interpolation in the text for its end and its errors, but evaluates nothing.
+
+`Document::write` writes a document as text in either format, for a width that it
+wraps to where it can. `write/canonical.rs` first settles what does not depend on
+syntax: one spelling for what has several, the order of a record's fields, and a
+place for each comment. The writers then only lay the result out, taking
+positions and quoting rules from `records.rs`. Text that is written, read, and
+written again does not change. A document that validation refuses can still be
+written in the format it was read from; a `WriteError` names the field that the
+other format has no way to say, or that [nests
+deeper](../variables.md#nesting-limit) than its reader allows.
+`Document::says_the_same_as` compares two documents without their places and
+comments, and `Document::comments` lists the comments for a comparison of their
+own. A caller checks a rewrite with these, so `write/same.rs` reads both
+documents as they are and names each pair of spellings that it takes as the same.
+It must not use the canonical form, or a mistake there would pass the check.
 
 `Manifest::parse` builds the manifest's types from a document through serde and
 validates them. A refused value or a broken rule is reported by the
@@ -394,7 +409,8 @@ and checks.
 
 Every manifest in `tests/fixtures` has a twin of the same name in
 `tests/fixtures-native`, in the native format. Tests check that both load as the
-same manifest, so change the two together.
+same manifest, so change the two together. They, and every manifest in the
+documentation, are also checked to mean the same once written in either format.
 
 Two fixture repositories stand in for real dotfiles under rule 8. The personal
 one, `tests/fixtures/leaf`, holds symlinks, seeded copies, and a tree with files

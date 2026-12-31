@@ -126,6 +126,24 @@ fn a_part_of_a_key_that_holds_a_dot_keeps_its_quotes() {
     }
 }
 
+/// A key with characters that do not show is reported as the manifest can hold it.
+#[test]
+fn a_reported_key_can_be_pasted_back() {
+    let assigning = |key: &str| {
+        let manifest = "[actions]\nedit-config ~/a.json {\n  KEY = 1\n  KEY = 1\n}\n";
+        refused(&leaf(&manifest.replace("KEY", key)))
+    };
+    let key = r#""a\u00A0b"."\u001B[31m".'"'.c"#;
+    // The same key again, with characters the reader takes as they are.
+    for written in [key, "\"a\u{a0}b\".\"\\u001b[31m\".\"\\\"\".c"] {
+        let stderr = assigning(written);
+        assert!(
+            stderr.contains(&format!("assigns `{key}` more than once")),
+            "{stderr}"
+        );
+    }
+}
+
 #[test]
 fn a_swapped_source_and_dest_are_asked_about() {
     let error = refused(&leaf("[actions]\nzshrc: symlink ~/.zshrc files/zshrc\n"));

@@ -2,9 +2,9 @@
 //! name tables, keys, or fields that the author did not write.
 
 use batfiles_format::records::{self, Field, Kind, RecordType};
-use batfiles_format::{Content, Document, FieldPath, Problem, ReadError, Step};
+use batfiles_format::{Content, Document, FieldPath, Problem, ReadError, Step, dotted_key};
 
-use super::assignment::{ConfigPath, dotted_key};
+use super::assignment::ConfigPath;
 use super::check::{ManifestErrorKind, named_remote_of, tree_of};
 use super::data::{DATE_OR_TIME, NOT_FINITE, not_data};
 use super::file::ManifestFormat;
@@ -187,7 +187,7 @@ fn wrong_value(
     expected: &str,
 ) -> String {
     if let [] | ["value"] = keys {
-        return match shape.name == records::VARIABLE.name || shape.name == records::CASE.name {
+        return match shape.takes_command() {
             true => format!("{} holds one string; a list goes in `[data]`", shape.name),
             false => format!("`{}` takes one address", shape.name),
         };
@@ -230,7 +230,7 @@ fn expected_in(shape: &RecordType, keys: &[&str], described: &str) -> String {
             _ => "one URL".to_owned(),
         },
         ["repository"] => "the URL or path of one Git repository".to_owned(),
-        ["source" | "source-dir"] => "a repository path or `@remote/path`".to_owned(),
+        _ if kind == Some(Kind::RepositoryPath) => "a repository path or `@remote/path`".to_owned(),
         [name] if matches!(kind, Some(Kind::Templates | Kind::Data)) => {
             format!("written an entry at a time, as `{name}.<name>=<value>`")
         }
@@ -275,9 +275,9 @@ fn unknown_attribute(shape: &RecordType, keys: &[&str]) -> String {
         .iter()
         .map(|field| format!("`{prefix}{}`", field.name))
         .collect();
-    let taker = match shape.name.starts_with("a ") {
-        true => shape.name.to_owned(),
-        false => format!("`{}`", shape.name),
+    let taker = match shape.writes_type() {
+        true => format!("`{}`", shape.name),
+        false => shape.name.to_owned(),
     };
     format!(
         "unknown attribute `{written}`: {taker} takes {}",

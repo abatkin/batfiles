@@ -9,10 +9,10 @@ use crate::records::{ACTIONS, CANDIDATES, CASE, FORGE, Field, Kind, REMOTES, Rec
 use crate::syntax::SyntaxError;
 
 /// SplitMix64, so that a seed always makes the same manifest.
-struct Random(u64);
+pub(crate) struct Random(pub u64);
 
 impl Random {
-    fn below(&mut self, bound: usize) -> usize {
+    pub fn below(&mut self, bound: usize) -> usize {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut mixed = self.0;
         mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -20,15 +20,15 @@ impl Random {
         ((mixed ^ (mixed >> 31)) % bound as u64) as usize
     }
 
-    fn chance(&mut self, percent: usize) -> bool {
+    pub fn chance(&mut self, percent: usize) -> bool {
         self.below(100) < percent
     }
 
-    fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
+    pub fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
         from[self.below(from.len())]
     }
 
-    fn pieces(&mut self, most: usize) -> String {
+    pub fn pieces(&mut self, most: usize) -> String {
         (0..self.below(most + 1))
             .map(|_| self.pick(PIECES))
             .collect()
@@ -36,11 +36,24 @@ impl Random {
 }
 
 /// What text is made of: all that means something in one format or the other.
-const PIECES: &[&str] = &[
+pub(crate) const PIECES: &[&str] = &[
     "a", "é", "1", "\"", "'", "\"\"\"", "'''", "[", "]", "{", "}", "\n", "\r\n", " ", "\t", "#",
     "$", "${", "$${", "${x}", ",", "=", "\\", "\\n", "\\u0041", ":", ".", "-", "//", "/*", "\u{1}",
     "\u{7f}", "😀",
 ];
+
+pub(crate) const SEEDS: u64 = 3000;
+
+/// Run `check` for each seed, on every processor.
+pub(crate) fn for_each_seed(check: impl Fn(u64) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for first in 0..threads {
+            let check = &check;
+            scope.spawn(move || (0..SEEDS).skip(first).step_by(threads).for_each(check));
+        }
+    });
+}
 
 const EXPRESSIONS: &[&str] = &[
     "${x}",
@@ -93,7 +106,7 @@ fn plain(parts: &[Part]) -> Option<String> {
 }
 
 /// `text` as a TOML string with escapes.
-fn double_quoted(random: &mut Random, text: &str) -> String {
+pub(crate) fn double_quoted(random: &mut Random, text: &str) -> String {
     let is_multiline = random.chance(30);
     let delimiter = if is_multiline { "\"\"\"" } else { "\"" };
     let mut written = delimiter.to_owned();
@@ -120,7 +133,7 @@ fn double_quoted(random: &mut Random, text: &str) -> String {
 }
 
 /// `text` as a TOML string without escapes, if there is one.
-fn single_quoted(random: &mut Random, text: &str) -> Option<String> {
+pub(crate) fn single_quoted(random: &mut Random, text: &str) -> Option<String> {
     let has_control = |but: &[char]| {
         text.chars()
             .any(|c| c.is_ascii_control() && !but.contains(&c))
@@ -173,7 +186,7 @@ fn word(random: &mut Random, parts: &[Part], place: Place) -> String {
     }
 }
 
-fn of(content: Content) -> Value {
+pub(crate) fn of(content: Content) -> Value {
     Value {
         content,
         comments: Comments::default(),
@@ -181,7 +194,7 @@ fn of(content: Content) -> Value {
     }
 }
 
-fn put(table: &mut Table, key: &str, content: Content) {
+pub(crate) fn put(table: &mut Table, key: &str, content: Content) {
     table.entries.push(Entry {
         key: key.to_owned(),
         value: of(content),
@@ -189,7 +202,7 @@ fn put(table: &mut Table, key: &str, content: Content) {
     });
 }
 
-fn list(items: impl IntoIterator<Item = Content>) -> Content {
+pub(crate) fn list(items: impl IntoIterator<Item = Content>) -> Content {
     Content::List(List {
         items: items.into_iter().map(of).collect(),
         closing: Vec::new(),
@@ -197,10 +210,10 @@ fn list(items: impl IntoIterator<Item = Content>) -> Content {
 }
 
 /// A manifest as it is written, and how many comments it has.
-struct Writer {
+pub(crate) struct Writer {
     random: Random,
-    text: String,
-    comments: usize,
+    pub text: String,
+    pub comments: usize,
 }
 
 impl Writer {
@@ -578,7 +591,7 @@ impl Writer {
 }
 
 /// The manifest that `seed` makes, and what it should be read as.
-fn manifest(seed: u64) -> (Writer, Table) {
+pub(crate) fn manifest(seed: u64) -> (Writer, Table) {
     let mut writer = Writer {
         random: Random(seed),
         text: String::new(),

@@ -5,6 +5,7 @@ mod block;
 mod quoted;
 mod record;
 mod text;
+mod written;
 
 use std::ops::Range;
 
@@ -16,9 +17,15 @@ use crate::document::{Comments, Content, Document, Entry, Line, List, Table, Val
 use crate::records::{DATA, ENTRIES, SECTIONS};
 use crate::syntax::SyntaxError;
 use crate::toml;
+use crate::write::Format;
+
+pub(crate) use self::quoted::{OPENER, as_template, literal_of_template};
+pub(crate) use self::record::MAX_KEY_PARTS;
+pub(crate) use self::record::kind_at;
+pub(crate) use self::written::{Place, is_expression, is_label, is_template, is_word};
 
 /// The byte order mark a file may start with.
-const BYTE_ORDER_MARK: &str = "\u{feff}";
+pub(crate) const BYTE_ORDER_MARK: &str = "\u{feff}";
 
 /// The section whose records are a list. Every other one is a table.
 const ACTIONS: &str = "actions";
@@ -54,14 +61,27 @@ fn reader(text: &str) -> Reader<'_> {
     reader
 }
 
+/// The first control character of `text` that a manifest cannot hold as it is.
+pub(crate) fn refused_character(text: &str) -> Option<char> {
+    refused_at(text).map(|(_, character)| character)
+}
+
+/// That character, and where it is.
+fn refused_at(text: &str) -> Option<(usize, char)> {
+    let mut characters = text.char_indices();
+    characters.find(|(at, _)| starts_with_refused(&text[*at..]))
+}
+
+/// Whether the first character of `text` is a control character that a manifest cannot hold as it
+/// is.
+pub(crate) fn starts_with_refused(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_control() && !['\t', '\n'].contains(&c))
+        && !text.starts_with("\r\n")
+}
+
 /// Refuse the control characters that TOML does, so that either format can hold any text.
 fn check_characters(text: &str) -> Result<(), SyntaxError> {
-    let refused = text.char_indices().find(|(at, character)| match character {
-        '\t' | '\n' => false,
-        '\r' => !text[at + 1..].starts_with('\n'),
-        character => character.is_ascii_control(),
-    });
-    let Some((at, character)) = refused else {
+    let Some((at, character)) = refused_at(text) else {
         return Ok(());
     };
     let code = u32::from(character);
@@ -91,7 +111,10 @@ impl Reader<'_> {
             let above = self.margin("record or section")?;
             if self.next().is_none() {
                 sections.closing = above;
-                return Ok(Document { sections });
+                return Ok(Document {
+                    sections,
+                    format: Format::Native,
+                });
             }
             if self.next() != Some('[') {
                 match sections.entries.last_mut() {
@@ -142,7 +165,10 @@ impl Reader<'_> {
                     entries: vec![section],
                     closing: above,
                 };
-                return Ok(Document { sections });
+                return Ok(Document {
+                    sections,
+                    format: Format::Native,
+                });
             }
             entries.items.push(self.clone_list_entry(above)?);
         }
@@ -367,4 +393,4 @@ fn example(section: &str, name: Option<&str>) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
