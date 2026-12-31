@@ -23,19 +23,25 @@ pub(crate) fn run(args: &FmtArgs, session: &Session<'_>) -> Result<(), Error> {
     format_file(&path, args, session.reporter, Document::write)
 }
 
-/// Why a manifest was not formatted, or is not. The file is as it was.
+/// Why a manifest was not formatted, or is not. `fmt` left the file alone.
 #[derive(Debug, ThisError)]
 pub(crate) enum FormatError {
     /// What `--check` fails with.
     #[error("{} is not formatted", shown_path(.path))]
     NotFormatted { path: PathBuf },
 
+    #[error("cannot format {}: it is not a regular file", shown_path(.path))]
+    NotAFile { path: PathBuf },
+
+    #[error("cannot replace {} because it is a symlink", shown_path(.path))]
+    IsSymlink { path: PathBuf },
+
+    /// Something else wrote the manifest while it was being formatted.
     #[error(
-        "cannot format {}: it is a symlink, which the formatted file would replace; format the \
-         file it leads to instead",
+        "cannot replace {}: it changed after batfiles read it; run the command again",
         shown_path(.path)
     )]
-    IsSymlink { path: PathBuf },
+    Changed { path: PathBuf },
 
     /// The formatter failed, or its output does not stand for the manifest it was given.
     #[error(
@@ -68,6 +74,13 @@ fn format_file(
     reporter: &Reporter,
     write: impl Fn(&Document, usize) -> Result<String, WriteError>,
 ) -> Result<(), Error> {
+    // Opening a FIFO would wait for a writer.
+    if !paths::reaches_file(path)? {
+        return Err(FormatError::NotAFile {
+            path: path.to_path_buf(),
+        }
+        .into());
+    }
     let text = tomlfile::read_text(path)?;
     let document = Document::from_manifest(&text).map_err(|error| Error::Manifest {
         path: path.to_path_buf(),
@@ -88,32 +101,44 @@ fn format_file(
 
     let mode = RunMode::new(args.dry_run);
     let report = || {
-        reporter.info(&format!(
-            "{} {}",
-            Verb::Format.for_mode(mode),
-            shown_path(path)
-        ))
+        let verb = Verb::Format.for_mode(mode);
+        reporter.info(&format!("{verb} {}", shown_path(path)));
     };
+    if !mode.writes() {
+        report();
+    }
     if args.check {
-        if args.dry_run {
-            report();
-        }
         return Err(FormatError::NotFormatted {
             path: path.to_path_buf(),
         }
         .into());
     }
     if mode.writes() {
-        if paths::symlink_metadata_if_present(path)?.is_some_and(|node| node.is_symlink()) {
-            return Err(FormatError::IsSymlink {
-                path: path.to_path_buf(),
-            }
-            .into());
-        }
-        tomlfile::replace_text(path, &formatted)?;
+        replace(path, &text, &formatted)?;
+        report();
     }
-    report();
     Ok(())
+}
+
+/// Replace the manifest at `path`, which `text` was read from, with `formatted`. Refuse a symlink,
+/// and whatever is there by now if it is no longer a regular file that holds `text`.
+fn replace(path: &Path, text: &str, formatted: &str) -> Result<(), Error> {
+    if paths::symlink_metadata_if_present(path)?.is_some_and(|node| node.is_symlink()) {
+        return Err(FormatError::IsSymlink {
+            path: path.to_path_buf(),
+        }
+        .into());
+    }
+    tomlfile::replace_text(path, formatted, || {
+        let node = paths::symlink_metadata_if_present(path)?;
+        if node.is_some_and(|node| node.is_file()) && tomlfile::read_text(path)? == text {
+            return Ok(());
+        }
+        Err(FormatError::Changed {
+            path: path.to_path_buf(),
+        }
+        .into())
+    })
 }
 
 /// Check that `formatted` says what `document` does, with the same comments.
@@ -167,6 +192,30 @@ mod tests {
             "could not format MANIFEST: {fault}; this is a bug in batfiles, and the file was left \
              as it was"
         )
+    }
+
+    #[test]
+    fn a_version_saved_during_formatting_survives() {
+        let saved = "[vars]\nsaved: yes\n";
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(file::FILE_NAME);
+        tomlfile::write_text(&path, MANIFEST).expect("a manifest");
+        let Command::Fmt(args) = parse(&["batfiles", "fmt"]).command else {
+            panic!("expected fmt");
+        };
+
+        let error = format_file(&path, &args, &Reporter::new(false), |document, width| {
+            tomlfile::write_text(&path, saved).expect("a save");
+            document.write(width)
+        })
+        .expect_err("the file changed");
+
+        assert_eq!(
+            error.to_string().replace(&shown_path(&path), "MANIFEST"),
+            "cannot replace MANIFEST: it changed after batfiles read it; run the command again"
+        );
+        assert_eq!(tomlfile::read_text(&path).expect("the manifest"), saved);
+        assert_eq!(paths::children_of(dir.path()).expect("names").len(), 1);
     }
 
     #[test]

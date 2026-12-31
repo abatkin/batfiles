@@ -51,6 +51,14 @@ theme: fetch-file https://downloads.example.com/editor/theme.toml ~/.config/edit
 
 Formatting a formatted file at the same width changes nothing.
 
+Git can check files out with Windows line endings, which `--check` reports as not
+formatted. This line in the repository's `.gitattributes` keeps line feeds on
+every machine:
+
+```text
+batfiles.conf text eol=lf
+```
+
 ## What it reads and writes
 
 `fmt` works from the manifest's text alone, so the same file and width give the
@@ -68,10 +76,17 @@ the original. If the meaning or the comments differ, it reports a bug in batfile
 and leaves the file as it was.
 
 A file that would not change is not written. Otherwise it is replaced
-[atomically](../state.md#writing), keeping its permissions; if they cannot be read
-or applied, the file is left as it was. A `batfiles.conf` that is a symlink can be
-read with `--check` and `--dry-run`, but is never replaced: formatting it in place
-fails if it would change anything.
+[atomically](../state.md#writing), keeping its permissions, though on Unix any
+setuid, setgid, or sticky bit may be lost. If they cannot be read or applied, the
+file is left as it was.
+
+`batfiles.conf` must be a regular file, or a symlink to one. A symlink can be read
+with `--check` and `--dry-run`, but is never replaced: formatting it in place fails
+if it would change anything.
+
+Just before replacing the file, `fmt` reads it again, and fails if it changed in
+the meantime, such as by an editor saving it. Only a change in the instant between
+that check and the replacement can be lost.
 
 See [global options](../cmdline.md#global-options) and
 [output conventions](../cmdline.md#output-streams).

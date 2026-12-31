@@ -358,8 +358,7 @@ fn a_symlink_is_read_through_but_never_replaced() {
     fs::remove_file(tree.manifest()).expect("the manifest");
     std::os::unix::fs::symlink(&target, tree.manifest()).expect("a symlink");
 
-    let refusal = "error: cannot format MANIFEST: it is a symlink, which the formatted file would \
-                   replace; format the file it leads to instead\n";
+    let refusal = "error: cannot replace MANIFEST because it is a symlink\n";
     for (contents, expected) in [
         (
             UNFORMATTED,
@@ -383,6 +382,51 @@ fn a_symlink_is_read_through_but_never_replaced() {
             assert_eq!(entries(&tree.path("repo")), ["batfiles.conf"]);
         }
     }
+}
+
+/// Opening a FIFO would wait for a writer, and replacing one would cut its writer off.
+#[cfg(unix)]
+#[test]
+fn only_a_regular_file_is_read() {
+    use std::os::unix::fs::FileTypeExt as _;
+    use std::time::Duration;
+
+    let tree = Tree::new();
+    let fifo = tree.path("fifo");
+    mkfifo(&fifo);
+    let refusal = "error: cannot format MANIFEST: it is not a regular file\n".to_owned();
+    // The FIFO itself, a link to it, and a directory.
+    for made in [
+        mkfifo as fn(&Path),
+        |path| {
+            let fifo = path.ancestors().nth(2).expect("the root").join("fifo");
+            std::os::unix::fs::symlink(fifo, path).expect("a symlink");
+        },
+        |path| fs::create_dir(path).expect("a directory"),
+    ] {
+        fs::remove_file(tree.manifest()).expect("what was there");
+        made(&tree.manifest());
+        let kind = || {
+            let node = fs::symlink_metadata(tree.manifest()).expect("what is there");
+            node.file_type()
+        };
+        let before = kind();
+        for args in MODES {
+            let assertion = tree
+                .batfiles()
+                .arg("fmt")
+                .args(args)
+                .timeout(Duration::from_secs(10))
+                .assert()
+                .code(1);
+            let stderr = stderr_of(&assertion).replace(&display(&tree.manifest()), "MANIFEST");
+            assert_eq!(stderr, refusal, "fmt {args:?}");
+            assert_eq!(kind(), before);
+            assert_eq!(entries(&tree.path("repo")), ["batfiles.conf"]);
+        }
+    }
+    let fifo = fs::symlink_metadata(fifo).expect("the FIFO");
+    assert!(fifo.file_type().is_fifo());
 }
 
 /// Formatting changes nothing about what a run would do.

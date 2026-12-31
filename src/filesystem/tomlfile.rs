@@ -48,7 +48,7 @@ pub(crate) fn write<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(),
 
 /// [`write`] for a document its owner has already rendered as `text`.
 pub(crate) fn write_text(path: &Path, text: &str) -> Result<(), Error> {
-    replace(path, text, Access::Inherited)
+    replace(path, text, Access::PreserveIfAvailable)
 }
 
 /// [`write_text`] for a document only its owner may read: on Unix the replacement is mode
@@ -60,38 +60,40 @@ pub(crate) fn write_private_text(path: &Path, text: &str) -> Result<(), Error> {
 }
 
 /// Atomically replace the document that is at `path`, which batfiles need not own, with `text`. The
-/// replacement has the document's permissions, and if they cannot be read or applied, the document
-/// is left as it was.
-pub(crate) fn replace_text(path: &Path, text: &str) -> Result<(), Error> {
-    publish(&temp_path(path), path, text.as_bytes(), Access::Preserved)
-        .map_err(Error::writing(path))
+/// replacement has the document's permissions. `ready` runs once it is written, just before the
+/// rename. If that fails, or the permissions cannot be read or applied, the document is left alone.
+pub(crate) fn replace_text(
+    path: &Path,
+    text: &str,
+    ready: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let temp = temp_path(path);
+    publish(&temp, path, text.as_bytes(), Access::RequireExisting, ready)
 }
 
 /// Who may read a replacement document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Access {
     /// The replaced document's permissions, or the umask's for a new one.
-    Inherited,
+    PreserveIfAvailable,
     /// The replaced document's permissions, which must be there to read.
-    Preserved,
+    RequireExisting,
     /// Only the owner, on Unix.
     OwnerOnly,
 }
 
 /// Atomically replace `path` with `text`, readable as `access` says, creating missing parents.
 fn replace(path: &Path, text: &str, access: Access) -> Result<(), Error> {
-    let write_error = Error::writing(path);
-
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        fs::create_dir_all(parent).map_err(write_error)?;
+        fs::create_dir_all(parent).map_err(Error::writing(path))?;
     }
 
     // The temporary file is a sibling so the rename stays within one filesystem.
     let temp = temp_path(path);
-    publish(&temp, path, text.as_bytes(), access).map_err(write_error)
+    publish(&temp, path, text.as_bytes(), access, || Ok(()))
 }
 
 /// Remove a document. A missing one is already removed.
@@ -105,13 +107,22 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
     }
 }
 
-/// Write through an exclusively created temporary file and rename it over `dest`.
-/// On failure, remove only the temporary file created by this call.
-fn publish(temp: &Path, dest: &Path, bytes: &[u8], access: Access) -> io::Result<()> {
-    let mut file = create_guarded(temp, dest, access)?;
-    let written = file.write_all(bytes);
+/// Write through an exclusively created temporary file and, if `ready` then succeeds, rename it
+/// over `dest`. On failure, remove only the temporary file created by this call.
+fn publish(
+    temp: &Path,
+    dest: &Path,
+    bytes: &[u8],
+    access: Access,
+    ready: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let write_error = Error::writing(dest);
+    let mut file = create_guarded(temp, dest, access).map_err(write_error)?;
+    let written = file.write_all(bytes).map_err(write_error);
     drop(file);
-    let result = written.and_then(|()| fs::rename(temp, dest));
+    let result = written
+        .and_then(|()| ready())
+        .and_then(|()| fs::rename(temp, dest).map_err(write_error));
     if result.is_err() {
         let _ = fs::remove_file(temp);
     }
@@ -120,13 +131,13 @@ fn publish(temp: &Path, dest: &Path, bytes: &[u8], access: Access) -> io::Result
 
 /// Exclusively create `temp` and, unless `access` is [`Access::OwnerOnly`], apply existing
 /// destination permissions before returning its empty handle; new documents retain the process
-/// umask, and [`Access::Preserved`] refuses to create one.
+/// umask, and [`Access::RequireExisting`] refuses to create one.
 /// [`Access::OwnerOnly`] creates it as `0600` on Unix, narrowed further by the umask.
 /// Permission failures remove the newly created file; occupied paths are untouched.
 fn create_guarded(temp: &Path, dest: &Path, access: Access) -> io::Result<fs::File> {
     let permissions = match access {
-        Access::Inherited => fs::metadata(dest).ok(),
-        Access::Preserved => Some(fs::metadata(dest)?),
+        Access::PreserveIfAvailable => fs::metadata(dest).ok(),
+        Access::RequireExisting => Some(fs::metadata(dest)?),
         Access::OwnerOnly => None,
     }
     .map(|metadata| metadata.permissions());
@@ -284,9 +295,18 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("batfiles.conf");
 
-        assert!(replace_text(&path, "[vars]\n").is_err());
+        assert!(replace_text(&path, "[vars]\n", || Ok(())).is_err());
         let leftovers = fs::read_dir(dir.path()).expect("read dir").count();
         assert_eq!(leftovers, 0, "nothing should have been created");
+    }
+
+    /// Why publishing at `dest` through `temp` fails.
+    fn refused_publish(temp: &Path, dest: &Path) -> io::ErrorKind {
+        let access = Access::PreserveIfAvailable;
+        match publish(temp, dest, b"replacement", access, || Ok(())) {
+            Err(Error::Write { source, .. }) => source.kind(),
+            other => panic!("not a failed write: {other:?}"),
+        }
     }
 
     #[test]
@@ -297,9 +317,7 @@ mod tests {
         fs::write(&dest, "original").expect("destination");
         fs::write(&temp, "someone else's file").expect("occupied temporary path");
 
-        let error =
-            publish(&temp, &dest, b"replacement", Access::Inherited).expect_err("occupied path");
-        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(refused_publish(&temp, &dest), io::ErrorKind::AlreadyExists);
         assert_eq!(
             fs::read_to_string(&temp).expect("temporary file"),
             "someone else's file"
@@ -318,12 +336,7 @@ mod tests {
         fs::write(&target, "other content").expect("target");
         std::os::unix::fs::symlink(&target, &temp).expect("symlink");
 
-        assert_eq!(
-            publish(&temp, &dest, b"replacement", Access::Inherited)
-                .expect_err("symlink")
-                .kind(),
-            io::ErrorKind::AlreadyExists
-        );
+        assert_eq!(refused_publish(&temp, &dest), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_link(&temp).expect("symlink remains"), target);
         assert_eq!(
             fs::read_to_string(&target).expect("target"),
@@ -362,7 +375,7 @@ mod tests {
             fs::set_permissions(&dest, fs::Permissions::from_mode(0o600)).expect("restrict");
 
             let temp = temp_path(&dest);
-            let file = create_guarded(&temp, &dest, Access::Inherited).expect("create");
+            let file = create_guarded(&temp, &dest, Access::PreserveIfAvailable).expect("create");
 
             assert_eq!(mode_of(&temp), 0o600);
             assert_eq!(file.metadata().expect("metadata").len(), 0);
@@ -376,7 +389,7 @@ mod tests {
 
             let dest = dir.path().join("disabled.toml");
             let temp = temp_path(&dest);
-            create_guarded(&temp, &dest, Access::Inherited).expect("create");
+            create_guarded(&temp, &dest, Access::PreserveIfAvailable).expect("create");
 
             assert_eq!(mode_of(&temp), mode_of(&reference));
         }

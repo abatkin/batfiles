@@ -151,6 +151,13 @@ pub(crate) fn occupied(path: &Path) -> Result<bool, Error> {
     Ok(symlink_metadata_if_present(path)?.is_some())
 }
 
+/// Whether a path reaches a regular file, following a final symlink.
+pub(crate) fn reaches_file(path: &Path) -> Result<bool, Error> {
+    fs::metadata(path)
+        .map(|found| found.is_file())
+        .map_err(Error::reading(path))
+}
+
 /// Whether a path reaches a directory, following a final symlink.
 pub(crate) fn reaches_directory(path: &Path) -> Result<bool, Error> {
     fs::metadata(path)
