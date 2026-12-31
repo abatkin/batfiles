@@ -1456,3 +1456,56 @@ fn a_comment_beside_an_equals_sign_is_kept() {
         assert!(Document::from_toml(&format!("[vars]\na = {{ {key} = 1 }}\n")).is_err());
     }
 }
+
+/// A field that is only partly too deep for a line has a dotted key for the rest, so that what is
+/// after it can still have a line.
+#[test]
+fn a_partly_deep_table_has_a_place_among_plain_fields() {
+    let deep = lists(79);
+    let start = "[[actions]]\ntype = \"include-remote\"\nremote = \"core\"\n";
+    for text in [
+        format!(
+            "{start}data.a = 1\ngroup = \"foo\"\n\n\
+             # 79 nested arrays\n[[actions.data.items]]\nx = {deep}\n"
+        ),
+        format!(
+            "{start}# one\ndata.a = 1 # two\ndata.m.b = 1\ndata.n = {{ c = 1 }}\n# three\ngroup = \"foo\"\n\n\
+             # four\n[[actions.data.m.items]] # five\nx = {deep}\n"
+        ),
+        format!(
+            "[nope.a]\n\n[[nope.a.items]]\nx = {deep}\n\n[nope]\nb = 1\n\n# one\nc.d = 1\n\ne = 1\n\n\
+             [[nope.c.items]]\nx = {deep}\n"
+        ),
+    ] {
+        let document = read(&text, Format::Toml);
+        assert_eq!(write(&document, Format::Toml, 1000), text);
+        for width in [1, 120] {
+            assert_reformats(&document, Format::Toml, width, &text);
+        }
+    }
+}
+
+/// A record's canonical order can have a deep field before a plain one with no way to write that.
+/// The order says nothing there, so the plain one is first.
+#[test]
+fn a_deep_field_that_a_record_requires_is_written_after_plain_ones() {
+    let deep = lists(79);
+    for text in [
+        format!(
+            "[[actions]]\ntype = \"copy\"\ndest = \"~/a\"\ngroup = \"b\"\n\n\
+             [actions.source]\n\n[[actions.source.items]]\nx = {deep}\n"
+        ),
+        format!(
+            "[vars]\na.command = \"b\"\nc = \"d\"\n\n[vars.a.value]\n\n[[vars.a.value.items]]\nx = {deep}\n"
+        ),
+        format!(
+            "[default-disabled]\nactions = 1\nnope = 2\n\n[default-disabled.groups]\n\n[[default-disabled.groups.items]]\nx = {deep}\n"
+        ),
+    ] {
+        let document = read(&text, Format::Toml);
+        assert_eq!(write(&document, Format::Toml, 1000), text);
+        for width in [1, 120] {
+            assert_reformats(&document, Format::Toml, width, &text);
+        }
+    }
+}

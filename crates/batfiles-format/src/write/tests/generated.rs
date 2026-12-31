@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
-use crate::document::{Table, Value};
+use crate::document::{Entry, Table, Value};
 use crate::native::tests::generated::{
     PIECES, Random, SEEDS, double_quoted, for_each_seed, list, manifest, put, single_quoted,
 };
@@ -179,11 +179,22 @@ fn add_to_action(random: &mut Random, action: &mut Value) {
     let has_data = shape.attributes().any(|field| field.kind == Kind::Data);
     if has_data && action.get("data").is_none() && random.chance(30) {
         let mut inner = Table::default();
-        put(&mut inner, "a", nested(random.below(6) + 75));
-        put(&mut inner, "b", Content::Integer(1));
+        let deep = nested(random.below(6) + 75);
+        if random.chance(50) {
+            put(&mut inner, "a", deep);
+            put(&mut inner, "b", Content::Integer(1));
+        } else {
+            put(&mut inner, "b", Content::Integer(1));
+            let mut item = Table::default();
+            put(&mut item, "a", deep);
+            put(&mut inner, "items", list([Content::Table(item)]));
+        }
         let mut data = Table::default();
         put(&mut data, "x", Content::Table(inner));
         put(action, "data", Content::Table(data));
+        if action.get("group").is_none() {
+            put(action, "group", Content::String("g".to_owned()));
+        }
     }
     let Some(Content::List(values)) = action.get_mut("values").map(|value| &mut value.content)
     else {
@@ -352,6 +363,34 @@ impl Writer {
         }
     }
 
+    /// `value` under `keys`, perhaps without what comes last in it, which goes to `later` to have
+    /// headers.
+    fn divided<'v>(
+        &mut self,
+        keys: Vec<String>,
+        value: &'v Value,
+        later: &mut Vec<(Vec<String>, &'v Value)>,
+    ) {
+        let entries = match &value.content {
+            Content::Table(table) if self.random.chance(50) => table.entries.as_slice(),
+            _ => &[],
+        };
+        let [first, rest @ ..] = entries else {
+            return self.assignments(keys, value, false);
+        };
+        let under = |entry: &Entry| [keys.as_slice(), std::slice::from_ref(&entry.key)].concat();
+        self.divided(under(first), &first.value, later);
+        let count = rest
+            .iter()
+            .rev()
+            .take_while(|entry| has_tables(&entry.value));
+        let (lines, headed) = rest.split_at(rest.len() - count.count());
+        for entry in lines {
+            self.divided(under(entry), &entry.value, later);
+        }
+        later.extend(headed.iter().map(|entry| (under(entry), &entry.value)));
+    }
+
     /// The table `value`, or each one of a list of them, under a header.
     fn headed(&mut self, keys: &[String], value: &Value) {
         let (tables, open, close) = match &value.content {
@@ -384,8 +423,12 @@ impl Writer {
             while lines > 0 && has_tables(&entries[lines - 1].value) && self.random.chance(60) {
                 lines -= 1;
             }
+            let mut later = Vec::new();
             for entry in &entries[..lines] {
-                self.assignments(vec![entry.key.clone()], &entry.value, false);
+                self.divided(vec![entry.key.clone()], &entry.value, &mut later);
+            }
+            for (inner, value) in later {
+                self.headed(&[keys, &inner].concat(), value);
             }
             for entry in &entries[lines..] {
                 self.headed(

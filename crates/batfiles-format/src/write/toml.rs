@@ -1,12 +1,14 @@
 //! Write a document as TOML: a table with a header for each action, remote, and forge, a line for
 //! each field of those and of every other section, and all else inline.
 
-use super::canonical::{Dotted, dotted, hand_to_items, has_headers, is_tables, lift_first};
+use super::canonical::{
+    Dotted, dotted, hand_to_first, hand_to_items, has_headers, is_tables, lift_first,
+};
 use super::data::{self, Strings, literal};
 use super::layout::{Node, columns, has_comment};
 use super::{MAX_TOML_KEY_PARTS, Output, WriteError, notes, quote, unspaced};
 use crate::document::{Comments, Content, Entry, Table, Value};
-use crate::path::FieldPath;
+use crate::path::{FieldPath, Step};
 
 /// How the fields of one table are written, each on a line of its own.
 pub(super) struct Statements<'a> {
@@ -95,7 +97,11 @@ fn headed(
         Content::Table(table) => {
             let count = before_header(name, path, &table.entries, width);
             let (before, after) = table.entries.split_at(count);
-            under_headers(output, name, path, before, width)?;
+            let before = before.iter().map(|entry| Part {
+                key: vec![entry.key.clone()],
+                value: entry.value.clone(),
+            });
+            under_headers(output, name, path, before.collect(), width)?;
             header(output, &format!("[{written}]"), &value.comments);
             fields(output, name, path, after, spacing, width)
         }
@@ -114,33 +120,33 @@ fn headed(
 }
 
 /// How many of `entries`, the fields of the table at `path`, have to come before its header `name`
-/// to keep their order. One that nests too deep for a line has a header of its own, and nothing
-/// after that is a plain field of this table unless its header is still to come. Only a table can
-/// have that, since the header of a table in a list starts the table.
+/// to keep their order. One with nothing on a line of its own has headers instead, and nothing after
+/// those is a plain field of this table unless its header is still to come. Only a table can have
+/// that, since the header of a table in a list starts the table.
 fn before_header(name: &[String], path: &FieldPath, entries: &[Entry], width: usize) -> usize {
-    let can_have_header = |entry: &Entry| has_tables(&entry.value.content);
-    let Some(last) = entries.iter().rposition(|entry| !can_have_header(entry)) else {
-        return 0;
-    };
     let statements = Statements {
         width,
         path,
         is_dotted: false,
     };
-    let is_too_deep = |entry: &Entry| {
-        let key = vec![entry.key.clone()];
-        let written = statements.write(&mut Output::default(), key, entry.value.clone());
-        written.is_err()
+    let can_have_header = |entry: &Entry| can_have_header(name, 1, &entry.value);
+    let has_only_headers = |entry: &Entry| {
+        let parts = divide(&statements, name, &[], std::slice::from_ref(entry));
+        parts.is_ok_and(|parts| parts.lines.is_empty())
     };
-    let count = entries[..last].iter().rposition(is_too_deep);
+    let last = entries.iter().rposition(|entry| !can_have_header(entry));
+    let before = &entries[..last.unwrap_or(0)];
+    let count = before.iter().rposition(has_only_headers);
     let count = count.map_or(0, |index| index + 1);
-    let is_possible =
-        name.len() < MAX_TOML_KEY_PARTS && entries[..count].iter().all(can_have_header);
-    if is_possible { count } else { 0 }
+    if before[..count].iter().all(can_have_header) {
+        count
+    } else {
+        0
+    }
 }
 
-/// Write `entries`, the fields of the table at `path` whose header is `name`, each on a line. One
-/// that nests too deep for that has a header of its own, and so does each after it.
+/// Write `entries`, the fields of the table at `path` whose header is `name`: first what has a line,
+/// and then what nests too deep for one, under headers of its own.
 fn fields(
     output: &mut Output,
     name: &[String],
@@ -154,44 +160,117 @@ fn fields(
         path,
         is_dotted: false,
     };
-    let mut rest = entries;
-    while let [entry, after @ ..] = rest {
-        let start = output.text.len();
-        let key = vec![entry.key.clone()];
-        let written = match spacing {
-            Spacing::Kept => statements.write_spaced(output, entry, rest.len() == entries.len()),
-            Spacing::Dropped => statements.write(output, key, entry.value.clone()),
-        };
-        match written {
-            Ok(()) => {}
-            Err(error) => {
-                output.text.truncate(start);
-                let can_have_headers = |entry: &Entry| has_tables(&entry.value.content);
-                if name.len() >= MAX_TOML_KEY_PARTS || !rest.iter().all(can_have_headers) {
-                    return Err(error);
-                }
-                break;
-            }
+    let Parts { lines, headed } = divide(&statements, name, &[], entries)?;
+    for (index, Part { key, value, .. }) in lines.into_iter().enumerate() {
+        match spacing {
+            Spacing::Kept => statements.write_spaced(output, key, value, index == 0)?,
+            Spacing::Dropped => statements.write(output, key, value)?,
         }
-        rest = after;
     }
-    under_headers(output, name, path, rest, width)
+    under_headers(output, name, path, headed, width)
 }
 
-/// Write `entries`, which are tables and lists of them in the table at `path` whose header is
-/// `name`, each under a header of its own.
+/// A field, and the keys that lead to it from the table it is written in.
+struct Part {
+    key: Vec<String>,
+    value: Value,
+}
+
+/// The fields of a table that have a line or more, and those that have headers after all of them.
+#[derive(Default)]
+struct Parts {
+    lines: Vec<Part>,
+    headed: Vec<Part>,
+}
+
+/// Divide `entries`, the fields at `key` in the table whose header is `name`, into what fits on
+/// lines and what does not. A table with some of each has a line with a dotted key for what is
+/// first in it, and that is its place among the others. After one with no line, any other has to
+/// have headers too, which is an error for one that cannot, except in a record: the order of its
+/// fields says nothing, and the canonical one may not be possible.
+fn divide(
+    statements: &Statements,
+    name: &[String],
+    key: &[String],
+    entries: &[Entry],
+) -> Result<Parts, WriteError> {
+    let mut parts = Parts::default();
+    let mut too_deep = None;
+    for entry in entries {
+        let key = [key, std::slice::from_ref(&entry.key)].concat();
+        let value = entry.value.clone();
+        let can_have_header = can_have_header(name, key.len(), &value);
+        if let Some(error) = &too_deep {
+            if can_have_header {
+                parts.headed.push(Part { key, value });
+                continue;
+            }
+            if !is_record(&statements.at(&key[..key.len() - 1])) {
+                return Err(WriteError::clone(error));
+            }
+        }
+        let written = statements.write(&mut Output::default(), key.clone(), value.clone());
+        let Err(error) = written else {
+            parts.lines.push(Part { key, value });
+            continue;
+        };
+        if !can_have_header {
+            return Err(error);
+        }
+        let mut within = value.clone();
+        hand_to_first(&mut within);
+        let inner = match &within.content {
+            Content::Table(table) => divide(statements, name, &key, &table.entries).ok(),
+            _ => None,
+        };
+        match inner.filter(|inner| !inner.lines.is_empty()) {
+            Some(inner) => {
+                parts.lines.extend(inner.lines);
+                parts.headed.extend(inner.headed);
+            }
+            None => {
+                parts.headed.push(Part { key, value });
+                too_deep = Some(error);
+            }
+        }
+    }
+    Ok(parts)
+}
+
+/// Whether `value` can have headers, `depth` keys below the table whose header is `name`.
+fn can_have_header(name: &[String], depth: usize, value: &Value) -> bool {
+    name.len() + depth <= MAX_TOML_KEY_PARTS && has_tables(&value.content)
+}
+
+/// Whether what is at `path` is a record, or the section whose two lists have an order of their own.
+fn is_record(path: &FieldPath) -> bool {
+    let steps = path.steps();
+    let Some(Step::Key(section)) = steps.first() else {
+        return false;
+    };
+    let is_in = |name: &str| matches!(steps.get(2), Some(Step::Key(key)) if key == name);
+    match (section.as_str(), steps.len()) {
+        ("actions" | "remotes" | "forges" | "vars", 2) => true,
+        ("actions", 4) => is_in("values"),
+        ("vars", 4) => is_in("cases"),
+        ("default-disabled", 1 | 3) => true,
+        _ => false,
+    }
+}
+
+/// Write `parts`, which are tables and lists of them in the table at `path` whose header is `name`,
+/// each under a header of its own.
 fn under_headers(
     output: &mut Output,
     name: &[String],
     path: &FieldPath,
-    entries: &[Entry],
+    parts: Vec<Part>,
     width: usize,
 ) -> Result<(), WriteError> {
-    for entry in entries {
-        let mut value = entry.value.clone();
+    for Part { key, mut value } in parts {
         hand_to_items(&mut value);
-        let name = [name, std::slice::from_ref(&entry.key)].concat();
-        let path = path.clone().key(&entry.key);
+        let path = key.iter().fold(path.clone(), |path, key| path.key(key));
+        let name = [name, key.as_slice()].concat();
         headed(output, &name, &path, &value, Spacing::Dropped, width)?;
     }
     Ok(())
@@ -210,23 +289,25 @@ impl Statements<'_> {
     /// Write each of `entries` with its comments and the blank lines between them.
     pub fn write_all(&self, output: &mut Output, entries: &[Entry]) -> Result<(), WriteError> {
         for (index, entry) in entries.iter().enumerate() {
-            self.write_spaced(output, entry, index == 0)?;
+            let key = vec![entry.key.clone()];
+            self.write_spaced(output, key, entry.value.clone(), index == 0)?;
         }
         Ok(())
     }
 
-    /// Write `entry` with its comments and the blank lines above it, unless it `is_first`.
+    /// Write `value` under `key` with its comments and the blank lines above it, unless it
+    /// `is_first`.
     fn write_spaced(
         &self,
         output: &mut Output,
-        entry: &Entry,
+        key: Vec<String>,
+        mut value: Value,
         is_first: bool,
     ) -> Result<(), WriteError> {
-        let mut value = entry.value.clone();
         lift_first(&mut value);
         let above = std::mem::take(&mut value.comments.above);
         output.lines(if is_first { unspaced(&above) } else { &above }, 0);
-        self.write(output, vec![entry.key.clone()], value)
+        self.write(output, key, value)
     }
 
     /// Write `value` under `key` with its comments, and no blank line among those above it.
@@ -246,11 +327,14 @@ impl Statements<'_> {
         Ok(())
     }
 
+    /// The path of the field at `key`.
+    fn at(&self, key: &[String]) -> FieldPath {
+        key.iter()
+            .fold(self.path.clone(), |path, key| path.key(key))
+    }
+
     fn node(&self, key: &[String], value: &Value) -> Result<Node, WriteError> {
-        let path = key
-            .iter()
-            .fold(self.path.clone(), |path, key| path.key(key));
-        let mut node = literal(value, Strings::Plain, &path)?;
+        let mut node = literal(value, Strings::Plain, &self.at(key))?;
         if let Node::List(list) = &mut node
             && let Some(name) = key.last()
         {

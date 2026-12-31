@@ -12,7 +12,7 @@
 //!
 //! | What takes it | Above or beside it | After the last thing in it |
 //! | --- | --- | --- |
-//! | [`dotted`]: a dotted key for each field of a table | above the first field, or beside an only one | above the last field |
+//! | [`hand_to_first`]: a dotted key for each field of a table | above the first field, or beside an only one | above the last field |
 //! | [`hand_to_items`]: a header for each table of a list | above the first table | above the last table |
 //! | [`lift_fields`]: a table on a line of its own | on the table, with those of its fields | above the table |
 //! | [`all_lines`]: another spelling, or none | above the record, with every comment within | above the record |
@@ -434,6 +434,22 @@ pub(super) fn settle(value: &mut Value) {
     }
 }
 
+/// Give the comments of a table to the fields in it, for a dotted key for each.
+pub(super) fn hand_to_first(value: &mut Value) {
+    // This leaves no comment after the last field.
+    settle(value);
+    let Content::Table(table) = &mut value.content else {
+        return;
+    };
+    if let [only] = table.entries.as_mut_slice() {
+        only.value.comments.beside = value.comments.beside.take();
+    }
+    if let Some(first) = table.entries.first_mut() {
+        let lines = every_line(&mut value.comments);
+        first.value.comments.above.splice(0..0, lines);
+    }
+}
+
 /// Give the comments of a list of tables to the tables, for a header for each and none for the list.
 pub(super) fn hand_to_items(value: &mut Value) {
     let Content::List(list) = &mut value.content else {
@@ -540,20 +556,10 @@ pub(super) fn dotted(
         fields.push(Dotted { key, value });
         return;
     }
-    // This leaves no comment after the last field.
-    settle(&mut value);
-    let Content::Table(Table { mut entries, .. }) =
-        std::mem::replace(&mut value.content, Content::Boolean(false))
-    else {
+    hand_to_first(&mut value);
+    let Content::Table(Table { entries, .. }) = value.content else {
         return;
     };
-    if let [only] = entries.as_mut_slice() {
-        only.value.comments.beside = value.comments.beside.take();
-    }
-    if let Some(first) = entries.first_mut() {
-        let lines = every_line(&mut value.comments);
-        first.value.comments.above.splice(0..0, lines);
-    }
     for entry in entries {
         let mut key = key.clone();
         key.push(entry.key);
