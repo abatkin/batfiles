@@ -56,11 +56,9 @@ for _ in $(seq 50); do
 done
 
 mkdir repo
-cat >repo/batfiles.toml <<'EOF'
-[[actions]]
-type = "fetch-file"
-source = "https://localhost:8443/tool.conf"
-dest = "~/tool.conf"
+cat >repo/batfiles.conf <<'EOF'
+[actions]
+fetch-file https://localhost:8443/tool.conf ~/tool.conf
 EOF
 export BATFILES_DIR=$work/repo
 

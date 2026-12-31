@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::manifest::actions::Action;
 use crate::manifest::item::{ItemAddress, ItemKind};
-use crate::manifest::read_record;
 use crate::manifest::vars::VarFields;
+use crate::manifest::{read_action, read_remote};
 
 /// The record the checks below report against.
 fn record() -> DeclarationName {
@@ -14,8 +15,7 @@ fn record() -> DeclarationName {
 fn declaring(ids: &[&str]) -> BTreeMap<ItemId, Remote> {
     ids.iter()
         .map(|id| {
-            let remote = read_record("type = \"git\"\nurl = \"https://e.example/r.git\"\n")
-                .expect("a well-formed remote");
+            let remote = read_remote("git https://e.example/r.git").expect("a well-formed remote");
             (
                 ItemId::try_from((*id).to_owned()).expect("valid ID"),
                 remote,
@@ -138,10 +138,7 @@ fn a_source_may_not_name_the_whole_repository() {
 
 /// A remote reference, read the way a manifest hands one over.
 fn remote_path(written: &str) -> RepoPath {
-    toml::from_str::<BTreeMap<String, RepoPath>>(&format!("source = \"{written}\"\n"))
-        .expect("a well-formed reference")
-        .remove("source")
-        .expect("the value that was just read")
+    RepoPath::try_from(written.to_owned()).expect("a well-formed reference")
 }
 
 fn remote_error(written: &str) -> ManifestErrorKind {
@@ -200,7 +197,7 @@ fn a_source_may_only_name_a_remote_the_manifest_declares() {
     ));
     let message = refused.to_string();
     assert!(message.contains("does not declare"), "{message}");
-    assert!(message.contains("[remotes.core]"), "{message}");
+    assert!(message.contains("`core: git <url>`"), "{message}");
 }
 
 #[test]
@@ -244,28 +241,11 @@ fn a_path_within_a_remote_may_not_start_the_reference_over() {
         remote_error("@core/@other/zshrc"),
         ManifestErrorKind::SourceStartsWithRemotePrefix { .. }
     ));
-    let structured: BTreeMap<String, RepoPath> =
-        toml::from_str("source = { remote = \"core\", path = \"@other/zshrc\" }\n")
-            .expect("a well-formed reference");
-    assert!(matches!(
-        check_source(
-            &structured["source"],
-            SourceShape::Any,
-            "dest",
-            &record(),
-            &declaring(&["core"])
-        )
-        .expect_err("expected the source to be refused")
-        .kind
-        .as_ref(),
-        ManifestErrorKind::SourceStartsWithRemotePrefix { .. }
-    ));
 }
 
 /// A manifest's `[remotes]` declaring one file remote, `pathogen`.
 fn declaring_a_file() -> BTreeMap<ItemId, Remote> {
-    let remote = read_record("type = \"file\"\nurl = \"https://e.example/p.vim\"\n")
-        .expect("a well-formed remote");
+    let remote = read_remote("file url=https://e.example/p.vim").expect("a well-formed remote");
     BTreeMap::from([(
         ItemId::try_from("pathogen".to_owned()).expect("valid ID"),
         remote,
@@ -279,18 +259,6 @@ fn a_file_remote_is_named_whole_and_never_as_a_directory() {
         check_source(&remote_path(written), shape, "dest", &record(), &remotes)
     };
     assert!(check("@pathogen", SourceShape::Any).is_ok());
-    let structured: BTreeMap<String, RepoPath> =
-        toml::from_str("source = { remote = \"pathogen\" }\n").expect("a well-formed reference");
-    assert!(
-        check_source(
-            &structured["source"],
-            SourceShape::Any,
-            "dest",
-            &record(),
-            &remotes
-        )
-        .is_ok()
-    );
 
     let inside = check("@pathogen/autoload/pathogen.vim", SourceShape::Any)
         .expect_err("a file remote has no paths inside it")
@@ -328,14 +296,15 @@ fn an_inclusion_may_only_name_a_remote_the_manifest_declares() {
         .expect_err("expected an undeclared remote to be refused");
     let message = refused.to_string();
     assert!(message.contains("is not declared"), "{message}");
-    assert!(message.contains("[remotes.core]"), "{message}");
+    assert!(message.contains("`core: git <url>`"), "{message}");
 }
 
 /// Parse and validate an inclusion's filters.
 fn filters(written: &str) -> Result<(), ManifestError> {
-    let action: IncludeRemoteAction =
-        toml::from_str(&format!("id = \"corp\"\nremote = \"core\"\n{written}"))
-            .expect("the record should parse");
+    let action = read_action(&format!("corp: include-remote core {written}"));
+    let Action::IncludeRemote(action) = action.expect("the record should parse") else {
+        panic!("an inclusion");
+    };
     check_inclusion_filters(&action, &record())
 }
 
@@ -343,12 +312,12 @@ fn filters(written: &str) -> Result<(), ManifestError> {
 fn an_inclusion_may_select_once_and_then_narrow_it() {
     for accepted in [
         "",
-        "install-actions = [\"zshrc\"]",
-        "install-groups = [\"shell\"]",
-        "exclude-groups = [\"gui\"]",
-        "exclude-actions = [\"p10k\"]",
-        "install-groups = [\"shell\"]\nexclude-actions = [\"p10k\"]",
-        "exclude-groups = [\"gui\"]\nexclude-actions = [\"p10k\"]",
+        "install-actions=zshrc",
+        "install-groups=shell",
+        "exclude-groups=gui",
+        "exclude-actions=p10k",
+        "install-groups=shell exclude-actions=p10k",
+        "exclude-groups=gui exclude-actions=p10k",
     ] {
         assert!(
             filters(accepted).is_ok(),
@@ -362,22 +331,22 @@ fn an_inclusion_may_select_once_and_then_narrow_it() {
 fn an_inclusion_may_not_describe_its_selection_twice() {
     for (refused, one, other) in [
         (
-            "install-actions = [\"zshrc\"]\ninstall-groups = [\"shell\"]",
+            "install-actions=zshrc install-groups=shell",
             "install-actions",
             "install-groups",
         ),
         (
-            "install-actions = [\"zshrc\"]\nexclude-groups = [\"gui\"]",
+            "install-actions=zshrc exclude-groups=gui",
             "install-actions",
             "exclude-groups",
         ),
         (
-            "install-groups = [\"shell\"]\nexclude-groups = [\"gui\"]",
+            "install-groups=shell exclude-groups=gui",
             "install-groups",
             "exclude-groups",
         ),
         (
-            "install-actions = [\"zshrc\"]\nexclude-actions = [\"p10k\"]",
+            "install-actions=zshrc exclude-actions=p10k",
             "install-actions",
             "exclude-actions",
         ),
@@ -393,8 +362,8 @@ fn an_inclusion_may_not_describe_its_selection_twice() {
 #[test]
 fn an_empty_filter_is_written_as_much_as_a_full_one() {
     // Even an empty allow-list counts as a declared selector.
-    assert!(filters("install-actions = []").is_ok());
-    assert!(filters("install-actions = []\ninstall-groups = []").is_err());
+    assert!(filters("install-actions=[]").is_ok());
+    assert!(filters("install-actions=[] install-groups=[]").is_err());
 }
 
 #[test]
@@ -589,9 +558,10 @@ fn a_repository_is_owner_slash_repo_as_github_spells_them() {
     }
 }
 
-/// The variable `v`, as `document` declares it in `[vars]`.
+/// The variable `v`, whose fields are the TOML `document`. The syntax of a manifest refuses the
+/// malformed templates below first, and says nothing of the record that holds one.
 fn declared(document: &str) -> VarSpec {
-    let vars: BTreeMap<VarName, VarFields> = read_record(document).expect("a declaration");
+    let vars: BTreeMap<VarName, VarFields> = toml::from_str(document).expect("a declaration");
     let (name, fields) = vars.into_iter().next().expect("declared");
     fields.into_spec(&name).expect("one kind of declaration")
 }

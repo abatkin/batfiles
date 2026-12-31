@@ -81,7 +81,7 @@ fn every_state_writer_is_refused_before_it_reads_anything() {
 /// A bare origin whose manifest creates `~/.config`.
 fn origin() -> BareRepo {
     let origin = BareRepo::new();
-    origin.publish("batfiles.toml", &one_create_dir("~/.config"), "a manifest");
+    origin.publish("batfiles.conf", &one_create_dir("~/.config"), "a manifest");
     origin
 }
 
@@ -98,7 +98,7 @@ fn a_clone_is_kept_but_not_synchronized_while_the_lock_is_held() {
         .code(1);
     assert!(stderr_of(&assertion).ends_with(&refusal(&tree)));
     assert!(
-        tree.path("repo/batfiles.toml").is_file(),
+        tree.path("repo/batfiles.conf").is_file(),
         "the clone is kept"
     );
     assert!(!tree.home(".config").exists(), "nothing is installed");
@@ -116,7 +116,7 @@ fn a_clone_succeeds_with_its_cache_inside_the_new_repository() {
         .args(["clone", &display(&origin.origin())])
         .assert()
         .success();
-    assert!(tree.path("repo/batfiles.toml").is_file());
+    assert!(tree.path("repo/batfiles.conf").is_file());
     assert!(tree.home(".config").is_dir());
     assert!(cache.join("run.lock").is_file());
 }

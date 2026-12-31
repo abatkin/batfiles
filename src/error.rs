@@ -12,7 +12,7 @@ use crate::commands::update;
 use crate::filesystem::paths::ExistingNode;
 use crate::manifest::clone_list;
 use crate::manifest::diagnostic::LoadError;
-use crate::manifest::file::ManifestFormat;
+use crate::manifest::file::FILE_NAME;
 use crate::manifest::item::{ItemAddress, ItemAddressError, ItemId, ItemKind};
 use crate::manifest::template::TemplateError;
 use crate::output::{quoted_value, shown_path};
@@ -116,16 +116,8 @@ pub(crate) enum Error {
         failure: crate::subprocess::LaunchFailure,
     },
 
-    /// A repository with a manifest in each format.
-    #[error(
-        "{} has both {}; a repository has one manifest, so remove or rename one of them",
-        .directory.display(),
-        ManifestFormat::ALL.map(ManifestFormat::file_name).join(" and ")
-    )]
-    BothManifests { directory: PathBuf },
-
     /// A repository with no manifest, where a command needs one.
-    #[error("{} has no {}", .directory.display(), ManifestFormat::either_file())]
+    #[error("{} has no {}", .directory.display(), FILE_NAME)]
     ManifestMissing { directory: PathBuf },
 
     /// A manifest that does not parse, does not follow the schema, or breaks a rule, or a
@@ -253,16 +245,13 @@ pub(crate) enum Error {
     /// URL, which may carry credentials.
     #[error(
         "{inclusion}: cannot use the checkout of remote `{remote}` at {}: {reason}, so it cannot \
-         be shown to be the repository that the leaf's {} names, and its {permissions} cannot \
+         be shown to be the repository that the leaf's `{remote}` remote names, and its {permissions} cannot \
          apply; move the checkout aside and run `batfiles sync` to clone that repository",
-        .path.display(),
-        .manifest.remote(.remote)
+        .path.display()
     )]
     CheckoutUnverified {
         inclusion: String,
         remote: ItemId,
-        /// The leaf's manifest, which declares the remote.
-        manifest: ManifestFormat,
         path: PathBuf,
         reason: &'static str,
         permissions: String,
@@ -270,16 +259,10 @@ pub(crate) enum Error {
 
     /// A contributed `run` action the command names, whose remote does not let it run.
     #[error(
-        "{record}: remote `{remote}` does not set `{}`, so the `run` \
-         actions it contributes do not run",
-        .manifest.enabled("allow-commands")
+        "{record}: remote `{remote}` does not set `allow-commands=true`, so the `run` actions it \
+         contributes do not run"
     )]
-    CommandsNotAllowed {
-        record: String,
-        remote: ItemId,
-        /// The leaf's manifest, which declares the remote.
-        manifest: ManifestFormat,
-    },
+    CommandsNotAllowed { record: String, remote: ItemId },
 
     /// A contributed action whose trigger keeps state, from an inclusion without the `id`
     /// its address needs.
@@ -292,22 +275,16 @@ pub(crate) enum Error {
     /// An opened inclusion passing a data key the leaf does not have.
     #[error(
         "{inclusion}: `pass-data` names {}, which the leaf's data does not have; add it to \
-         [data] in {} or to data.toml",
-        quoted_value(.key),
-        .manifest.file_name()
+         [data] in {FILE_NAME} or to data.toml",
+        quoted_value(.key)
     )]
-    PassedDataMissing {
-        inclusion: String,
-        key: String,
-        /// The leaf's manifest.
-        manifest: ManifestFormat,
-    },
+    PassedDataMissing { inclusion: String, key: String },
 
     /// An included remote's materialization has no manifest.
     #[error(
         "remote `{remote}` has no {} at {}; an include-remote reads one, \
          and a remote that only supplies content to install does not have one",
-        ManifestFormat::either_file(),
+        FILE_NAME,
         .directory.display()
     )]
     IncludedManifestMissing { remote: ItemId, directory: PathBuf },
@@ -372,12 +349,10 @@ pub(crate) enum Error {
 
     /// A destination whose values cannot be read or assigned. Nothing in the message shows what
     /// the file holds.
-    #[error("cannot edit {}: {}", .path.display(), .refusal.message(*.manifest))]
+    #[error("cannot edit {}: {}", .path.display(), .refusal)]
     Edit {
         path: PathBuf,
         refusal: Box<EditError>,
-        /// The manifest that declares the edit.
-        manifest: ManifestFormat,
     },
 
     /// A destination that another process wrote while its edit was being prepared or approved.
@@ -562,7 +537,7 @@ pub(crate) enum Error {
     #[error(
         "{} has no {}; what was cloned is a Git repository, but not a batfiles one",
         shown_path(.path),
-        ManifestFormat::either_file()
+        FILE_NAME
     )]
     ClonedWithoutManifest { path: PathBuf },
 }

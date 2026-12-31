@@ -9,7 +9,7 @@ use crate::filesystem::mode::RunMode;
 use crate::filesystem::paths;
 use crate::location::MachineRoots;
 use crate::manifest::condition::{Bindings, Gate};
-use crate::manifest::default_disabled::DefaultDisabled;
+use crate::manifest::default_disabled::DisabledCandidate;
 use crate::manifest::disabled::{Change, DisabledItems};
 use crate::manifest::item::{ItemAddress, ItemKind};
 use crate::output::Reporter;
@@ -93,7 +93,7 @@ impl BootstrapDecisions {
     /// selects with. Save it only when it changes and `mode` performs.
     pub fn adopt(
         &self,
-        candidates: &DefaultDisabled,
+        candidates: &[DisabledCandidate],
         bindings: &Bindings<'_>,
         roots: &MachineRoots,
         mode: RunMode,
@@ -148,17 +148,12 @@ impl BootstrapDecisions {
 
 /// Iterate declared candidates and their conditions: actions first, then groups.
 fn entries(
-    candidates: &DefaultDisabled,
+    candidates: &[DisabledCandidate],
 ) -> impl Iterator<Item = (ItemKind, &ItemAddress, Option<Gate<'_>>)> {
-    let actions = candidates
-        .actions
-        .iter()
-        .map(|entry| (ItemKind::Action, &entry.id, entry.gate()));
-    let groups = candidates
-        .groups
-        .iter()
-        .map(|entry| (ItemKind::Group, &entry.id, entry.gate()));
-    actions.chain(groups)
+    [ItemKind::Action, ItemKind::Group]
+        .into_iter()
+        .flat_map(move |kind| candidates.iter().filter(move |entry| entry.kind == kind))
+        .map(|entry| (entry.kind, &entry.id, entry.gate()))
 }
 
 /// Format a candidate's kind and address for diagnostics.

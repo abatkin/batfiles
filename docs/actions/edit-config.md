@@ -3,26 +3,16 @@
 Declares the values of chosen settings in one JSON, JSONC, TOML, or YAML file,
 and leaves the rest of the file to you and the programs that write it.
 
-```toml
+```conf
 [data]
 models = ["model-a", "model-b"]
 
-[[actions]]
-type = "edit-config"
-id = "agent-settings"
-dest = "~/.config/agent/settings.json"
-
-[[actions.values]]
-path = ["provider", "availableModels"]
-expression = "data.models"
-
-[[actions.values]]
-path = ["editor.formatOnSave"]
-value = true
-
-[[actions.values]]
-path = ["statusLine", "command"]
-template = "bash ${env.HOME}/line.sh"
+[actions]
+agent-settings: edit-config ~/.config/agent/settings.json {
+  provider.availableModels = ${data.models}
+  "editor.formatOnSave" = true
+  statusLine.command = "bash ${env.HOME}/line.sh"
+}
 ```
 
 Every sync compares these three settings with the file. If one differs, only its
@@ -45,45 +35,45 @@ text is replaced:
 | Field    | Type   | Required | Description                                                     |
 |----------|--------|:--------:|-------------------------------------------------------------------|
 | `dest`   | [template string](../variables.md#templates) |   yes    | The file to edit, or to create where nothing is. `~` is the home. |
-| `values` | list of assignments | yes | At least one [assignment](#assignments). |
-| `format` | string | no | `"json"`, `"jsonc"`, `"toml"`, or `"yaml"`. See [formats](#formats). |
-| `trigger` | [trigger](../triggers.md#triggers) | no | When the values are checked. Defaults to `"always"`. |
+| `format` | string | no | `json`, `jsonc`, `toml`, or `yaml`. See [formats](#formats). |
+| `trigger` | [trigger](../triggers.md#triggers) | no | When the values are checked. Defaults to `always`. |
 
 ## Assignments
 
-| Field    | Type   | Required | Description                                                     |
-|----------|--------|:--------:|-------------------------------------------------------------------|
-| `path` | list of strings | yes | The keys that lead to the value, from the top of the file. Never empty. |
-| `value` | any TOML value but a date or time | one of these | The value, as written. |
-| `expression` | [expression](../variables.md#the-expression) | one of these | What gives the value, with its type. |
-| `template` | [template string](../variables.md#templates) | one of these | What gives the value, as a string. |
+The record ends its first lines with `{`. Each line after that assigns one value,
+as `<path> = <value>`, up to a line holding only `}`. There is at least one
+assignment.
 
-An assignment with none of `value`, `expression`, and `template`, or with more
-than one, is a load error.
+| Value written as | Assigns |
+| --- | --- |
+| Any TOML value but a date or time, as in `true`, `[1, 2]`, or `{ a = 1 }` | The value, as written |
+| `${...}` alone, with no quotes | What the [expression](../variables.md#the-expression) gives, with its type |
+| A string in double quotes with `${...}` in it | The text the [template](../variables.md#templates) gives |
 
-**A path is a list of literal keys** in every format. `["editor.formatOnSave"]`
-is one key with a dot in it; `["editor", "formatOnSave"]` is a key inside an
-object. A path leads through objects only: it cannot name a list's item, and
-nothing in it is a wildcard. Objects that are missing on the way are created. A
-file where something else is in the way, `null` included, is an error.
+**A path is one or more literal keys**, separated by dots, in every format.
+`"editor.formatOnSave"` is one key with a dot in it; `editor.formatOnSave` is a
+key inside an object. A key needs quotes if it holds anything but ASCII letters,
+digits, `-`, and `_`. A path leads through objects only: it cannot name a list's
+item, and nothing in it is a wildcard. Objects that are missing on the way are
+created. A file where something else is in the way, `null` included, is an error.
 
 **The whole value at the path is replaced.** Assigning a table drops any key the
 file has there and the table does not; to keep such keys, assign the inner ones
 by their own paths. Assigning a list replaces the list.
 
-**`value`** takes what [`[data]`](../variables.md#data) takes, nested tables and
+**A TOML value** is what [`[data]`](../variables.md#data) takes, nested tables and
 empty lists included, up to the same [nesting
-limit](../variables.md#nesting-limit). It is not a template: `"${env.TOKEN}"` is
-assigned as it is written.
+limit](../variables.md#nesting-limit). A string in single quotes is assigned as it
+is written, `${...}` included. Nothing inside a list or table is evaluated, so
+`${` there needs single quotes or `$${`.
 
-**`expression`** is the text inside a `${...}`, without the braces, and keeps the
-type of its result: a list stays a list, and `8080` a number. It may give a
-string, number, boolean, list, or dictionary with string keys, but not null.
+**An expression** keeps the type of its result: a list stays a list, and `8080` a
+number. It may give a string, number, boolean, list, or dictionary with string
+keys, but not null. It is the whole value: a list or table cannot hold one.
 
-**`template`** is text with `${...}` in it, and always gives a string: where
-`expression = "data.port"` assigns the number `8080`, `template = "${data.port}"`
-assigns `"8080"`. As in any template, `$${` writes a literal `${`. Each `${...}`
-must evaluate to a string, number, or boolean.
+**A template** always gives a string: where `port = ${data.port}` assigns the
+number `8080`, `port = "${data.port}"` assigns `"8080"`. As in any template, `$${`
+writes a literal `${`. Each `${...}` must evaluate to a string, number, or boolean.
 
 An expression or template reads what a condition on the action reads, and `env`.
 In an included manifest, that is the
@@ -106,7 +96,7 @@ order of a list does, and the integer `1` is not the float `1.0`. If everything
 matches, Batfiles leaves the file untouched, creates no backup and records
 no change for `after` triggers.
 
-With `trigger = "missing"`, only paths the file does not have are assigned, one
+With `trigger=missing`, only paths the file does not have are assigned, one
 by one, so you can change a value once it is there. `false`, `0`, an empty
 value, and `null` are there. An expression or template for a path that is there
 is not evaluated. [`--refresh-content`](../safety.md#refreshing-seeds) assigns every
@@ -173,7 +163,7 @@ must be UTF-8 text with an object at its top level. One nested more than 80 deep
 may be refused.
 
 - **JSON** is strict. Many programs accept comments or trailing commas in a
-  `.json` file; for those, set `format = "jsonc"`. An empty file is not valid.
+  `.json` file; for those, set `format=jsonc`. An empty file is not valid.
 - **JSONC** is JSON with `//` and `/* */` comments and trailing commas.
 - **TOML**. An assignment is refused where it would mean moving other text:
   - replacing a whole table that is written with dotted keys, as in

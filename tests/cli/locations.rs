@@ -234,7 +234,7 @@ fn an_invalid_working_directory_manifest_does_not_fall_through() {
     let tree = Tree::new();
     tree.repository("home/dotfiles");
     let working = tree.repository("working");
-    std::fs::write(working.join("batfiles.toml"), "[").expect("an invalid manifest");
+    std::fs::write(working.join("batfiles.conf"), "[").expect("an invalid manifest");
     let assertion = tree
         .batfiles()
         .env_remove("BATFILES_DIR")
@@ -244,8 +244,8 @@ fn an_invalid_working_directory_manifest_does_not_fall_through() {
         .failure();
     let stderr = stderr_of(&assertion);
     assert!(
-        stderr.contains(&display(&working.join("batfiles.toml")))
-            && stderr.contains("invalid TOML"),
+        stderr.contains(&display(&working.join("batfiles.conf")))
+            && stderr.contains("invalid manifest"),
         "the working repository did not fail by name:\n{stderr}"
     );
 }

@@ -34,14 +34,12 @@ fn list(tree: &Tree, args: &[&str]) -> String {
 /// A leaf creating `~/<greeting>`, where `greeting` is built from another variable, a host
 /// fact, and the environment, and declared before the variable it reads.
 const GREETING: &str = r#"[vars]
-greeting = "${WHO}-${env.BATFILES_TEST_SUFFIX}-${facts.os}"
-is_here = "${facts.os == facts.os}"
-WHO = "me"
+greeting: ${WHO}-${env.BATFILES_TEST_SUFFIX}-${facts.os}
+is_here:  ${facts.os == facts.os}
+WHO:      me
 
-[[actions]]
-type = "create-dir"
-dest = "~/${greeting}"
-when = "is_here && greeting != ''"
+[actions]
+create-dir ~/${greeting} when="is_here && greeting != ''"
 "#;
 
 /// The directory [`GREETING`] creates for `WHO`, uppercase because Windows uppercases
@@ -95,13 +93,12 @@ fn a_higher_layer_over_a_variable_changes_what_is_built_from_it() {
 #[test]
 fn a_variable_a_higher_layer_overrides_never_evaluates_its_template() {
     let tree = leaf(
-        r#"[vars]
-derived = "${nope}${derived}"
+        "[vars]
+derived: ${nope}${derived}
 
-[[actions]]
-type = "create-dir"
-dest = "~/${derived}"
-"#,
+[actions]
+create-dir ~/${derived}
+",
     );
     let stderr = sync(&tree, &["--var", "derived=plain"]);
     assert!(tree.home("plain").is_dir(), "{stderr}");
@@ -112,24 +109,22 @@ dest = "~/${derived}"
 fn an_escaped_template_is_literal_text() {
     let tree = leaf(
         r#"[vars]
-literal = "a$${b}"
+literal: 'a${b}'
 
-[[actions]]
-type = "create-dir"
-dest = "~/made"
-when = "literal == 'a' + '$' + '{b}'"
+[actions]
+create-dir ~/made when="literal == 'a' + '$' + '{b}'"
 "#,
     );
     let stderr = sync(&tree, &[]);
     assert!(tree.home("made").is_dir(), "{stderr}");
-    assert_eq!(list(&tree, &[]), "literal = \"a${b}\" (batfiles.toml)\n");
+    assert_eq!(list(&tree, &[]), "literal = \"a${b}\" (batfiles.conf)\n");
 }
 
 #[test]
-fn a_value_that_is_not_a_template_is_a_load_error_naming_the_variable() {
-    let stderr = rejected("[vars]\nbroken = \"${\"\n");
+fn a_value_that_is_not_a_template_is_a_load_error_where_it_is_written() {
+    let stderr = rejected("[vars]\nbroken: \"${\"\n");
     assert!(
-        stderr.contains("variable `broken`: value \"${\" is not a valid template"),
+        stderr.contains("unclosed interpolation") && stderr.contains("at line 2, column 10\n"),
         "{stderr}"
     );
 }
@@ -138,17 +133,11 @@ fn a_value_that_is_not_a_template_is_a_load_error_naming_the_variable() {
 fn a_template_naming_an_undeclared_variable_has_no_value() {
     let tree = leaf(
         r#"[vars]
-derived = "${nope}"
+derived: ${nope}
 
-[[actions]]
-type = "create-dir"
-dest = "~/when"
-when = "derived == ''"
-
-[[actions]]
-type = "create-dir"
-dest = "~/optional"
-when = "vars.derived == ''"
+[actions]
+create-dir ~/when when="derived == ''"
+create-dir ~/optional when="vars.derived == ''"
 "#,
     );
     let stderr = sync(&tree, &[]);
@@ -163,20 +152,19 @@ when = "vars.derived == ''"
     assert!(tree.home("optional").is_dir(), "{stderr}");
     assert_eq!(
         list(&tree, &[]),
-        "derived = no value (batfiles.toml, template \"${nope}\", `nope` is not declared)\n"
+        "derived = no value (batfiles.conf, template \"${nope}\", `nope` is not declared)\n"
     );
 }
 
 #[test]
 fn an_action_template_reading_a_variable_with_no_value_fails_its_record() {
     let tree = leaf(
-        r#"[vars]
-derived = "${nope}"
+        "[vars]
+derived: ${nope}
 
-[[actions]]
-type = "create-dir"
-dest = "~/${derived}"
-"#,
+[actions]
+create-dir ~/${derived}
+",
     );
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
     let stderr = stderr_of(&assertion);
@@ -192,21 +180,15 @@ dest = "~/${derived}"
 #[test]
 fn errors_and_listings_never_show_a_value_a_variable_was_built_from() {
     let tree = leaf(
-        r#"[vars]
-secret = "${env.BATFILES_TEST_SUFFIX}"
-derived = "${secret}-tail"
-missing = "${secret}${nope}"
+        "[vars]
+secret:  ${env.BATFILES_TEST_SUFFIX}
+derived: ${secret}-tail
+missing: ${secret}${nope}
 
-[[actions]]
-type = "create-dir"
-dest = "~/never"
-when = "derived"
-
-[[actions]]
-type = "create-dir"
-dest = "~/never-either"
-when = "missing"
-"#,
+[actions]
+create-dir ~/never when=derived
+create-dir ~/never-either when=missing
+",
     );
     let assertion = tree
         .batfiles()
@@ -225,33 +207,25 @@ when = "missing"
         assert!(!warning.contains("s3cr3t"), "{warning}");
     }
     assert!(
-        stderr.contains("missing = no value (batfiles.toml, template \"${secret}${nope}\""),
+        stderr.contains("missing = no value (batfiles.conf, template \"${secret}${nope}\""),
         "{stderr}"
     );
 }
 
 // Cycles
 
-/// A leaf with one directory created first, `condition` gating a second, and a third after
-/// both.
+/// A leaf with one directory created first, `condition` an attribute of a second, and a third
+/// after both.
 fn gated(vars: &str, condition: &str) -> Tree {
     leaf(&format!(
-        r#"[vars]
+        "[vars]
 {vars}
 
-[[actions]]
-type = "create-dir"
-dest = "~/first"
-
-[[actions]]
-type = "create-dir"
-dest = "~/second"
-{condition}
-
-[[actions]]
-type = "create-dir"
-dest = "~/later"
-"#
+[actions]
+create-dir ~/first
+create-dir ~/second {condition}
+create-dir ~/later
+"
     ))
 }
 
@@ -282,42 +256,35 @@ fn fails_reading(tree: &Tree, args: &[&str], message: &str) {
 
 #[test]
 fn a_self_reference_a_when_reads_fails_the_command() {
-    let tree = gated("path = \"${path}:x\"", "when = \"path != ''\"");
+    let tree = gated("path: ${path}:x", r#"when="path != ''""#);
     fails_on_cycle(&tree, &[], "path -> path");
 }
 
 #[test]
 fn a_cycle_an_unless_reads_through_vars_fails_the_command() {
-    let tree = gated(
-        "a = \"${b}\"\nb = \"${vars.a}\"",
-        "unless = \"vars.a == 'x'\"",
-    );
+    let tree = gated("a: ${b}\nb: ${vars.a}", r#"unless="vars.a == 'x'""#);
     fails_on_cycle(&tree, &[], "a -> b -> a");
 }
 
 #[test]
 fn a_cycle_an_action_template_reads_fails_the_command() {
     let tree = leaf(
-        r#"[vars]
-a = "${b}"
-b = "${c}"
-c = "${a}"
+        "[vars]
+a: ${b}
+b: ${c}
+c: ${a}
 
-[[actions]]
-type = "create-dir"
-dest = "~/${b}"
-
-[[actions]]
-type = "create-dir"
-dest = "~/later"
-"#,
+[actions]
+create-dir ~/${b}
+create-dir ~/later
+",
     );
     fails_on_cycle(&tree, &[], "a -> b -> c -> a");
 }
 
 #[test]
 fn a_cycle_nothing_reads_fails_every_command_before_any_action_runs() {
-    let tree = gated("a = \"${b}\"\nb = \"${a}\"", "");
+    let tree = gated("a: ${b}\nb: ${a}", "");
     fails_on_cycle(&tree, &[], "a -> b -> a");
 
     let assertion = tree
@@ -336,10 +303,12 @@ fn a_cycle_nothing_reads_fails_every_command_before_any_action_runs() {
 #[test]
 fn a_cycle_is_found_through_each_way_of_naming_a_variable() {
     for (vars, chain) in [
-        ("a = \"${vars.a}\"", "a -> a"),
-        ("a = \"${vars['a']}\"", "a -> a"),
+        ("a: ${vars.a}", "a -> a"),
+        (r#"a: "${vars['a']}""#, "a -> a"),
         (
-            "a = \"${vars['b']}\"\nb = \"${vars.c}\"\nc = \"${a}\"",
+            r#"a: "${vars['b']}"
+b: ${vars.c}
+c: ${a}"#,
             "a -> b -> c -> a",
         ),
     ] {
@@ -350,14 +319,14 @@ fn a_cycle_is_found_through_each_way_of_naming_a_variable() {
 #[test]
 fn a_cycle_through_an_operand_that_is_never_evaluated_fails() {
     for operand in ["false && b", "true || b"] {
-        let tree = gated(&format!("a = \"${{{operand}}}\"\nb = \"${{a}}\""), "");
+        let tree = gated(&format!("a: ${{{operand}}}\nb: ${{a}}"), "");
         fails_on_cycle(&tree, &[], "a -> b -> a");
     }
 }
 
 #[test]
 fn a_value_from_a_higher_layer_breaks_a_cycle() {
-    let tree = gated("a = \"${b}\"\nb = \"${a}\"", "when = \"a == 'x'\"");
+    let tree = gated("a: ${b}\nb: ${a}", r#"when="a == 'x'""#);
     let stderr = sync(&tree, &["--var", "b=x"]);
     assert!(tree.home("second").is_dir(), "{stderr}");
 }
@@ -382,10 +351,14 @@ fn refuses_vars(tree: &Tree, what: &str, text: &str, quoted: &str, position: &st
 
 #[test]
 fn vars_indexed_by_an_expression_is_refused_in_a_value_a_condition_and_a_field() {
-    let value = gated("which = \"a\"\npick = \"x${vars[which]}\"", "");
+    let value = gated(
+        r#"which: a
+pick: "x${vars[which]}""#,
+        "",
+    );
     refuses_vars(&value, "template", "x${vars[which]}", "vars", "character 4");
 
-    let condition = gated("which = \"a\"", "when = \"vars[which] == ''\"");
+    let condition = gated("which: a", r#"when="vars[which] == ''""#);
     refuses_vars(
         &condition,
         "condition",
@@ -396,11 +369,11 @@ fn vars_indexed_by_an_expression_is_refused_in_a_value_a_condition_and_a_field()
 
     let field = leaf(
         r#"[vars]
-which = "a"
+which: a
 
-[[actions]]
-type = "create-dir"
-dest = """~/first/${
+[actions]
+create-dir """
+~/first/${
   vars[0]}"""
 "#,
     );
@@ -420,7 +393,7 @@ fn vars_used_as_a_value_is_refused() {
         ("${ {'k': vars}['k'].b }", "character 10"),
         ("${vars}", "character 3"),
     ] {
-        let tree = gated(&format!("pick = {template:?}"), "");
+        let tree = gated(&format!("pick: {template:?}"), "");
         refuses_vars(&tree, "template", template, "vars", quoted_at);
     }
 }
@@ -430,14 +403,14 @@ fn vars_used_as_a_value_is_refused() {
 #[test]
 fn naming_each_candidate_in_a_dictionary_replaces_a_computed_read() {
     let tree = gated(
-        r#"pick = "${ {'a': vars.opt_a, 'b': vars['opt_b']}[which] }-${env[name]}"
-which = "${vars.zz_which}"
-zz_which = "b"
-opt_a = "first-choice"
-opt_b = "${vars['zz_b']}"
-zz_b = "second-choice"
-name = "BATFILES_TEST_SUFFIX""#,
-        "when = \"pick == 'second-choice-x'\"",
+        r#"pick: "${ {'a': vars.opt_a, 'b': vars['opt_b']}[which] }-${env[name]}"
+which: ${vars.zz_which}
+zz_which: b
+opt_a: first-choice
+opt_b: "${vars['zz_b']}"
+zz_b: second-choice
+name: BATFILES_TEST_SUFFIX"#,
+        r#"when="pick == 'second-choice-x'""#,
     );
     let assertion = tree
         .batfiles()
@@ -452,7 +425,7 @@ name = "BATFILES_TEST_SUFFIX""#,
 /// what it indexes cannot be indexed.
 #[test]
 fn an_index_into_what_cannot_be_indexed_is_still_read() {
-    let tree = leaf("[vars]\na = \"${1[a]}\"\n");
+    let tree = leaf("[vars]\na: ${1[a]}\n");
     let assertion = tree
         .batfiles()
         .args(["vars", "list"])
@@ -473,9 +446,9 @@ fn an_index_into_what_cannot_be_indexed_is_still_read() {
 fn chain_of(templates: usize, calls: usize) -> String {
     let methods = ".trim()".repeat(calls);
     let mut vars: Vec<String> = (1..=templates)
-        .map(|index| format!("v{index} = \"${{v{}{methods}}}\"", index + 1))
+        .map(|index| format!("v{index}: ${{v{}{methods}}}", index + 1))
         .collect();
-    vars.push(format!("v{} = \"end\"", templates + 1));
+    vars.push(format!("v{}: end", templates + 1));
     vars.join("\n")
 }
 
@@ -486,7 +459,7 @@ const DEEPEST_CALLS: usize = 127;
 /// nests, and the binary runs it on its main thread, however small the platform makes that.
 #[test]
 fn a_chain_of_a_thousand_variables_resolves() {
-    let tree = gated(&chain_of(1_000, 0), "when = \"v1 == 'end'\"");
+    let tree = gated(&chain_of(1_000, 0), r#"when="v1 == 'end'""#);
     let stderr = sync(&tree, &[]);
     assert!(tree.home("second").is_dir(), "{stderr}");
 }
@@ -494,7 +467,7 @@ fn a_chain_of_a_thousand_variables_resolves() {
 /// A template nested as deeply as the parser allows evaluates on the binary's main thread.
 #[test]
 fn a_template_nested_to_the_parser_limit_resolves() {
-    let tree = gated(&chain_of(1, DEEPEST_CALLS), "when = \"v1 == 'end'\"");
+    let tree = gated(&chain_of(1, DEEPEST_CALLS), r#"when="v1 == 'end'""#);
     let stderr = sync(&tree, &[]);
     assert!(tree.home("second").is_dir(), "{stderr}");
 }
@@ -518,21 +491,20 @@ fn a_template_nested_past_the_parser_limit_is_refused() {
 #[cfg(unix)]
 fn built_from_a_capture(command: &str) -> Tree {
     leaf(&format!(
-        r#"[vars]
-fzf_ver = "${{fzf_tag.substring(1)}}"
-fzf_tag = {{ command = "{command}" }}
+        "[vars]
+fzf_ver: ${{fzf_tag.substring(1)}}
+fzf_tag: command={command}
 
-[[actions]]
-type = "create-dir"
-dest = "~/fzf-${{fzf_ver}}"
-"#
+[actions]
+create-dir ~/fzf-${{fzf_ver}}
+"
     ))
 }
 
 #[test]
 #[cfg(unix)]
 fn a_variable_built_from_a_captured_value_reads_what_was_captured() {
-    let tree = built_from_a_capture("printf v0.65.2");
+    let tree = built_from_a_capture("\"printf v0.65.2\"");
     let stderr = sync(&tree, &[]);
     assert!(tree.home("fzf-0.65.2").is_dir(), "{stderr}");
     // The cache's age depends on the time between the two commands.
@@ -540,23 +512,23 @@ fn a_variable_built_from_a_captured_value_reads_what_was_captured() {
     let lines: Vec<&str> = listing.lines().collect();
     assert_eq!(lines.len(), 2, "{listing}");
     assert!(
-        lines[0].starts_with("fzf_tag = \"v0.65.2\" (batfiles.toml, cached "),
+        lines[0].starts_with("fzf_tag = \"v0.65.2\" (batfiles.conf, cached "),
         "{listing}"
     );
     assert_eq!(
         lines[1],
-        "fzf_ver = \"0.65.2\" (batfiles.toml, template \"${fzf_tag.substring(1)}\")"
+        "fzf_ver = \"0.65.2\" (batfiles.conf, template \"${fzf_tag.substring(1)}\")"
     );
 }
 
 #[test]
 #[cfg(unix)]
 fn a_listing_without_refresh_shows_a_template_over_an_uncached_value_as_having_none() {
-    let tree = built_from_a_capture("printf v0.65.2");
+    let tree = built_from_a_capture("\"printf v0.65.2\"");
     assert_eq!(
         list(&tree, &["--no-refresh"]),
-        "fzf_tag = no value (batfiles.toml, not cached)\n\
-         fzf_ver = no value (batfiles.toml, template \"${fzf_tag.substring(1)}\", reads \
+        "fzf_tag = no value (batfiles.conf, not cached)\n\
+         fzf_ver = no value (batfiles.conf, template \"${fzf_tag.substring(1)}\", reads \
          `fzf_tag`: not cached)\n"
     );
 }
@@ -566,12 +538,10 @@ fn a_listing_without_refresh_shows_a_template_over_an_uncached_value_as_having_n
 fn a_failed_capture_with_nothing_cached_closes_unless() {
     let tree = leaf(
         r#"[vars]
-has_op = { command = "exit 1" }
+has_op: command="exit 1"
 
-[[actions]]
-type = "create-dir"
-dest = "~/without-op"
-unless = "has_op == 'yes'"
+[actions]
+create-dir ~/without-op unless="has_op == 'yes'"
 "#,
     );
     let stderr = sync(&tree, &[]);
@@ -588,41 +558,34 @@ unless = "has_op == 'yes'"
 fn remote(remote_vars: &str, dest: &str, condition: &str) -> BareRepo {
     let origin = BareRepo::new();
     origin.publish(
-        "batfiles.toml",
+        "batfiles.conf",
         &format!(
-            r#"[vars]
+            "[vars]
 {remote_vars}
 
-[[actions]]
-type = "create-dir"
-dest = "~/{dest}"
-{condition}
-"#
+[actions]
+create-dir ~/{dest} {condition}
+"
         ),
         "a remote",
     );
     origin
 }
 
-/// A leaf declaring `leaf_vars` and including `origin` with `fields` on the inclusion and
-/// `permissions` on the remote.
-fn including(origin: &BareRepo, leaf_vars: &str, fields: &str, permissions: &str) -> Tree {
+/// A leaf declaring `leaf_vars` and including `origin` with `attributes` on the inclusion
+/// and `permissions` on the remote.
+fn including(origin: &BareRepo, leaf_vars: &str, attributes: &str, permissions: &str) -> Tree {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.corporate]
-type = "git"
-url = "{{origin}}"
-{permissions}
+        "[remotes]
+corporate: git \"{{origin}}\" {permissions}
 
 [vars]
 {leaf_vars}
 
-[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-{fields}
-"#
+[actions]
+corp: include-remote corporate {attributes}
+"
     ));
     tree.point_at_origin(origin);
     tree
@@ -631,12 +594,7 @@ remote = "corporate"
 #[test]
 fn an_override_indexing_vars_by_an_expression_is_refused() {
     let origin = remote("", "remote", "");
-    let tree = including(
-        &origin,
-        "which = \"a\"",
-        "vars = { pick = \"${vars[which]}\" }",
-        "",
-    );
+    let tree = including(&origin, "which: a", r#"vars.pick="${vars[which]}""#, "");
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
     let stderr = stderr_of(&assertion);
     assert!(
@@ -654,12 +612,12 @@ fn an_override_indexing_vars_by_an_expression_is_refused() {
 fn remote_creating(remote_vars: &str, dests: &[&str]) -> BareRepo {
     let actions: String = dests
         .iter()
-        .map(|dest| format!("\n[[actions]]\ntype = \"create-dir\"\ndest = \"~/{dest}\"\n"))
+        .map(|dest| format!("create-dir ~/{dest}\n"))
         .collect();
     let origin = BareRepo::new();
     origin.publish(
-        "batfiles.toml",
-        &format!("[vars]\n{remote_vars}\n{actions}"),
+        "batfiles.conf",
+        &format!("[vars]\n{remote_vars}\n\n[actions]\n{actions}"),
         "a remote",
     );
     origin
@@ -668,13 +626,13 @@ fn remote_creating(remote_vars: &str, dests: &[&str]) -> BareRepo {
 #[test]
 fn an_inclusion_reads_its_override_and_inherits_what_the_leaf_built_from_its_own_value() {
     let origin = remote_creating(
-        "label = \"team-${profile}\"",
+        "label: team-${profile}",
         &["${profile}", "${email}", "${label}"],
     );
     let tree = including(
         &origin,
-        "email = \"me@${profile}\"\nprofile = \"personal\"",
-        "vars = { profile = \"work\" }",
+        "email: me@${profile}\nprofile: personal",
+        "vars.profile=work",
         "",
     );
     let stderr = sync(&tree, &["-vv"]);
@@ -684,20 +642,17 @@ fn an_inclusion_reads_its_override_and_inherits_what_the_leaf_built_from_its_own
     assert!(!tree.home("me@work").exists(), "{stderr}");
     assert!(
         stderr
-            .contains("label   = \"team-work\" (batfiles.toml of include-remote `corp`, template"),
+            .contains("label   = \"team-work\" (batfiles.conf of include-remote `corp`, template"),
         "{stderr}"
     );
 }
 
 #[test]
 fn a_leaf_template_needing_a_remote_name_keeps_its_failure_in_the_inclusion() {
-    let origin = remote_creating(
-        "team = \"platform\"",
-        &["${team}", "${label}", "${greeting}"],
-    );
+    let origin = remote_creating("team: platform", &["${team}", "${label}", "${greeting}"]);
     let tree = including(
         &origin,
-        "greeting = \"hi-${team}\"\nlabel = \"team-${vars.team}\"",
+        "greeting: hi-${team}\nlabel: team-${vars.team}",
         "",
         "",
     );
@@ -721,8 +676,8 @@ fn an_override_template_reads_the_leafs_value_of_its_own_name_and_the_environmen
     let origin = remote("", "${profile}", "");
     let tree = including(
         &origin,
-        "profile = \"personal\"",
-        "vars = { profile = \"${profile}-corp-${env.BATFILES_TEST_SUFFIX}\" }",
+        "profile: personal",
+        "vars.profile=${profile}-corp-${env.BATFILES_TEST_SUFFIX}",
         "",
     );
     let assertion = tree
@@ -736,7 +691,7 @@ fn an_override_template_reads_the_leafs_value_of_its_own_name_and_the_environmen
     assert!(
         stderr.contains(
             "profile = \"personal-corp-x\" (include-remote `corp`, template \
-             \"${profile}-corp-${env.BATFILES_TEST_SUFFIX}\"; over batfiles.toml)"
+             \"${profile}-corp-${env.BATFILES_TEST_SUFFIX}\"; over batfiles.conf)"
         ),
         "{stderr}"
     );
@@ -745,7 +700,7 @@ fn an_override_template_reads_the_leafs_value_of_its_own_name_and_the_environmen
 #[test]
 fn an_override_a_higher_layer_overrides_is_never_evaluated() {
     let origin = remote("", "${pick}", "");
-    let tree = including(&origin, "", "vars = { pick = \"${nope}\" }", "");
+    let tree = including(&origin, "", "vars.pick=${nope}", "");
     let stderr = sync(&tree, &["-vv", "--var", "pick=valid"]);
     assert!(tree.home("valid").is_dir(), "{stderr}");
     assert!(
@@ -756,20 +711,17 @@ fn an_override_a_higher_layer_overrides_is_never_evaluated() {
 }
 
 #[test]
-fn an_override_that_is_not_a_template_is_a_load_error_naming_it() {
+fn an_override_that_is_not_a_template_is_a_load_error_where_it_is_written() {
     let stderr = rejected(
-        r#"[remotes.corporate]
-type = "git"
-url = "https://git.example.com/dotfiles.git"
+        "[remotes]
+corporate: git https://git.example.com/dotfiles.git
 
-[[actions]]
-type = "include-remote"
-remote = "corporate"
-vars = { profile = "${" }
-"#,
+[actions]
+include-remote corporate vars.profile=\"${\"
+",
     );
     assert!(
-        stderr.contains("action 1: `vars` value for `profile` \"${\" is not a valid template"),
+        stderr.contains("unclosed interpolation") && stderr.contains("at line 5, column 40\n"),
         "{stderr}"
     );
 }
@@ -777,9 +729,9 @@ vars = { profile = "${" }
 /// A remote whose `[vars]` template reads `env`, deciding one directory.
 fn remote_reading_env() -> BareRepo {
     remote(
-        "team = \"${env.BATFILES_TEST_SUFFIX}\"",
+        "team: ${env.BATFILES_TEST_SUFFIX}",
         "team",
-        "when = \"team == 'x'\"",
+        r#"when="team == 'x'""#,
     )
 }
 
@@ -802,7 +754,7 @@ fn a_remotes_template_reads_env_only_with_permission() {
         "{stderr}"
     );
 
-    let tree = including(&origin, "", "", "allow-env-templates = true");
+    let tree = including(&origin, "", "", "allow-env-templates=true");
     let assertion = tree
         .batfiles()
         .arg("sync")
@@ -814,8 +766,8 @@ fn a_remotes_template_reads_env_only_with_permission() {
 
 #[test]
 fn a_leaf_template_reading_env_works_inside_an_inclusion_without_permission() {
-    let origin = remote("", "team", "when = \"team == 'x'\"");
-    let tree = including(&origin, "team = \"${env.BATFILES_TEST_SUFFIX}\"", "", "");
+    let origin = remote("", "team", r#"when="team == 'x'""#);
+    let tree = including(&origin, "team: ${env.BATFILES_TEST_SUFFIX}", "", "");
     let assertion = tree
         .batfiles()
         .arg("sync")

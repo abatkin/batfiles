@@ -1,6 +1,5 @@
 use super::*;
-use crate::manifest::assignment::Assignment;
-use crate::manifest::file::ManifestFormat;
+use crate::manifest::assignment::{Assignment, AssignmentSource};
 use ConfigFormat::{Json, Jsonc, Toml, Yaml};
 use serde::Deserialize;
 
@@ -9,12 +8,7 @@ struct Values {
     values: Vec<Assignment>,
 }
 
-/// A refusal as a TOML manifest's author sees it.
-fn shown(error: &EditError) -> String {
-    error.message(ManifestFormat::Toml)
-}
-
-/// Assignments written as inline tables, one to a line.
+/// Assignments as a document holds them, written as TOML's inline tables, one to a line.
 fn assignments(lines: &str) -> Vec<Assignment> {
     let lines: Vec<&str> = lines.lines().map(str::trim).collect();
     let document = format!("values = [{}]", lines.join(", "));
@@ -23,12 +17,19 @@ fn assignments(lines: &str) -> Vec<Assignment> {
         .values
 }
 
+fn literal(assignment: &Assignment) -> &DataValue {
+    match &assignment.source {
+        AssignmentSource::Value(value) => value,
+        other => panic!("not a literal: {other:?}"),
+    }
+}
+
 fn changes(assignments: &[Assignment]) -> Vec<Change<'_>> {
     assignments
         .iter()
         .map(|it| Change {
             path: it.path.keys(),
-            value: it.value.clone().expect("a literal"),
+            value: literal(it).clone(),
         })
         .collect()
 }
@@ -41,7 +42,7 @@ fn edited(format: ConfigFormat, text: &str, lines: &str) -> String {
     let changes = changes(&assignments);
     let edited = Document::parse(format, text.as_bytes())
         .and_then(|document| document.with(&changes))
-        .unwrap_or_else(|error| panic!("{format}: {}\n{text}", shown(&error)));
+        .unwrap_or_else(|error| panic!("{format}: {error}\n{text}"));
     let again = Document::parse(format, edited.as_bytes()).expect("the edited text");
     for change in &changes {
         assert!(again.holds(change.path, &change.value), "{edited}");
@@ -55,7 +56,7 @@ fn refused(format: ConfigFormat, text: &str, lines: &str) -> String {
     let changes = changes(&assignments);
     match Document::parse(format, text.as_bytes()).and_then(|document| document.with(&changes)) {
         Ok(edited) => panic!("{format}: edited\n{text}\nto\n{edited}"),
-        Err(error) => shown(&error),
+        Err(error) => error.to_string(),
     }
 }
 
@@ -258,7 +259,7 @@ fn a_value_matches_by_type_and_content_however_it_is_written() {
     ] {
         let document = Document::parse(format, text.as_bytes()).expect(text);
         for assignment in &assignments(lines) {
-            let value = assignment.value.as_ref().expect("a literal");
+            let value = literal(assignment);
             assert!(document.holds(assignment.path.keys(), value), "{text}");
         }
         for other in [
@@ -270,7 +271,7 @@ fn a_value_matches_by_type_and_content_however_it_is_written() {
             r#"{ path = ["o"], value = { a = true } }"#,
         ] {
             let other = assignments(other);
-            let value = other[0].value.as_ref().expect("a literal");
+            let value = literal(&other[0]);
             assert!(!document.holds(other[0].path.keys(), value), "{text}");
         }
     }
@@ -618,7 +619,7 @@ fn text_that_is_not_strictly_its_format_is_refused_at_its_position() {
             "{\n// c\n}",
             "at line 2, column 1; for a file with comments",
         ),
-        (Json, "{\"a\": [1,]}", "set `format = \"jsonc\"`"),
+        (Json, "{\"a\": [1,]}", "set `format=jsonc`"),
         (Jsonc, "{'a': 1}", "not valid JSONC"),
         (Jsonc, "{\"a\": 1 \"b\": 2}", "not valid JSONC"),
         (Jsonc, "{\"a\": 1,,}", "not valid JSONC"),
@@ -656,7 +657,10 @@ fn text_that_is_not_strictly_its_format_is_refused_at_its_position() {
     let error = Document::parse(Toml, b"a = '\xff'")
         .err()
         .expect("an error");
-    assert!(shown(&error).contains("from byte offset 5"), "{error:?}");
+    assert!(
+        error.to_string().contains("from byte offset 5"),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -669,11 +673,11 @@ fn a_path_that_is_ambiguous_or_blocked_is_refused() {
         (Yaml, "o: {a: 1}\nn:\nl:\n  - {}\n\"o\": {}\n"),
     ] {
         for (path, expected) in [
-            (r#"["o"]"#, "writes the key `[\"o\"]` more than once"),
-            (r#"["o", "a"]"#, "writes the key `[\"o\"]` more than once"),
-            (r#"["n", "a"]"#, "leads through `[\"n\"]`, which is not"),
-            (r#"["l", "0"]"#, "leads through `[\"l\"]`, which is not"),
-            (r#"["l", "0", "a"]"#, "leads through `[\"l\"]`, which is"),
+            (r#"["o"]"#, "writes the key `o` more than once"),
+            (r#"["o", "a"]"#, "writes the key `o` more than once"),
+            (r#"["n", "a"]"#, "leads through `n`, which is not"),
+            (r#"["l", "0"]"#, "leads through `l`, which is not"),
+            (r#"["l", "0", "a"]"#, "leads through `l`, which is"),
         ] {
             let error = refused(format, text, &format!("{{ path = {path}, value = 1 }}"));
             assert!(error.contains(expected), "{error}");

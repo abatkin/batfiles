@@ -24,7 +24,7 @@ use simple_expressions::types::reference::{Accessor, Reference};
 use simple_expressions::types::value::Value;
 
 use crate::env::Environment;
-use crate::manifest::file::ManifestFormat;
+use crate::manifest::file::FILE_NAME;
 use crate::output::{Reporter, escape_controls, quoted_value};
 use crate::vars::scope::{NoValue, VarScope};
 
@@ -415,7 +415,7 @@ impl SyntaxError {
 
 impl fmt::Display for SyntaxError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Escape the text so embedded newlines cannot alter the enclosing TOML diagnostic.
+        // Escape the text so embedded newlines cannot alter the enclosing diagnostic.
         write!(f, "{} {}", quoted_value(&self.candidate), self.problem())
     }
 }
@@ -491,9 +491,9 @@ impl<'a> Bindings<'a> {
         self.reads.borrow().clone()
     }
 
-    /// The format of the leaf's manifest, or `None` if this evaluation leaves it out.
-    pub(super) fn leaf_manifest(&self) -> Option<ManifestFormat> {
-        self.scope.leaf_manifest()
+    /// Whether this evaluation reads the leaf's manifest.
+    pub(super) fn has_leaf_manifest(&self) -> bool {
+        self.scope.has_leaf_manifest()
     }
 
     /// Classify an evaluator error raised against these bindings: a bare name that is declared
@@ -507,7 +507,7 @@ impl<'a> Bindings<'a> {
                 },
                 None => EvalError::Undeclared {
                     name: name.clone(),
-                    leaf: self.leaf_manifest(),
+                    leaf: self.has_leaf_manifest(),
                 },
             },
             _ => EvalError::from_expression(error),
@@ -652,12 +652,9 @@ fn eval(condition: &Condition, bindings: &Bindings<'_>) -> Result<bool, EvalErro
 /// [`Gate::evaluation_failure_reason`] adds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EvalError {
-    /// A bare identifier that no layer declares. The leaf's manifest, in the format `leaf`, could
-    /// declare it, unless this evaluation leaves that manifest out.
-    Undeclared {
-        name: String,
-        leaf: Option<ManifestFormat>,
-    },
+    /// A bare identifier that no layer declares. The leaf's manifest could declare it if this
+    /// evaluation reads that manifest, which `leaf` says.
+    Undeclared { name: String, leaf: bool },
     /// A bare identifier whose winning declaration has no value, and why: a reason that names
     /// variables, never values.
     NoValue { name: String, reason: NoValue },
@@ -719,15 +716,8 @@ impl fmt::Display for EvalError {
             Self::Undeclared { name, leaf } => {
                 write!(f, "`{name}` is not declared. ")?;
                 match leaf {
-                    Some(format) => {
-                        let declaration = match format {
-                            ManifestFormat::Native => format!("{name}: false"),
-                            ManifestFormat::Toml => format!("{name} = \"false\""),
-                        };
-                        let file = format.file_name();
-                        write!(f, "Add `{declaration}` to [vars] in {file}, run")?;
-                    }
-                    None => f.write_str("Run")?,
+                    true => write!(f, "Add `{name}: false` to [vars] in {FILE_NAME}, run")?,
+                    false => f.write_str("Run")?,
                 }
                 write!(
                     f,

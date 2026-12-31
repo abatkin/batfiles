@@ -70,7 +70,7 @@ Batfiles has no uninstall command and keeps no record of what it installed.
 Removing an action, a child of its `source-dir`, or a clone-list entry leaves
 what was already installed for it. To remove an action's content:
 
-1. Delete the action from `batfiles.toml`, or disable it if other machines
+1. Delete the action from `batfiles.conf`, or disable it if other machines
    still use it.
 2. Delete what it installed yourself. For a link, remove the link, not its
    target: `rm ~/.zshrc`, with no trailing slash for a link to a directory.
@@ -88,13 +88,12 @@ what was already installed for it. To remove an action's content:
      installed separate children inside it. **Delete those children and keep
      `dest-dir` itself**: other files share it, and it can be your home
      directory. `symlink-dir` and `copy-dir` install one child per direct child
-     of `source-dir`, with a leading `.` under `dot-prefix = true`, limited by
+     of `source-dir`, with a leading `.` under `dot-prefix=true`, limited by
      any `include` and `exclude`. `git-clone-list` installs one checkout per
      list entry, named as [clone names](../repoformat.md#what-a-clone-is-called)
      describe.
 
-   For example, after `symlink-dir` with `source-dir = "files"`,
-   `dest-dir = "~"`, and `dot-prefix = true`, remove `~/.zshrc` for
+   For example, after `symlink-dir files ~ dot-prefix=true`, remove `~/.zshrc` for
    `files/zshrc` and each other linked child, never `~`.
 3. Delete any backups beside each destination or child, named
    `<path>.batfiles-backup-<time>`, once you no longer need them.

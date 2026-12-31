@@ -233,8 +233,7 @@ impl ForgeServer {
     /// The `[forges.corp]` declaration of this forge, with `credentials`.
     pub(crate) fn declaration(&self, credentials: &str) -> String {
         format!(
-            "[forges.corp]\norigin = \"{origin}\"\napi = \"{origin}/api/v3\"\n\
-             credentials = \"{credentials}\"\n",
+            "[forges]\ncorp: {origin} {origin}/api/v3 credentials={credentials}\n",
             origin = self.origin
         )
     }

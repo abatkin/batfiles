@@ -23,7 +23,7 @@ use crate::vars::data::ScopeData;
 use crate::vars::dynamic::{CachePolicy, DynamicVarResolver};
 use crate::vars::machine::MachineVars;
 use crate::vars::name::VarName;
-use crate::vars::scope::{ManifestVars, VarScope};
+use crate::vars::scope::VarScope;
 
 /// Store `value` verbatim under `key`, replacing any previous machine-local value, under the run
 /// lock. Empty values are allowed.
@@ -193,10 +193,7 @@ fn leaf_scope(
 ) -> Result<Rc<VarScope>, Error> {
     let manifest = Manifest::load(&roots.manifest_file()?)?;
     let dynamic = DynamicVarResolver::new(&roots.machine, policy, &manifest, reporter);
-    let leaf = ManifestVars {
-        format: manifest.format,
-        values: dynamic.layer(&manifest.vars, Tree::Leaf, roots.batfiles_repo.clone()),
-    };
+    let leaf = dynamic.layer(&manifest.vars, Tree::Leaf, roots.batfiles_repo.clone());
     let scope = VarScope::resolve(
         leaf,
         &manifest.data,

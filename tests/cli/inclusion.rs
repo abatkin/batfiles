@@ -1,6 +1,7 @@
 //! CLI tests for remote inclusion order, missing or stale materializations, and contributed
 //! record names. Use the leaf `inclusion` and remote `corporate` fixtures.
 
+#[cfg(unix)]
 use std::fs;
 
 use crate::support::*;
@@ -15,7 +16,7 @@ fn including() -> (BareRepo, Tree) {
 
 /// Where the included manifest lands once the remote is materialized.
 fn included_manifest(tree: &Tree) -> String {
-    display(&tree.path("repo/remotes/corporate/batfiles.toml"))
+    display(&tree.path("repo/remotes/corporate/batfiles.conf"))
 }
 
 #[cfg(unix)]
@@ -114,20 +115,12 @@ fn a_dry_run_describes_the_materialization_it_finds_however_stale() {
     tree.batfiles().arg("sync").assert().success();
 
     origin.publish(
-        "batfiles.toml",
-        r#"[[actions]]
-type = "create-dir"
-id = "a"
-dest = "~/.a"
-[[actions]]
-type = "create-dir"
-id = "b"
-dest = "~/.b"
-[[actions]]
-type = "create-dir"
-id = "c"
-dest = "~/.c"
-"#,
+        "batfiles.conf",
+        "[actions]
+a: create-dir ~/.a
+b: create-dir ~/.b
+c: create-dir ~/.c
+",
         "three actions",
     );
 
@@ -224,11 +217,7 @@ fn a_remote_this_machine_excludes_includes_nothing_and_leaves_the_plan_whole() {
     let origin = BareRepo::from_fixture("corporate");
     let tree = Tree::fixture("inclusion");
     tree.point_at_origin(&origin);
-    let manifest = fs::read_to_string(tree.manifest()).expect("the fixture manifest");
-    tree.write_manifest(&manifest.replace(
-        "[remotes.corporate]\ntype = \"git\"",
-        "[remotes.corporate]\nwhen = \"work\"\ntype = \"git\"",
-    ));
+    tree.extend_record("corporate: git ", "when=work");
 
     let assertion = tree
         .batfiles()
@@ -256,14 +245,12 @@ fn a_materialization_with_no_manifest_is_refused_by_name() {
     let origin = BareRepo::new();
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.core]
-type = "git"
-url = "{}"
+        "[remotes]
+core: git {}
 
-[[actions]]
-type = "include-remote"
-remote = "core"
-"#,
+[actions]
+include-remote core
+",
         display(&origin.origin())
     ));
 
@@ -271,7 +258,7 @@ remote = "core"
     let stderr = stderr_of(&assertion);
 
     assert!(
-        stderr.contains("remote `core` has no batfiles.conf or batfiles.toml"),
+        stderr.contains("remote `core` has no batfiles.conf"),
         "the refusal did not name the remote:\n{stderr}"
     );
     assert!(
@@ -285,20 +272,13 @@ fn an_unreadable_inclusion_fails_before_the_first_action_runs() {
     let origin = BareRepo::new();
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.core]
-type = "git"
-url = "{}"
+        "[remotes]
+core: git {}
 
-[[actions]]
-type = "create-dir"
-id = "first"
-dest = "~/.first"
-
-[[actions]]
-type = "include-remote"
-id = "core"
-remote = "core"
-"#,
+[actions]
+first: create-dir     ~/.first
+core:  include-remote core
+",
         display(&origin.origin())
     ));
 
@@ -319,13 +299,8 @@ fn an_included_clone_list_is_read_from_the_materialization() {
         "a plugin list",
     );
     origin.publish(
-        "batfiles.toml",
-        r#"[[actions]]
-type = "git-clone-list"
-id = "plugins"
-source = "plugins.txt"
-dest-dir = "~/.plugins"
-"#,
+        "batfiles.conf",
+        "[actions]\nplugins: git-clone-list plugins.txt ~/.plugins\n",
         "clone what the list names",
     );
     let tree = Tree::fixture("inclusion");
@@ -348,16 +323,13 @@ dest-dir = "~/.plugins"
 fn an_included_action_may_not_source_from_a_remote() {
     let origin = BareRepo::from_fixture("corporate");
     origin.publish(
-        "batfiles.toml",
-        r#"[remotes.shared]
-type = "git"
-url = "https://e.example/shared.git"
+        "batfiles.conf",
+        "[remotes]
+shared: git https://e.example/shared.git
 
-[[actions]]
-type = "symlink"
-source = "@shared/vimrc"
-dest = "~/.vimrc"
-"#,
+[actions]
+symlink @shared/vimrc ~/.vimrc
+",
         "reach a second repository",
     );
     let tree = Tree::fixture("inclusion");
@@ -386,17 +358,8 @@ dest = "~/.vimrc"
 fn an_included_inclusion_is_dropped_rather_than_followed() {
     let origin = BareRepo::from_fixture("corporate");
     origin.publish(
-        "batfiles.toml",
-        r#"[[actions]]
-type = "create-dir"
-id = "cache"
-dest = "~/.cache/corp"
-
-[[actions]]
-type = "include-remote"
-id = "shared"
-remote = "shared"
-"#,
+        "batfiles.conf",
+        "[actions]\ncache:  create-dir     ~/.cache/corp\nshared: include-remote shared\n",
         "include a second repository",
     );
     let tree = Tree::fixture("inclusion");
@@ -427,16 +390,8 @@ remote = "shared"
 fn dropping_a_nested_inclusion_does_not_renumber_what_follows_it() {
     let origin = BareRepo::from_fixture("corporate");
     origin.publish(
-        "batfiles.toml",
-        r#"[[actions]]
-type = "include-remote"
-id = "shared"
-remote = "shared"
-
-[[actions]]
-type = "create-dir"
-dest = "~/.cache/corp"
-"#,
+        "batfiles.conf",
+        "[actions]\nshared: include-remote shared\n-       create-dir     ~/.cache/corp\n",
         "a nested inclusion ahead of an unnamed action",
     );
     let tree = Tree::fixture("inclusion");
@@ -462,13 +417,7 @@ dest = "~/.cache/corp"
 #[test]
 fn a_leafs_inclusion_names_a_remote_the_leaf_declares() {
     let tree = Tree::new();
-    tree.write_manifest(
-        r#"[[actions]]
-type = "include-remote"
-id = "corp"
-remote = "corporate"
-"#,
-    );
+    tree.write_manifest("[actions]\ncorp: include-remote corporate\n");
 
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
     let stderr = stderr_of(&assertion);
@@ -478,34 +427,25 @@ remote = "corporate"
         "the undeclared remote was not named:\n{stderr}"
     );
     assert!(
-        stderr.contains("[remotes.corporate]"),
+        stderr.contains("`corporate: git <url>`"),
         "the remedy was not given:\n{stderr}"
     );
 }
 
 #[test]
 fn an_included_manifests_remotes_are_ignored_and_reported_once() {
-    // An invalid digest, a malformed template, and a malformed condition expose accidental
-    // validation of the included manifest's remote declarations.
+    // An empty URL, an invalid digest, and a malformed condition expose accidental validation of
+    // the included manifest's remote declarations.
     let origin = BareRepo::from_fixture("corporate");
     origin.publish(
-        "batfiles.toml",
-        r#"[remotes.shared]
-type = "git"
-url = "https://e.example/shared.git"
-ref = "${branch"
+        "batfiles.conf",
+        "[remotes]
+shared: git ''
+vendor: file url=https://e.example/v.vim sha256=00 when=\"work &&\"
 
-[remotes.vendor]
-type = "file"
-url = "https://e.example/v.vim"
-sha256 = "00"
-when = "work &&"
-
-[[actions]]
-type = "create-dir"
-id = "cache"
-dest = "~/.cache/corp"
-"#,
+[actions]
+cache: create-dir ~/.cache/corp
+",
         "declare remotes of its own",
     );
     let tree = Tree::fixture("inclusion");
@@ -573,23 +513,12 @@ fn two_inclusions_of_one_remote_written_without_ids_are_told_apart() {
     let origin = BareRepo::from_fixture("corporate");
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[remotes.corporate]
-type = "git"
-url = "{origin}"
+        r#"[remotes]
+corporate: git "{origin}"
 
-[[actions]]
-type = "include-remote"
-remote = "corporate"
-install-groups = ["shell"]
-exclude-actions = ["nowhere"]
-vars = { profile = "first" }
-
-[[actions]]
-type = "include-remote"
-remote = "corporate"
-install-groups = ["prompt"]
-exclude-actions = ["absent"]
-vars = { profile = "second" }
+[actions]
+include-remote corporate install-groups=[shell] exclude-actions=[nowhere] vars.profile=first
+include-remote corporate install-groups=[prompt] exclude-actions=[absent] vars.profile=second
 "#,
     );
     tree.point_at_origin(&origin);
@@ -632,14 +561,9 @@ vars = { profile = "second" }
 
 #[test]
 fn an_inclusion_naming_an_undeclared_remote_is_refused_as_the_manifest_is_read() {
-    let stderr = rejected(
-        r#"[[actions]]
-type = "include-remote"
-remote = "core"
-"#,
-    );
+    let stderr = rejected("[actions]\ninclude-remote core\n");
 
     assert!(stderr.contains("action 1"), "{stderr}");
     assert!(stderr.contains("`core` is not declared"), "{stderr}");
-    assert!(stderr.contains("[remotes.core]"), "{stderr}");
+    assert!(stderr.contains("`core: git <url>`"), "{stderr}");
 }

@@ -13,14 +13,12 @@ To install a tool from a GitHub release, start with the [release guide](guides/r
 does not hold: another repository, a file, or an archive. The key is the remote's
 [ID](repoformat.md#names-and-ids):
 
-```toml
-[remotes.core]
-type = "git"
-url = "git@github.com:me/dotfiles-core.git"
-ref = "main"
+```conf
+[remotes]
+core: git git@github.com:me/dotfiles-core.git ref=main
 ```
 
-Every remote is a closed record selected by its required `type`:
+Every remote is a closed record. Its required type is the first word after the ID:
 
 | Field    | Type               | Required | Description                                                     |
 |----------|--------------------|:--------:|-----------------------------------------------------------------|
@@ -28,7 +26,7 @@ Every remote is a closed record selected by its required `type`:
 | `when`   | condition          |    no    | See [conditions](variables.md#conditions).                                  |
 | `unless` | condition          |    no    | At most one of the two.                                         |
 
-A `type` the schema does not name is refused as the manifest is read, because
+A type the schema does not name is refused as the manifest is read, because
 there is no record behind it to check, and so is a field the selected variant
 does not have.
 
@@ -63,29 +61,25 @@ leaf's `[remotes]` is materialized. An included manifest's map is
 
 One file, fetched from a URL.
 
-```toml
-[remotes.pathogen]
-type = "file"
-url = "https://raw.githubusercontent.com/tpope/vim-pathogen/master/autoload/pathogen.vim"
+```conf
+[remotes]
+pathogen: file url=https://raw.githubusercontent.com/tpope/vim-pathogen/master/autoload/pathogen.vim
 ```
 
 | Field    | Type   | Required | Description                                                     |
 |----------|--------|:--------:|-----------------------------------------------------------------|
 | `url`    | [template string](variables.md#templates) |  one of  | An `http://`, `https://`, or [`file://`](repoformat.md#file-urls) URL.       |
-| `release` | string or table | one of | A [forge release](#release-sources) to take the file from.     |
+| `release` | string or fields | one of | A [forge release](#release-sources) to take the file from.     |
 | `sha256` | [template string](variables.md#templates) |    no    | 64 hexadecimal digits: the digest the fetched bytes must have.  |
 | `executable` | boolean | no  | Whether the file lands executable. Defaults to `false`.         |
 | `decompress` | boolean | no  | Whether the download is a compressed stream holding the file, as for [`fetch-file`](actions/fetch-file.md#fetch-file). Defaults to `false`. |
 
 The materialization is the file itself, at `remotes/<id>`, so a
-[repository path](repoformat.md#sources-and-destinations) names it whole, as `@pathogen` or
-`{ remote = "pathogen" }`:
+[repository path](repoformat.md#sources-and-destinations) names it whole, as `@pathogen`:
 
-```toml
-[[actions]]
-type = "symlink"
-source = "@pathogen"
-dest = "~/.vim/autoload/pathogen.vim"
+```conf
+[actions]
+symlink @pathogen ~/.vim/autoload/pathogen.vim
 ```
 
 A path under a file remote, or a `source-dir` naming one, is a load error. It is
@@ -97,17 +91,15 @@ fetched by the [shared transfer](repoformat.md#the-transfer-both-fetching-action
 
 A zip or tarball fetched from a URL and unpacked.
 
-```toml
-[remotes.fzf]
-type = "archive"
-url = "https://example.com/fzf-0.65.2.tar.gz"
-archive-root = "*"
+```conf
+[remotes]
+fzf: archive url=https://example.com/fzf-0.65.2.tar.gz archive-root=*
 ```
 
 | Field          | Type   | Required | Description                                                            |
 |----------------|--------|:--------:|------------------------------------------------------------------------|
 | `url`          | [template string](variables.md#templates) |  one of  | An `http://`, `https://`, or [`file://`](repoformat.md#file-urls) URL.              |
-| `release`      | string or table | one of | A [forge release](#release-sources) to take the archive from.          |
+| `release`      | string or fields | one of | A [forge release](#release-sources) to take the archive from.          |
 | `sha256`       | [template string](variables.md#templates) |    no    | 64 hexadecimal digits: the digest the fetched archive must have.       |
 | `archive-root` | string |    no    | A prefix every entry is written without, or `*` for the archive's single top-level directory. |
 | `include`      | glob or list | no | Entries to unpack, by their path once the root is stripped; absent, every entry. See [entry filters](repoformat.md#entry-filters). |
@@ -126,17 +118,17 @@ cannot name them.
 
 A file or archive remote takes its bytes from exactly one of `url` and
 `release`. A `release` follows a repository's releases on a [forge](#forges)
-and picks one asset from them. A string names a github.com repository; its
+and picks one asset from them. One value names a github.com repository; its
 latest release, the asset for this host, and the digest github.com publishes
 for it:
 
-```toml
-[remotes.fzf]
-type = "archive"
-release = "junegunn/fzf"
+```conf
+[remotes]
+fzf: archive release=junegunn/fzf
 ```
 
-A table chooses the rest:
+Fields such as `release.tag` choose the rest, and `release.repo` then names the
+repository:
 
 | Field       | Type | Required | Description |
 |-------------|------|:--------:|-------------|
@@ -158,12 +150,15 @@ to a fork.
 An `asset` or `checksums` must match exactly one asset of the release, and a
 failure lists the candidates. The remote's `sha256` pins the asset chosen.
 
-```toml
-[remotes.deploy]
-type = "file"
-executable = true
-sha256 = "22081ff92af408f11079f76879decb09a8120755b6564e09d52bf31c4bb05231"
-release = { forge = "corp", repo = "platform/deploy", tag = "v${deploy_version}", asset = "deploy-linux-amd64" }
+```conf
+[remotes]
+deploy: file
+  executable=true
+  sha256=22081ff92af408f11079f76879decb09a8120755b6564e09d52bf31c4bb05231
+  release.forge=corp
+  release.repo=platform/deploy
+  release.tag=v${deploy_version}
+  release.asset=deploy-linux-amd64
 ```
 
 The bytes are [verified](#verifying-a-release-asset) before they are
@@ -216,8 +211,8 @@ them because it cannot verify byte order and ABI compatibility.
 Anything still tied fails, listing the tied assets, and so does a release where
 nothing fits, listing every asset. If the name gives too little information
 or uses an unfamiliar platform label, check the publisher's build list and
-set `asset` in the release table to bypass host inference. Use an exact name
-such as `asset = "jq-linux-amd64"` or a glob matching exactly one asset.
+set `release.asset` to bypass host inference. Use an exact name
+such as `release.asset=jq-linux-amd64` or a glob matching exactly one asset.
 
 The C library comes from [`facts.libc` and `facts.glibc`](environment.md#the-c-library).
 A name saying `gnu`, `glibc`, `gnueabihf`, or `manylinux` is a GNU build; one
@@ -245,20 +240,19 @@ a GNU build may still need more of the host than the name says. Off Linux,
 Both fields are templates, so they can differ by architecture. Here a GNU build
 on a machine whose glibc is older than 2.31 gives way to the musl build:
 
-```toml
-[remotes.tool]
-type = "archive"
-archive-root = "*"
-release = { repo = "owner/tool", glibc-min = "${{'x86_64': '2.31', 'aarch64': '2.35'}[facts.arch]}" }
+```conf
+[remotes]
+tool: archive
+  archive-root=*
+  release.repo=owner/tool
+  release.glibc-min=${{'x86_64': '2.31', 'aarch64': '2.35'}[facts.arch]}
 ```
 
 and here the musl build is required whatever the host:
 
-```toml
-[remotes.tool]
-type = "file"
-executable = true
-release = { repo = "owner/tool", libc = "musl" }
+```conf
+[remotes]
+tool: file executable=true release.repo=owner/tool release.libc=musl
 ```
 
 #### Resolving a release
@@ -415,11 +409,9 @@ a missing inclusion is handled by [plan completeness](cmdline.md#plan-completene
 
 ### A remote's condition
 
-```toml
-[remotes.corporate]
-type = "git"
-url = "git@git.example.com:it/dotfiles.git"
-when = "work"
+```conf
+[remotes]
+corporate: git git@git.example.com:it/dotfiles.git when=work
 ```
 
 A remote's [condition](variables.md#conditions) decides whether it may be materialized or
@@ -434,14 +426,12 @@ instead contributes nothing. See [exclusion reporting](cmdline.md#exclusion-repo
 ## Forges
 
 A forge is a server with GitHub's release API. `github` is built in, as
-`origin = "https://github.com"`, `api = "https://api.github.com"`, and
-`credentials = "git"`. `[forges]` declares others:
+origin `https://github.com`, API `https://api.github.com`, and
+`credentials=git`. `[forges]` declares others:
 
-```toml
-[forges.corp]
-origin = "https://ghe.example.com"
-api = "https://ghe.example.com/api/v3"
-credentials = "git"
+```conf
+[forges]
+corp: https://ghe.example.com https://ghe.example.com/api/v3 credentials=git
 ```
 
 | Field         | Type   | Required | Description |
@@ -479,7 +469,7 @@ Keep tokens out of `origin`, `api`, and the rest of the manifest.
 [Manifest diagnostics](repoformat.md#reading-the-manifest) can quote a
 rejected URL in full.
 
-With `credentials = "git"`, batfiles asks
+With `credentials=git`, batfiles asks
 `git credential fill` for the origin's host and port and the path
 `OWNER/REPO.git` under the origin's path, as Git does for a clone. Git asks only
 its configured helpers, such as `store`, `cache`, or an OS keychain, and
@@ -496,7 +486,7 @@ redirect, only the host it led to. Without a password the requests are
 anonymous, and a refusal says that Git had no credential for the repository's
 clone URL; a token the API refuses fails the request rather than being dropped.
 So that a credential reaches only the server it was looked up for,
-`credentials = "git"` needs `https://` for both URLs, and an `api` on the
+`credentials=git` needs `https://` for both URLs, and an `api` on the
 origin's host and port; the one pair of hosts trusted as one forge is
 `https://github.com` with `https://api.github.com`.
 

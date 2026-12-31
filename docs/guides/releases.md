@@ -9,26 +9,18 @@ uses so the command finds the symlink.
 ## Declare the release
 
 Add this [archive remote](../remotes.md#release-sources) and its actions
-to `batfiles.toml`:
+to `batfiles.conf`:
 
-```toml
-[remotes.fzf]
-type = "archive"
-release = { repo = "junegunn/fzf" }
+```conf
+[remotes]
+fzf: archive release=junegunn/fzf
 
-[[actions]]
-type = "symlink"
-source = "@fzf/fzf"
-dest = "~/.local/bin/fzf"
-
-[[actions]]
-type = "run"
-id = "fzf-shell"
-command = "mkdir -p ~/.config/fzf && ~/.local/bin/fzf --zsh > ~/.config/fzf/init.zsh"
-trigger = { after = "@fzf" }
+[actions]
+-          symlink @fzf/fzf ~/.local/bin/fzf
+fzf-shell: run     "mkdir -p ~/.config/fzf && ~/.local/bin/fzf --zsh > ~/.config/fzf/init.zsh" trigger.after=@fzf
 ```
 
-With just `repo = "OWNER/REPO"`, batfiles follows the latest release
+With just `release=OWNER/REPO`, batfiles follows the latest release
 (excluding drafts and prereleases) and chooses an archive for the host.
 On Linux x86-64, it selected fzf's `linux_amd64.tar.gz` build. Batfiles
 infers compatibility from filenames, so check the selection in the preview.
@@ -67,12 +59,13 @@ batfiles sync --refresh-remotes
 ## Choose a Linux archive explicitly
 
 To restrict the choice to fzf's Linux archive names, replace only the
-`[remotes.fzf]` block above and keep both actions:
+`fzf` remote above and keep both actions:
 
-```toml
-[remotes.fzf]
-type = "archive"
-release = { repo = "junegunn/fzf", asset = "fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz" }
+```conf
+[remotes]
+fzf: archive
+  release.repo=junegunn/fzf
+  release.asset=fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz
 ```
 
 `tag` pins a release. `asset` selects a file within that release or the latest
@@ -92,7 +85,7 @@ listed digests have none, so their assets need one of the two checks below.
 Every check that applies must agree:
 
 - `checksums` names a checksum file in the same release, such as
-  `checksums = "fzf_*_checksums.txt"`, and the asset's entry in it must match.
+  `release.checksums=fzf_*_checksums.txt`, and the asset's entry in it must match.
 - The remote's `sha256` pins one asset's digest. A pin matches one release, so
   pair it with a `tag`; on a remote that follows the latest release, it fails
   the first `sync` after a new release until you update it.
@@ -114,15 +107,17 @@ same URL. Use a remote for a tool you want kept current.
 
 `tag` names one release, and the remote stays on it:
 
-```toml
-[remotes.fzf]
-type = "archive"
-release = { repo = "junegunn/fzf", tag = "v0.65.2", asset = "fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz" }
+```conf
+[remotes]
+fzf: archive
+  release.repo=junegunn/fzf
+  release.tag=v0.65.2
+  release.asset=fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz
 ```
 
 Write the tag exactly as the project names it, `v` included. Changing it
 installs that release on the next `sync`; removing it follows the latest again.
-`tag` is a template, so a variable can hold it, as `tag = "v${fzf_version}"`,
+`tag` is a template, so a variable can hold it, as `release.tag=v${fzf_version}`,
 but a tag that is written always pins: no value of it means "the latest". A
 pinned release that is older than GitHub's asset digests also needs
 [`checksums` or `sha256`](#how-the-asset-is-checked).
@@ -132,13 +127,14 @@ pinned release that is older than GitHub's asset digests also needs
 `repo` is a template too, so a variable can choose the repository. Name the
 owner in a variable and override it on the machine that should follow a fork:
 
-```toml
+```conf
 [vars]
-fzf_owner = "junegunn"
+fzf_owner: junegunn
 
-[remotes.fzf]
-type = "archive"
-release = { repo = "${fzf_owner}/fzf", asset = "fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz" }
+[remotes]
+fzf: archive
+  release.repo=${fzf_owner}/fzf
+  release.asset=fzf-*-linux_${{'x86_64': 'amd64', 'aarch64': 'arm64'}[facts.arch]}.tar.gz
 ```
 
 ```sh
@@ -160,16 +156,12 @@ The built-in `github` forge asks Git for a token for github.com. To follow
 releases on a GitHub Enterprise Server, declare it as a
 [forge](../remotes.md#forges) and name it in `release`:
 
-```toml
-[forges.corp]
-origin = "https://ghe.example.com"
-api = "https://ghe.example.com/api/v3"
-credentials = "git"
+```conf
+[forges]
+corp: https://ghe.example.com https://ghe.example.com/api/v3 credentials=git
 
-[remotes.deploy]
-type = "file"
-executable = true
-release = { forge = "corp", repo = "platform/deploy", asset = "deploy-linux-amd64" }
+[remotes]
+deploy: file executable=true release.forge=corp release.repo=platform/deploy release.asset=deploy-linux-amd64
 ```
 
 Store the token for the origin's host in a
@@ -177,7 +169,7 @@ Store the token for the origin's host in a
 even in comments. [Diagnostics](../repoformat.md#reading-the-manifest) can
 quote the entire line, including a URL that batfiles rejects.
 
-With `credentials = "git"`, batfiles runs `git credential fill` for the
+With `credentials=git`, batfiles runs `git credential fill` for the
 repository's clone URL under `origin`, as `git clone` would. Git asks its
 configured helpers without prompting. Batfiles never prints the token it
 receives. It sends the token only to the `api` URL's scheme, host, and port

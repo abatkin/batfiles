@@ -10,7 +10,7 @@ use crate::manifest::Manifest;
 use crate::manifest::actions::{Contributor, IncludeRemoteAction};
 use crate::manifest::check::ValueRule;
 use crate::manifest::condition::{Bindings, Exclusion};
-use crate::manifest::file::{ManifestFile, ManifestFormat};
+use crate::manifest::file;
 use crate::manifest::item::ItemId;
 use crate::manifest::remote::Remote;
 use crate::manifest::template::{EnvAccess, Resolver};
@@ -18,14 +18,6 @@ use crate::output::Reporter;
 use crate::run::selection::{Selection, Subject};
 use crate::source::git::{self, Origin};
 use crate::source::remotes;
-
-/// The remotes the leaf declares.
-#[derive(Clone, Copy)]
-pub(crate) struct LeafRemotes<'a> {
-    pub declared: &'a BTreeMap<ItemId, Remote>,
-    /// The format its manifest declares them in, for messages that say what to change there.
-    pub format: ManifestFormat,
-}
 
 /// A leaf `include-remote` declaration's identity, independent of manifest loading.
 pub(crate) struct Inclusion {
@@ -116,27 +108,27 @@ impl Inclusion {
     /// Read and validate the included manifest from `repository`, the anchored leaf root. Call
     /// only after [`exclusion`](Self::exclusion) admits the inclusion.
     ///
-    /// If the declaration in `leaf` grants the remote a permission, first
+    /// If the declaration in the leaf's `remotes` grants the remote a permission, first
     /// [verify](Self::verify_checkout) the checkout's origin against the `url` it resolves with
     /// the leaf's `bindings`.
     ///
     /// Return `None` if the remote materialization is absent. Inspection failures, an
-    /// unverified checkout, and missing, ambiguous, unreadable, or invalid manifests are errors.
+    /// unverified checkout, and missing, unreadable, or invalid manifests are errors.
     /// Report nothing; callers may use [`warn_not_materialized`] for an absent materialization.
     pub fn manifest(
         &self,
         repository: &Path,
-        leaf: LeafRemotes<'_>,
+        remotes: &BTreeMap<ItemId, Remote>,
         bindings: &Bindings<'_>,
     ) -> Result<Option<Manifest>, Error> {
         let tree = remotes::materialization(repository, &self.remote);
         if !paths::occupied(&tree)? {
             return Ok(None);
         }
-        if let Some(declared) = leaf.declared.get(&self.remote) {
-            self.verify_checkout(declared, leaf.format, &tree, bindings)?;
+        if let Some(declared) = remotes.get(&self.remote) {
+            self.verify_checkout(declared, &tree, bindings)?;
         }
-        let file = ManifestFile::find(&tree)?.ok_or_else(|| Error::IncludedManifestMissing {
+        let file = file::find(&tree)?.ok_or_else(|| Error::IncludedManifestMissing {
             remote: self.remote.clone(),
             directory: tree,
         })?;
@@ -148,12 +140,10 @@ impl Inclusion {
     /// Refuse `checkout`, a Git remote's materialization, if `declared` grants the remote a
     /// permission and the checkout's recorded origin is not the repository `declared`'s `url`
     /// names. A missing, ambiguous, or unreadable origin is refused too. Any permission
-    /// triggers the check; a remote granted none, or not a Git remote, is not checked. `leaf` is
-    /// the format of the manifest that declares the remote.
+    /// triggers the check; a remote granted none, or not a Git remote, is not checked.
     fn verify_checkout(
         &self,
         declared: &Remote,
-        leaf: ManifestFormat,
         checkout: &Path,
         bindings: &Bindings<'_>,
     ) -> Result<(), Error> {
@@ -196,7 +186,6 @@ impl Inclusion {
         Err(Error::CheckoutUnverified {
             inclusion: self.label.clone(),
             remote: self.remote.clone(),
-            manifest: leaf,
             path: checkout.to_path_buf(),
             reason,
             permissions,
@@ -217,19 +206,22 @@ pub(crate) fn warn_not_materialized(remote: &ItemId, path: &Path, reporter: &Rep
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::actions::Action;
+    use crate::manifest::read_action;
 
     #[test]
     fn an_inclusion_is_labelled_by_its_id_or_by_where_it_was_written() {
         let labelled = |record: &str, number| {
-            let action: IncludeRemoteAction =
-                toml::from_str(record).expect("the record should parse");
+            let Ok(Action::IncludeRemote(action)) = read_action(record) else {
+                panic!("{record}");
+            };
             Inclusion::at(&action, number).label().to_owned()
         };
         assert_eq!(
-            labelled("id = \"corp\"\nremote = \"corporate\"\n", 3),
+            labelled("corp: include-remote corporate", 3),
             "include-remote `corp`"
         );
-        let unnamed = "remote = \"corporate\"\n";
+        let unnamed = "- include-remote corporate";
         assert_eq!(
             labelled(unnamed, 2),
             "include-remote action 2 of remote `corporate`"

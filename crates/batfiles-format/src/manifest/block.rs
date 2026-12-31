@@ -103,8 +103,8 @@ impl<'t> Reader<'t> {
         Ok(record.into_value())
     }
 
-    /// Pass the `key = value` here, and return it as TOML's `values` holds it: a table of the
-    /// path and what the value comes from.
+    /// Pass the `key = value` here, and return a table of its `path`, a list of the key's parts, and
+    /// of `value`, `template`, or `expression`, whichever the value is.
     fn config_assignment(&mut self, above: Vec<Line>) -> Result<Value, SyntaxError> {
         let start = self.at;
         let Some((parts, equals, _)) = self.assigned_key() else {

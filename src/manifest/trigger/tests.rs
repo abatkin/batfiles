@@ -1,11 +1,10 @@
 use super::*;
 use crate::manifest::actions::Action;
-use crate::manifest::read_record;
+use crate::manifest::read_action;
 
-/// The trigger of a `run` record written with `trigger`, or the error reading it.
+/// The trigger of a `run` record with the attribute `trigger`, or the error reading it.
 fn trigger(trigger: &str) -> Result<Trigger, String> {
-    let record = format!("type = \"run\"\nid = \"r\"\ncommand = \"true\"\ntrigger = {trigger}\n");
-    match read_record::<Action>(&record) {
+    match read_action(&format!("r: run true {trigger}")) {
         Ok(Action::Run(action)) => Ok(action.trigger),
         Ok(_) => panic!("a run record"),
         Err(error) => Err(error.to_string()),
@@ -18,8 +17,7 @@ fn id(text: &str) -> ItemId {
 
 #[test]
 fn a_run_action_runs_always_unless_it_says_otherwise() {
-    let Action::Run(action) = read_record("type = \"run\"\ncommand = \"true\"\n").expect("parse")
-    else {
+    let Action::Run(action) = read_action("- run true").expect("parse") else {
         panic!("a run record");
     };
     assert_eq!(action.trigger, Trigger::Always);
@@ -30,37 +28,37 @@ fn a_run_action_runs_always_unless_it_says_otherwise() {
 #[test]
 fn a_copy_or_fetch_action_seeds_missing_content_unless_it_says_otherwise() {
     for record in [
-        "type = \"copy\"\nsource = \"a\"\ndest = \"~/b\"\n",
-        "type = \"copy-dir\"\nsource-dir = \"a\"\ndest-dir = \"~/b\"\n",
-        "type = \"fetch-file\"\nsource = \"https://e.example/a\"\ndest = \"~/b\"\n",
-        "type = \"fetch-archive\"\nsource = \"https://e.example/a.tar\"\ndest = \"~/b\"\n",
+        "- copy a ~/b",
+        "- copy-dir a ~/b",
+        "- fetch-file https://e.example/a ~/b",
+        "- fetch-archive https://e.example/a.tar ~/b",
     ] {
         let read = |record: &str| {
-            let action: Action = read_record(record).expect("parse");
+            let action = read_action(record).expect("parse");
             action.trigger().cloned()
         };
         assert_eq!(read(record), Some(Trigger::Missing), "{record}");
-        let written = format!("{record}trigger = \"always\"\n");
+        let written = format!("{record} trigger=always");
         assert_eq!(read(&written), Some(Trigger::Always), "{record}");
     }
 }
 
 #[test]
 fn every_trigger_kind_is_read() {
-    assert_eq!(trigger("\"missing\""), Ok(Trigger::Missing));
-    assert_eq!(trigger("\"always\""), Ok(Trigger::Always));
-    assert_eq!(trigger("\"bootstrap\""), Ok(Trigger::Bootstrap));
-    assert_eq!(trigger("\"once\""), Ok(Trigger::Once));
+    assert_eq!(trigger("trigger=missing"), Ok(Trigger::Missing));
+    assert_eq!(trigger("trigger=always"), Ok(Trigger::Always));
+    assert_eq!(trigger("trigger=bootstrap"), Ok(Trigger::Bootstrap));
+    assert_eq!(trigger("trigger=once"), Ok(Trigger::Once));
     assert_eq!(
-        trigger("{ every = \"24h\" }"),
+        trigger("trigger.every=24h"),
         Ok(Trigger::Every(FriendlyDuration::new("24h").expect("valid")))
     );
     assert_eq!(
-        trigger("{ after = \"mise\" }"),
+        trigger("trigger.after=mise"),
         Ok(Trigger::After(vec![AfterTarget::Action(id("mise"))]))
     );
     assert_eq!(
-        trigger("{ after = [\"mise\", \"@tools\"] }"),
+        trigger("trigger.after=[mise, @tools]"),
         Ok(Trigger::After(vec![
             AfterTarget::Action(id("mise")),
             AfterTarget::Remote(id("tools")),
@@ -70,22 +68,18 @@ fn every_trigger_kind_is_read() {
 
 #[test]
 fn a_zero_interval_is_valid() {
-    assert!(matches!(
-        trigger("{ every = \"0s\" }"),
-        Ok(Trigger::Every(_))
-    ));
+    assert!(matches!(trigger("trigger.every=0s"), Ok(Trigger::Every(_))));
 }
 
 #[test]
 fn malformed_triggers_are_refused() {
     for (written, expected) in [
-        ("\"daily\"", "`daily` is not a trigger"),
-        ("{ after = [] }", "an empty `after` list"),
-        ("{}", "writes `every` or `after`"),
-        ("{ every = \"soon\" }", "not a valid duration"),
-        ("{ before = \"a\" }", "unknown field `before`"),
-        ("{ after = \"@\" }", "`after` target `@`"),
-        ("3", "expected `\"always\"`"),
+        ("trigger=daily", "`trigger` must be one of `trigger=always`"),
+        ("trigger.after=[]", "an empty `after` list"),
+        ("trigger.every=soon", "not a valid duration"),
+        ("trigger.before=a", "unknown attribute `trigger.before`"),
+        ("trigger.after=@", "`after` target `@`"),
+        ("trigger=[always]", "not a list"),
     ] {
         let error = trigger(written).expect_err(written);
         assert!(error.contains(expected), "{written}: {error}");
@@ -104,36 +98,32 @@ fn missing_always_and_bootstrap_keep_no_state() {
 #[test]
 fn a_command_is_shown_as_written() {
     let shown = |command: &str| {
-        let Action::Run(action) =
-            read_record(&format!("type = \"run\"\ncommand = {command}\n")).expect("parse")
-        else {
+        let Action::Run(action) = read_action(&format!("- run {command}")).expect("parse") else {
             panic!("a run record");
         };
         action.command.to_string()
     };
     assert_eq!(shown("\"make ${vars.target}\""), "make ${vars.target}");
     assert_eq!(
-        shown("[\"~/.local/bin/mise\", \"install\", \"a b\", \"\"]"),
+        shown("[~/.local/bin/mise, install, 'a b', '']"),
         "~/.local/bin/mise install \"a b\" \"\""
     );
 }
 
 #[test]
 fn an_empty_command_list_and_a_zero_timeout_are_refused() {
-    let error = read_record::<Action>("type = \"run\"\ncommand = []\n").expect_err("empty");
+    let error = read_action("- run []").expect_err("empty");
     assert!(error.to_string().contains("nothing to run"), "{error}");
-    let error =
-        read_record::<Action>("type = \"run\"\ncommand = \"true\"\ncommand-timeout = \"0s\"\n")
-            .expect_err("zero");
+    let error = read_action("- run true command-timeout=0s").expect_err("zero");
     assert!(error.to_string().contains("greater than zero"), "{error}");
 }
 
 #[test]
 fn a_run_action_reads_its_directory_and_environment() {
-    let Action::Run(action) = read_record(
-        "type = \"run\"\ncommand = \"true\"\ncwd = \"~/src\"\nenv = { TOOL_HOME = \"~/t\", PATH = \"${env.PATH}\" }\n",
-    )
-    .expect("parse") else {
+    let Action::Run(action) =
+        read_action("- run true cwd=~/src env.TOOL_HOME=~/t env.PATH=\"${env.PATH}\"")
+            .expect("parse")
+    else {
         panic!("a run record");
     };
     assert_eq!(
@@ -146,11 +136,8 @@ fn a_run_action_reads_its_directory_and_environment() {
 
 #[test]
 fn an_environment_name_is_not_empty_and_holds_no_equals_sign() {
-    for written in ["{ \"\" = \"x\" }", "{ \"A=B\" = \"x\" }"] {
-        let error = read_record::<Action>(&format!(
-            "type = \"run\"\ncommand = \"true\"\nenv = {written}\n"
-        ))
-        .expect_err(written);
+    for written in ["env.''=x", "env.'A=B'=x"] {
+        let error = read_action(&format!("- run true {written}")).expect_err(written);
         assert!(
             error
                 .to_string()
@@ -158,7 +145,11 @@ fn an_environment_name_is_not_empty_and_holds_no_equals_sign() {
             "{error}"
         );
     }
-    let error = read_record::<Action>("type = \"run\"\ncommand = \"true\"\nenv = { A = 1 }\n")
-        .expect_err("not a string");
-    assert!(error.to_string().contains("invalid type"), "{error}");
+    let error = read_action("- run true env.A=[a]").expect_err("a list");
+    assert!(
+        error
+            .to_string()
+            .contains("`env.A` must be a string, not a list"),
+        "{error}"
+    );
 }

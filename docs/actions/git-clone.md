@@ -2,12 +2,9 @@
 
 Declares one Git repository cloned at a destination, and kept up to date there.
 
-```toml
-[[actions]]
-type = "git-clone"
-id = "oh-my-zsh"
-source = "https://github.com/ohmyzsh/ohmyzsh.git"
-dest = "~/.oh-my-zsh"
+```conf
+[actions]
+oh-my-zsh: git-clone https://github.com/ohmyzsh/ohmyzsh.git ~/.oh-my-zsh
 ```
 
 | Field    | Type   | Required | Description                                                   |

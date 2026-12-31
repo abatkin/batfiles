@@ -11,12 +11,9 @@ use crate::support::*;
 /// A value only a body reads, which no output may show.
 const SECRET: &str = "hunter2-secret";
 
-/// One `template` of `t.tmpl` to `~/out`, with the ID `out` and `fields` added.
-fn template(fields: &str) -> String {
-    format!(
-        "[[actions]]\ntype = \"template\"\nid = \"out\"\nsource = \"t.tmpl\"\ndest = \"~/out\"\n\
-         {fields}\n"
-    )
+/// One `template` of `t.tmpl` to `~/out`, with the ID `out` and `attributes` added.
+fn template(attributes: &str) -> String {
+    format!("[actions]\nout: template t.tmpl ~/out {attributes}\n")
 }
 
 /// A leaf holding `manifest` and a template `body`.
@@ -67,7 +64,7 @@ fn traces(tree: &Tree) -> (Vec<String>, Option<String>) {
 
 #[test]
 fn a_missing_trigger_seeds_a_vacant_destination_and_keeps_an_edited_one() {
-    for trigger in ["", "trigger = \"missing\""] {
+    for trigger in ["", "trigger=missing"] {
         let tree = leaf(&template(trigger), "${1 + 1}\n");
         let stderr = ok(&tree, &["sync"]);
         assert!(stderr.contains("rendered "), "{stderr}");
@@ -95,12 +92,11 @@ fn a_missing_trigger_seeds_a_vacant_destination_and_keeps_an_edited_one() {
 
 #[test]
 fn an_always_trigger_replaces_what_differs_and_leaves_a_match_alone() {
-    let follower = "[[actions]]\ntype = \"copy\"\nid = \"follower\"\nsource = \"seed\"\n\
-                    dest = \"~/followed\"\ntrigger = { after = \"out\" }\n";
+    let follower = "follower: copy seed ~/followed trigger.after=out\n";
     let tree = leaf(
         &format!(
-            "[vars]\nname = \"a\"\n\n{}{follower}",
-            template("trigger = \"always\"")
+            "[vars]\nname: a\n\n{}{follower}",
+            template("trigger=always")
         ),
         "name = ${name}\n",
     );
@@ -129,7 +125,7 @@ fn an_always_trigger_replaces_what_differs_and_leaves_a_match_alone() {
 
 #[test]
 fn an_action_that_is_not_due_checks_nothing() {
-    let tree = leaf(&template("trigger = \"once\""), "x");
+    let tree = leaf(&template("trigger=once"), "x");
     ok(&tree, &["sync"]);
     fs::remove_file(tree.path("repo/t.tmpl")).expect("the source");
     let stderr = ok(&tree, &["sync", "-v", "--refresh-content"]);
@@ -138,12 +134,12 @@ fn an_action_that_is_not_due_checks_nothing() {
 
 #[test]
 fn a_kept_destination_needs_a_readable_source_but_not_a_valid_body() {
-    for (fields, args) in [
+    for (attributes, args) in [
         ("", &["sync", "-v"][..]),
         ("", &["sync", "-v", "--dry-run"]),
-        ("trigger = \"once\"", &["sync", "-v", "--no-overwrite"]),
+        ("trigger=once", &["sync", "-v", "--no-overwrite"]),
     ] {
-        let tree = leaf(&template(fields), "{% if %}");
+        let tree = leaf(&template(attributes), "{% if %}");
         fs::write(tree.path("repo/t.tmpl"), b"{% if %}\xff").expect("a broken body");
         fs::write(tree.home("out"), "mine").expect("an occupied destination");
         let stderr = ok(&tree, args);
@@ -166,7 +162,7 @@ fn a_kept_destination_needs_a_readable_source_but_not_a_valid_body() {
 
 #[test]
 fn a_match_satisfies_once_and_a_refusal_does_not() {
-    let tree = leaf(&template("trigger = \"once\""), "x");
+    let tree = leaf(&template("trigger=once"), "x");
     fs::write(tree.home("out"), "mine").expect("an occupied destination");
     let assertion = tree
         .batfiles()
@@ -187,7 +183,7 @@ fn a_match_satisfies_once_and_a_refusal_does_not() {
 
 #[test]
 fn a_dry_run_tells_an_install_from_a_match_a_replacement_and_an_error() {
-    let manifest = template("trigger = \"always\"");
+    let manifest = template("trigger=always");
     let tree = leaf(&manifest, "${'x'}");
     let dry = |args: &[&str]| {
         let before = traces(&tree);
@@ -225,7 +221,7 @@ fn a_dry_run_tells_an_install_from_a_match_a_replacement_and_an_error() {
 
 #[test]
 fn no_output_shows_what_a_body_rendered() {
-    let tree = leaf(&template("trigger = \"always\""), "MARKER ${env.TOKEN}");
+    let tree = leaf(&template("trigger=always"), "MARKER ${env.TOKEN}");
     let mut said = String::new();
     let mut run = |args: &[&str], answer: &'static str| {
         let assertion = tree
@@ -255,7 +251,7 @@ fn nothing_is_staged_while_the_prompt_waits() {
     use std::io::{Read as _, Write as _};
     use std::process::{Command, Stdio};
 
-    let tree = leaf(&template("trigger = \"always\""), "${env.TOKEN}");
+    let tree = leaf(&template("trigger=always"), "${env.TOKEN}");
     fs::write(tree.home("out"), "mine").expect("a destination");
     let mut child = Command::new(assert_cmd::cargo::cargo_bin("batfiles"))
         .args(["sync", "--interactive"])
@@ -301,7 +297,7 @@ fn a_failed_render_leaves_everything_as_it_was() {
         (output.as_str(), "16 MiB"),
     ] {
         for occupied in [false, true] {
-            let manifest = template("trigger = \"once\"").replace("~/out", "~/deep/out");
+            let manifest = template("trigger=once").replace("~/out", "~/deep/out");
             let tree = leaf(&manifest, body);
             if occupied {
                 fs::create_dir(tree.home("deep")).expect("a parent");
@@ -336,7 +332,7 @@ fn errors_place_a_failure_without_showing_what_surrounds_or_feeds_it() {
             "at line 1, column ",
         ),
     ] {
-        let tree = leaf(&template("trigger = \"always\""), body);
+        let tree = leaf(&template("trigger=always"), body);
         fs::write(tree.home("out"), "mine").expect("a destination");
         let assertion = tree
             .batfiles()
@@ -357,17 +353,18 @@ fn errors_place_a_failure_without_showing_what_surrounds_or_feeds_it() {
 #[test]
 fn a_destination_that_is_its_own_source_is_refused() {
     let same = "they are the same file";
-    let tree = leaf(&template("trigger = \"always\""), "x");
+    let tree = leaf(&template("trigger=always"), "x");
     let source = tree.path("repo/t.tmpl");
     let refused = |dest: &Path, expected: &str| {
-        let manifest = template("trigger = \"always\"").replace("~/out", &written(dest));
+        let manifest =
+            template("trigger=always").replace("~/out", &format!("\"{}\"", written(dest)));
         tree.write_manifest(&manifest);
         for args in [&["sync"][..], &["sync", "--dry-run"]] {
             let stderr = fails(&tree, args);
             assert!(stderr.contains(expected), "{stderr}");
         }
         assert_eq!(fs::read_to_string(&source).expect("the source"), "x");
-        assert_eq!(entries(&tree.path("repo")), ["batfiles.toml", "t.tmpl"]);
+        assert_eq!(entries(&tree.path("repo")), ["batfiles.conf", "t.tmpl"]);
     };
     refused(&source, same);
     refused(&tree.path("repo"), "is inside it");
@@ -388,11 +385,11 @@ fn a_destination_that_is_its_own_source_is_refused() {
 #[test]
 #[cfg(unix)]
 fn a_kept_link_to_the_source_is_not_refused() {
-    for (fields, args) in [
+    for (attributes, args) in [
         ("", &["sync"][..]),
-        ("trigger = \"always\"", &["sync", "--no-overwrite"]),
+        ("trigger=always", &["sync", "--no-overwrite"]),
     ] {
-        let tree = leaf(&template(fields), "x");
+        let tree = leaf(&template(attributes), "x");
         std::os::unix::fs::symlink(tree.path("repo/t.tmpl"), tree.home("out")).expect("a link");
         ok(&tree, args);
         assert!(tree.home("out").is_symlink());
@@ -427,22 +424,19 @@ fn text_is_utf_8_and_nothing_is_added_to_it() {
 }
 
 #[test]
-fn a_mode_is_four_octal_digits_in_quotes() {
-    for mode in ["\"755\"", "\"1755\"", "\"0788\"", "755", "0o755", "true"] {
-        let stderr = rejected(&template(&format!("mode = {mode}")));
-        assert!(
-            stderr.contains("four octal digits in quotes"),
-            "{mode}: {stderr}"
-        );
+fn a_mode_is_four_octal_digits() {
+    for mode in ["755", "1755", "0788", "0o755", "true"] {
+        let stderr = rejected(&template(&format!("mode={mode}")));
+        assert!(stderr.contains("four octal digits"), "{mode}: {stderr}");
     }
 }
 
 #[test]
 fn a_body_has_blocks_escapes_and_comments() {
     let declarations = r#"[vars]
-work = "yes"
-x = "outer"
-broken = "${nope}"
+work:   yes
+x:      outer
+broken: ${nope}
 
 [data]
 models = ["model-a", "model-b"]
@@ -498,9 +492,9 @@ fn blocks_nest_to_the_documented_depth() {
 fn a_variable_selects_the_list_a_body_writes() {
     let tree = leaf(
         &format!(
-            "[vars]\nMODEL_PROFILE = \"standard\"\n\n[data.models]\nlightweight = [\"a\"]\n\
+            "[vars]\nMODEL_PROFILE: standard\n\n[data.models]\nlightweight = [\"a\"]\n\
              standard = [\"a\", \"b\"]\n\n{}",
-            template("trigger = \"always\"")
+            template("trigger=always")
         ),
         "{% for model in data.models[MODEL_PROFILE] %}${model};{% endfor %}",
     );
@@ -530,28 +524,25 @@ fn a_leaf_action_lends_its_whole_scope_to_a_remote_template() {
             Reply::Bytes(tarball(&[Member::File("dir/t.tmpl", 0o644, body)])),
         ),
     ]);
-    let sources = [
-        "\"@git/dir/t.tmpl\"",
-        "{ remote = \"git\", path = \"dir/t.tmpl\" }",
-        "\"@file\"",
-        "{ remote = \"file\" }",
-        "\"@archive/dir/t.tmpl\"",
-        "{ remote = \"archive\", path = \"dir/t.tmpl\" }",
-    ];
-    let actions: String = sources
-        .iter()
-        .enumerate()
-        .map(|(index, source)| {
-            format!("[[actions]]\ntype = \"template\"\nsource = {source}\ndest = \"~/{index}\"\n\n")
-        })
-        .collect();
     let tree = Tree::new();
-    tree.write_manifest(&format!(
-        "[vars]\nprofile = \"leaf\"\n\n[data]\nname = \"default\"\n\n\
-         [remotes.git]\ntype = \"git\"\nurl = \"{{origin}}\"\n\n\
-         [remotes.file]\ntype = \"file\"\nurl = \"{{server}}/t.tmpl\"\n\n\
-         [remotes.archive]\ntype = \"archive\"\nurl = \"{{server}}/t.tar.gz\"\n\n{actions}"
-    ));
+    tree.write_manifest(
+        r#"[vars]
+profile: leaf
+
+[data]
+name = "default"
+
+[remotes]
+git:     git "{origin}"
+file:    file url="{server}/t.tmpl"
+archive: archive url="{server}/t.tar.gz"
+
+[actions]
+template @git/dir/t.tmpl ~/git
+template @file ~/file
+template @archive/dir/t.tmpl ~/archive
+"#,
+    );
     tree.point_at_origin(&origin);
     tree.point_at(&server);
     tree.write_machine_data("name = \"machine\"\n");
@@ -560,46 +551,42 @@ fn a_leaf_action_lends_its_whole_scope_to_a_remote_template() {
         .arg("sync")
         .assert()
         .success();
-    for (index, source) in sources.iter().enumerate() {
+    for remote in ["git", "file", "archive"] {
         assert_eq!(
-            read(&tree, &index.to_string()),
+            read(&tree, remote),
             format!("machine leaf {SECRET}\n"),
-            "{source}"
+            "{remote}"
         );
     }
 }
 
-/// A leaf including, once for each of `inclusions`, a remote whose one template has `body`.
+/// A leaf including, once with each of the attributes `inclusions`, a remote whose one template
+/// has `body`.
 fn including(remote: &str, body: &str, inclusions: &[&str]) -> (BareRepo, Tree) {
     let origin = BareRepo::new();
     origin.publish("t.tmpl", body, "a template");
-    origin.publish("batfiles.toml", INCLUDED, "the manifest");
+    origin.publish("batfiles.conf", INCLUDED, "the manifest");
     let inclusions: String = inclusions
         .iter()
-        .map(|fields| {
-            format!("[[actions]]\ntype = \"include-remote\"\nremote = \"corp\"\n{fields}\n")
-        })
+        .map(|attributes| format!("include-remote corp {attributes}\n"))
         .collect();
     let tree = Tree::new();
     tree.write_manifest(&format!(
         "[data]\nmodels = [\"leaf\"]\nprivate = \"{SECRET}\"\n\n\
-         [remotes.corp]\ntype = \"git\"\nurl = \"{{origin}}\"\n{remote}\n\n{inclusions}"
+         [remotes]\ncorp: git \"{{origin}}\" {remote}\n\n[actions]\n{inclusions}"
     ));
     tree.point_at_origin(&origin);
     (origin, tree)
 }
 
 const INCLUDED: &str = r#"[vars]
-at = "default"
+at: default
 
 [data]
 models = ["remote-a", "remote-b"]
 
-[[actions]]
-type = "template"
-id = "t"
-source = "t.tmpl"
-dest = "~/${at}"
+[actions]
+t: template t.tmpl ~/${at}
 "#;
 
 #[test]
@@ -614,8 +601,8 @@ fn an_included_template_reads_its_inclusions_scope() {
         body,
         &[
             "",
-            "vars = { at = \"literal\" }\ndata = { models = [\"x\"] }",
-            "vars = { at = \"passed\" }\npass-data = [\"models\"]",
+            "vars.at=literal data.models=[\"x\"]",
+            "vars.at=passed pass-data=[models]",
         ],
     );
     tree.write_machine_data("models = [\"machine\"]\n");
@@ -646,11 +633,11 @@ fn an_included_template_reads_the_environment_only_by_permission() {
     ] {
         let (_origin, tree, assertion) = sync("", body);
         let stderr = stderr_of(&assertion.code(1));
-        assert!(stderr.contains("allow-env-templates = true"), "{stderr}");
+        assert!(stderr.contains("allow-env-templates=true"), "{stderr}");
         assert!(!stderr.contains(SECRET), "{stderr}");
         assert!(entries(&tree.path("home")).is_empty());
 
-        sync("allow-env-templates = true", body).2.success();
+        sync("allow-env-templates=true", body).2.success();
     }
     let skipped = "{% if false %}${env.TOKEN}{% endif %}${false && env.TOKEN}";
     let (_origin, tree, assertion) = sync("", skipped);
@@ -698,7 +685,7 @@ mod unix {
 
     #[test]
     fn a_replaced_file_keeps_its_permissions() {
-        let tree = leaf(&template("trigger = \"always\""), "x");
+        let tree = leaf(&template("trigger=always"), "x");
         fs::write(tree.home("out"), "mine").expect("a destination");
         chmod(&tree.home("out"), 0o640);
         ok(&tree, &["sync"]);
@@ -709,7 +696,7 @@ mod unix {
 
     #[test]
     fn a_replaced_files_special_bits_stay_with_its_backup() {
-        let tree = leaf(&template("trigger = \"always\""), "x");
+        let tree = leaf(&template("trigger=always"), "x");
         fs::write(tree.home("out"), "mine").expect("a destination");
         chmod(&tree.home("out"), 0o4755);
         ok(&tree, &["sync"]);
@@ -719,7 +706,7 @@ mod unix {
 
     #[test]
     fn a_declared_mode_is_exact_and_a_different_one_is_a_difference() {
-        let tree = leaf(&template("trigger = \"always\"\nmode = \"0755\""), "x");
+        let tree = leaf(&template("trigger=always mode=0755"), "x");
         sync_under(&tree, "077");
         assert_eq!(mode(&tree.home("out")), 0o755);
 
@@ -734,7 +721,7 @@ mod unix {
         assert_eq!(mode(&tree.home("out")), 0o755);
         assert_eq!(mode(&backup_of(&tree.home("out"))), 0o600);
 
-        let seeded = leaf(&template("mode = \"0600\""), "x");
+        let seeded = leaf(&template("mode=0600"), "x");
         fs::write(seeded.home("out"), "x").expect("a kept seed");
         chmod(&seeded.home("out"), 0o644);
         ok(&seeded, &["sync"]);
@@ -743,7 +730,7 @@ mod unix {
 
     #[test]
     fn a_destination_symlink_is_replaced_and_never_written_through() {
-        let tree = leaf(&template("trigger = \"always\""), "x");
+        let tree = leaf(&template("trigger=always"), "x");
         let repository = tree.repo_file("other", "theirs");
         let outside = tree.path("outside");
         fs::write(&outside, "private").expect("a file outside");
@@ -778,7 +765,7 @@ mod unix {
 
     #[test]
     fn a_mode_its_owner_cannot_read_fails_a_comparison_that_reads_it() {
-        let tree = leaf(&template("trigger = \"always\"\nmode = \"0200\""), "x");
+        let tree = leaf(&template("trigger=always mode=0200"), "x");
         ok(&tree, &["sync"]);
         assert_eq!(mode(&tree.home("out")), 0o200);
         // Skip if this user can bypass the file's permissions.

@@ -1,30 +1,23 @@
-//! What batfiles says about a `batfiles.conf`: where an error is, in terms of what its author
-//! wrote, and never in TOML's.
+//! What batfiles says about a manifest it refuses: where the error is, what it conflicts with, and
+//! the line itself, in terms of what the author wrote. Nothing is executed, so every case runs on
+//! every platform.
 
 use std::fs;
 
 use crate::support::*;
 
-/// Words that would send the author of a native manifest to TOML's syntax.
-const MISLEADING: [&str; 7] = [
-    "TOML",
-    "batfiles.toml",
-    " table",
-    "[[",
-    "`type`",
-    "[remotes.",
-    " = true",
-];
+/// Words that would send the author to TOML's syntax, or to how a manifest is stored.
+const MISLEADING: [&str; 6] = ["TOML", " table", "[[", "`type`", "[remotes.", " = true"];
 
-fn assert_native_terms(stderr: &str) {
+fn assert_in_the_authors_terms(stderr: &str) {
     for misleading in MISLEADING {
         assert!(!stderr.contains(misleading), "`{misleading}` in:\n{stderr}");
     }
 }
 
-/// A leaf with the native manifest `manifest`.
+/// A leaf with the manifest `manifest`.
 fn leaf(manifest: &str) -> Tree {
-    let tree = Tree::native();
+    let tree = Tree::new();
     tree.write_manifest(manifest);
     tree
 }
@@ -33,7 +26,7 @@ fn leaf(manifest: &str) -> Tree {
 fn refused(tree: &Tree) -> String {
     let assertion = tree.batfiles().arg("sync").assert().code(1);
     let stderr = stderr_of(&assertion).replace(&display(&tree.manifest()), "MANIFEST");
-    assert_native_terms(&stderr);
+    assert_in_the_authors_terms(&stderr);
     stderr
 }
 
@@ -43,7 +36,7 @@ fn a_syntax_error_shows_the_file_place_and_line() {
         refused(&leaf(
             "[actions]\nzshrc: symlink files/zshrc ~/.zshrc\nvimrc: symlink 'files/vimrc ~/.vimrc\n"
         )),
-        "error: invalid native manifest in MANIFEST: this quote is never closed: \
+        "error: invalid manifest in MANIFEST: this quote is never closed: \
          end the text with `'` on the same line, or start it with `'''` to go on to the next\n\
          at line 3, column 16\n  |\n\
          3 | vimrc: symlink 'files/vimrc ~/.vimrc\n  \
@@ -57,7 +50,7 @@ fn a_schema_error_shows_the_file_place_and_line() {
         refused(&leaf(
             "[remotes]\ntool: file url=https://e.example/tool executable=yes\n"
         )),
-        "error: invalid native manifest in MANIFEST: `executable` must be `true` or `false`, not \
+        "error: invalid manifest in MANIFEST: `executable` must be `true` or `false`, not \
          `yes`\n\
          at line 2, column 50\n  |\n\
          2 | tool: file url=https://e.example/tool executable=yes\n  \
@@ -165,7 +158,7 @@ fn a_literal_that_cannot_be_assigned_is_named_by_its_setting() {
     };
     assert_eq!(
         refused("editor.start = [\n    1,\n    inf\n  ]"),
-        "error: invalid native manifest in MANIFEST: `editor.start[1]` holds NaN or an infinity; \
+        "error: invalid manifest in MANIFEST: `editor.start[1]` holds NaN or an infinity; \
          data holds strings, booleans, integers, finite floats, arrays, and tables\n\
          at line 5, column 5\n  |\n\
          5 |     inf\n  \
@@ -189,18 +182,18 @@ fn an_error_in_data_may_speak_of_the_toml_it_holds() {
     let stderr = stderr_of(&tree.batfiles().arg("sync").assert().code(1));
     assert!(
         stderr.starts_with(&format!(
-            "error: invalid native manifest in {}: ",
+            "error: invalid manifest in {}: ",
             display(&tree.manifest())
         )) && stderr.contains("\nat line 2, column "),
         "{stderr}"
     );
 }
 
-/// A native leaf that includes the native manifest `included`, and where that is materialized.
+/// A leaf that includes the manifest `included`, and where that is materialized.
 fn including(included: &str) -> (BareRepo, Tree) {
-    let origin = BareRepo::from_native_fixture("corporate");
+    let origin = BareRepo::from_fixture("corporate");
     origin.publish("batfiles.conf", included, "the manifest");
-    let tree = Tree::native_fixture("inclusion");
+    let tree = Tree::fixture("inclusion");
     tree.point_at_origin(&origin);
     (origin, tree)
 }
@@ -216,10 +209,8 @@ fn a_malformed_interpolation_in_an_ignored_remote_fails_where_it_is_written() {
 
     let manifest = tree.path("repo/remotes/corporate/batfiles.conf");
     assert!(
-        error.contains(&format!(
-            "invalid native manifest in {}: ",
-            display(&manifest)
-        )) && error.contains("\nat line 2, column 56\n")
+        error.contains(&format!("invalid manifest in {}: ", display(&manifest)))
+            && error.contains("\nat line 2, column 56\n")
             && error.contains("\n2 | shared: git https://e.example/shared.git ref=${branch +}\n"),
         "{error}"
     );
@@ -313,29 +304,18 @@ fn a_hint_to_declare_a_variable_names_the_file_only_if_it_was_read() {
     );
     assert!(!unread.contains("[vars]"), "{unread}");
     for error in [read, unread] {
-        assert_native_terms(&error);
+        assert_in_the_authors_terms(&error);
     }
-
-    // The same from a TOML leaf, in its own terms.
-    let tree = Tree::new();
-    let assertion = tree
-        .batfiles()
-        .args(["vars", "eval", "${nope}"])
-        .assert()
-        .code(1);
-    let stderr = stderr_of(&assertion);
-    assert!(
-        stderr.contains("Add `nope = \"false\"` to [vars] in batfiles.toml, run"),
-        "{stderr}"
-    );
 }
 
 #[test]
-fn a_permission_and_missing_data_are_asked_of_the_leaf_in_its_own_format() {
-    let url = "[vars]\ntoken = \"${env.HOME}\"\n\n\
-         [[actions]]\ntype = \"create-dir\"\nid = \"cache\"\ndest = \"~/${env.HOME}\"\n";
+fn a_permission_and_missing_data_are_asked_of_the_leaf() {
     let origin = BareRepo::new();
-    origin.publish("batfiles.toml", url, "an included repository in TOML");
+    origin.publish(
+        "batfiles.conf",
+        "[vars]\ntoken: ${env.HOME}\n\n[actions]\ncache: create-dir ~/${env.HOME}\n",
+        "an included repository",
+    );
     let remote = format!(
         "[remotes]\ncorporate: git '{}'\n\n[actions]\ncorp: include-remote corporate",
         display(&origin.origin())
@@ -351,6 +331,142 @@ fn a_permission_and_missing_data_are_asked_of_the_leaf_in_its_own_format() {
     let error = refused(&leaf(&format!("{remote} pass-data=[models]\n")));
     assert!(
         error.contains("models") && error.contains("batfiles.conf"),
+        "{error}"
+    );
+}
+
+// Where an error is reported
+
+/// The error for `manifest`, from its message on.
+fn error_for(manifest: &str) -> String {
+    let error = refused(&leaf(manifest));
+    let message = error.split_once("MANIFEST: ").expect("a heading").1;
+    message.trim_end().to_owned()
+}
+
+/// Two actions, of which the second is `record`, from line 3 on.
+fn second_action(record: &str) -> String {
+    format!("[actions]\none: create-dir ~/one\n{record}\n")
+}
+
+#[test]
+fn a_bad_template_in_the_second_assignment_of_the_second_action() {
+    let error = error_for(&second_action(
+        "edit-config ~/a.json {\n  a = 1\n  b = \"${\"\n}",
+    ));
+    assert_eq!(
+        error,
+        "unclosed interpolation, expected '}'; for text that is not an expression, use single \
+         quotes or `$${`\n\
+         at line 5, column 8\n  |\n\
+         5 |   b = \"${\"\n  \
+           |        ^^"
+    );
+}
+
+#[test]
+fn a_bad_second_item_of_a_list_and_a_wide_character_before_it() {
+    assert_eq!(
+        error_for(&second_action(
+            "two: run true\n  trigger.after=[one, three]"
+        )),
+        "action 2: `after` names `three`, which no action in this manifest declares; write \
+         `@three` to follow a remote\n\
+         at line 4, column 23\n  |\n\
+         4 |   trigger.after=[one, three]\n  \
+           |                       ^^^^^"
+    );
+    // A character of several bytes counts as one, and the mark allows for two cells.
+    let error = error_for(&second_action("create-dir ~/日本 mode=true"));
+    assert!(
+        error.ends_with(
+            "\nat line 3, column 17\n  |\n\
+             3 | create-dir ~/日本 mode=true\n  \
+               |                   ^^^^"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_missing_argument_or_payload_points_to_the_record_that_lacks_it() {
+    let error = error_for(&second_action("two: create-dir"));
+    assert!(
+        error.starts_with("`dest` is missing: ") && error.contains("\nat line 3, column "),
+        "{error}"
+    );
+    let error = error_for("[vars]\nemail: {\n  when=work\n}\n");
+    assert!(error.contains("\nat line 3, column 3\n"), "{error}");
+}
+
+#[test]
+fn a_conflict_points_to_both_declarations() {
+    assert_eq!(
+        error_for(&second_action("one: create-dir ~/two")),
+        "action 2 repeats the id `one`, which action 1 already uses\n\
+         at line 3, column 1 (first at line 2, column 1)\n  |\n\
+         3 | one: create-dir ~/two\n  \
+           | ^^^"
+    );
+    for (manifest, place) in [
+        (
+            "[vars]\na: x\n\n[vars]\n",
+            "at line 4, column 2 (first at line 1, column 2)",
+        ),
+        (
+            "[vars]\na: x\na: y\n",
+            "at line 3, column 1 (first at line 2, column 1)",
+        ),
+        (
+            "[actions]\nrun a group=b group=c\n",
+            "at line 2, column 15 (first at line 2, column 7)",
+        ),
+    ] {
+        let error = error_for(manifest);
+        assert!(error.contains(place), "no `{place}` in:\n{error}");
+    }
+}
+
+#[test]
+fn a_rejected_forge_url_is_quoted_where_it_is_written() {
+    assert_eq!(
+        error_for("[forges]\ncorp: https://me:example==@ghe.example https://ghe.example/api/v3\n"),
+        "forge `corp`: origin `https://me:example==@ghe.example` contains credentials before \
+         `@`; Git supplies a forge's credential\n\
+         at line 2, column 7\n  |\n\
+         2 | corp: https://me:example==@ghe.example https://ghe.example/api/v3\n  \
+           |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^"
+    );
+}
+
+#[test]
+fn control_characters_never_reach_the_terminal() {
+    for manifest in [
+        "[forges]\ncorp: \"https://me\\u001b[2J@e.example\" https://e.example\n",
+        "[remotes]\na: file url=\"ftp://\\u001b[2J\"\n",
+        "[vars]\n\"\\u001b[2J\": x\n",
+        "[actions]\n\"\\u001b[2J\" a\n",
+        "[vars]\na: \"\u{1b}[2J\"\n",
+        "[\u{1b}[2J]\n",
+    ] {
+        let tree = leaf(manifest);
+        let error = stderr_of(&tree.batfiles().arg("sync").assert().code(1));
+        assert!(
+            !error.contains(|c: char| c.is_control() && c != '\n'),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn an_error_in_an_included_manifest_is_located_there_past_its_ignored_remotes() {
+    let (_origin, tree) = including(
+        "[forges]\ngithub: '' ''\n[remotes]\nshared: git ''\n[actions]\ncopy @shared/a ~/a\n",
+    );
+    let error = refused(&tree);
+    assert!(
+        error.contains("action 1: source `@shared/a` names a remote")
+            && error.contains("at line 6, column 6\n"),
         "{error}"
     );
 }

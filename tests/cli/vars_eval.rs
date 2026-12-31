@@ -6,10 +6,7 @@ use crate::support::*;
 const SUFFIX: &str = "BATFILES_TEST_SUFFIX";
 
 /// A leaf whose `email` is built from `profile`.
-const LEAF: &str = r#"[vars]
-profile = "work"
-email = "me@${profile}.example.com"
-"#;
+const LEAF: &str = "[vars]\nprofile: work\nemail:   me@${profile}.example.com\n";
 
 fn leaf(manifest: &str) -> Tree {
     let tree = Tree::new();
@@ -142,7 +139,7 @@ fn a_template_that_cannot_be_evaluated_fails_naming_why() {
 
 #[test]
 fn a_cycle_among_the_variables_read_fails() {
-    let tree = leaf("[vars]\na = \"${b}\"\nb = \"${a}\"\n");
+    let tree = leaf("[vars]\na: ${b}\nb: ${a}\n");
     let stderr = refused(&tree, &["${a}"]);
     assert!(
         stderr.contains("variables refer to each other in a cycle: a -> b -> a"),
@@ -322,9 +319,9 @@ mod dynamic {
     /// A leaf whose `ver` is built from `tag`, captured by a command that records its run, and
     /// whose `other` is captured by a command no test reads.
     const DYNAMIC: &str = r#"[vars]
-tag = { command = "echo ran >> runs; printf v1.2" }
-ver = "${tag.substring(1)}"
-other = { command = "printf other" }
+tag:   command="echo ran >> runs; printf v1.2"
+ver:   ${tag.substring(1)}
+other: command="printf other"
 "#;
 
     fn runs(tree: &Tree) -> usize {
@@ -386,7 +383,7 @@ other = { command = "printf other" }
     #[test]
     fn no_refresh_warns_once_about_a_value_read_through_several_variables() {
         let tree = leaf(&format!(
-            "{DYNAMIC}both = \"${{ver}}-${{tagged}}\"\ntagged = \"${{tag}}\"\n"
+            "{DYNAMIC}both: ${{ver}}-${{tagged}}\ntagged: ${{tag}}\n"
         ));
         seed_stale(&tree, "v0.9");
         let (stdout, stderr) = eval(&tree, &["--no-refresh", "${both}"]);

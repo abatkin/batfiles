@@ -8,17 +8,12 @@ use crate::support::*;
 /// The program a release publishes compressed.
 const TOOL: &str = "#!/bin/sh\necho tool\n";
 
-/// A tree whose manifest fetches `/tool.gz` into `~/bin/tool`, decompressing it, with `extra`
-/// fields added.
-fn decompressing(server: &Server, extra: &str) -> Tree {
+/// A tree whose manifest fetches `/tool.gz` into `~/bin/tool`, decompressing it, with
+/// `attributes` added.
+fn decompressing(server: &Server, attributes: &str) -> Tree {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "fetch-file"
-source = "{}/tool.gz"
-dest = "~/bin/tool"
-decompress = true
-{extra}"#,
+        "[actions]\nfetch-file {}/tool.gz ~/bin/tool decompress=true {attributes}\n",
         server.address()
     ));
     tree
@@ -58,7 +53,7 @@ fn a_decompressed_file_declared_executable_arrives_executable() {
     use std::os::unix::fs::PermissionsExt;
 
     let server = serving(gzipped(TOOL.as_bytes()));
-    let tree = decompressing(&server, "executable = true\n");
+    let tree = decompressing(&server, "executable=true");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -75,7 +70,7 @@ fn the_digest_is_of_the_download_rather_than_of_what_it_decompresses_to() {
     let body = gzipped(TOOL.as_bytes());
 
     let server = serving(body.clone());
-    let tree = decompressing(&server, &format!("sha256 = \"{}\"\n", sha256(&body)));
+    let tree = decompressing(&server, &format!("sha256={}", sha256(&body)));
     tree.batfiles().arg("sync").assert().success();
     assert_eq!(
         fs::read_to_string(tree.home("bin/tool")).expect("the decompressed file"),
@@ -83,10 +78,7 @@ fn the_digest_is_of_the_download_rather_than_of_what_it_decompresses_to() {
     );
 
     let server = serving(body);
-    let tree = decompressing(
-        &server,
-        &format!("sha256 = \"{}\"\n", sha256(TOOL.as_bytes())),
-    );
+    let tree = decompressing(&server, &format!("sha256={}", sha256(TOOL.as_bytes())));
     let said = refused(&tree);
     assert!(
         said.contains("does not match the declared sha256"),
@@ -194,7 +186,7 @@ fn without_decompress_a_compressed_download_is_installed_as_it_arrived() {
     let server = serving(body.clone());
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        "[[actions]]\ntype = \"fetch-file\"\nsource = \"{}/tool.gz\"\ndest = \"~/tool.gz\"\n",
+        "[actions]\nfetch-file {}/tool.gz ~/tool.gz\n",
         server.address()
     ));
 

@@ -2,8 +2,13 @@ use serde::Deserialize;
 
 use super::*;
 
-fn document(text: &str) -> Document {
-    Document::from_toml(text).unwrap_or_else(|error| panic!("{}\n{text}", error.message))
+fn manifest(text: &str) -> Document {
+    Document::from_manifest(text).unwrap_or_else(|error| panic!("{}\n{text}", error.message))
+}
+
+/// The document of plain TOML that `text` is.
+fn data(text: &str) -> Document {
+    Document::from_data_toml(text).unwrap_or_else(|error| panic!("{}\n{text}", error.message))
 }
 
 /// The path spelled `a.b.0.c`, where a number is an index.
@@ -18,9 +23,8 @@ fn path(written: &str) -> FieldPath {
 
 /// The value at `written` in `document`.
 fn at(document: &Document, written: &str) -> Value {
-    let mut document = document.clone();
     document
-        .get_mut(&path(written))
+        .get(&path(written))
         .unwrap_or_else(|| panic!("nothing at {written}"))
         .clone()
 }
@@ -38,36 +42,33 @@ fn note(text: &str) -> Line {
     Line::Comment(text.to_owned())
 }
 
-const DOCUMENT: &str = r##"# about vars
+const MANIFEST: &str = r##"# about vars
 [vars] # beside vars
 # above work
-work = "false" # beside work
+work: "false" # beside work
 
-email = { command = ["git", "config"], cache = "1h" }
+email: command=[git, 'config'] cache=1h
 
+# about actions
+[actions]
 # about the first
-[[actions]] # beside the first
-type = "run"
-# above command
-command = [
+run [ # beside the first
   # above mise
-  "mise", # beside mise
+  mise, # beside mise
 
-  "install",
+  install
   # after the items
 ]
 
-[[actions]]
-type = "copy"
-trigger.after = "a"
-trigger.every = "1h" # beside every
+copy a ~/a trigger.after="b"
+  trigger.every=1h # beside every
 
 # at the end
 "##;
 
 #[test]
 fn values_keep_their_types_and_written_order() {
-    let document = document("z = 1\na = [1.5, true, 2026-01-02]\nm = { y = 'x', b = -3 }\n");
+    let document = data("z = 1\na = [1.5, true, 2026-01-02]\nm = { y = 'x', b = -3 }\n");
     assert_eq!(
         keys(&Content::Table(document.sections.clone())),
         ["z", "a", "m"]
@@ -82,14 +83,14 @@ fn values_keep_their_types_and_written_order() {
 
 #[test]
 fn a_table_written_after_its_subtable_keeps_its_place() {
-    let document = document("[b.c]\nx = 1\n[a]\n[b]\ny = 2\n[b.a]\n");
+    let document = data("[b.c]\nx = 1\n[a]\n[b]\ny = 2\n[b.a]\n");
     assert_eq!(keys(&Content::Table(document.sections.clone())), ["b", "a"]);
     assert_eq!(keys(&at(&document, "b").content), ["c", "y", "a"]);
 }
 
 #[test]
 fn comments_and_blank_lines_stay_with_what_they_are_written_by() {
-    let document = document(DOCUMENT);
+    let document = manifest(MANIFEST);
     for (written, above, beside) in [
         ("vars", vec![note("# about vars")], Some("# beside vars")),
         (
@@ -98,16 +99,12 @@ fn comments_and_blank_lines_stay_with_what_they_are_written_by() {
             Some("# beside work"),
         ),
         ("vars.email", vec![Line::Blank], None),
-        (
-            "actions.0",
-            vec![Line::Blank, note("# about the first")],
-            Some("# beside the first"),
-        ),
+        ("actions", vec![Line::Blank, note("# about actions")], None),
+        ("actions.0", vec![note("# about the first")], None),
         ("actions.0.type", vec![], None),
-        ("actions.0.command", vec![note("# above command")], None),
         (
             "actions.0.command.0",
-            vec![note("# above mise")],
+            vec![note("# beside the first"), note("# above mise")],
             Some("# beside mise"),
         ),
         ("actions.0.command.1", vec![Line::Blank], None),
@@ -132,73 +129,56 @@ fn comments_and_blank_lines_stay_with_what_they_are_written_by() {
 
 #[test]
 fn comments_between_braces_go_with_the_field_beside_or_below_them() {
-    let document = document(
-        "t = { # first\n  # above a\n  a.x = 1, # beside a\n  b = 2 # beside b\n  # last\n}\n",
+    let document = manifest(
+        "[actions]\nedit-config ~/a.json {\n  t = { # first\n  # above a\n  a.x = 1, # beside a\n  \
+         b = 2 # beside b\n  # last\n}\n}\n",
     );
+    let table = "actions.0.values.0.value";
     assert_eq!(
-        at(&document, "t.a.x").comments,
+        at(&document, &format!("{table}.a.x")).comments,
         Comments {
             above: vec![note("# first"), note("# above a")],
             beside: Some("# beside a".to_owned()),
         }
     );
-    let beside = at(&document, "t.b").comments.beside;
+    let beside = at(&document, &format!("{table}.b")).comments.beside;
     assert_eq!(beside.as_deref(), Some("# beside b"));
-    let table = at(&document, "t").content;
+    let table = at(&document, table).content;
     assert_eq!(table.as_table().expect("a table").closing, [note("# last")]);
 }
 
 #[test]
 fn a_field_is_located_by_its_path() {
-    let document = document(DOCUMENT);
-    let located = |written: &str, part| &DOCUMENT[document.span(&path(written), part)];
-    let email = "{ command = [\"git\", \"config\"], cache = \"1h\" }";
+    let document = manifest(MANIFEST);
+    let located = |written: &str, part| &MANIFEST[document.span(&path(written), part)];
     for (written, value, key) in [
         ("vars", "[vars]", "vars"),
-        ("vars.work", "\"false\"", "work"),
-        ("vars.email.command.1", "\"config\"", "\"config\""),
-        ("actions.0.command.1", "\"install\"", "\"install\""),
-        ("actions.1.trigger.after", "\"a\"", "after"),
+        ("vars.work", "work", "work"),
+        ("vars.work.value", "\"false\"", "\"false\""),
+        ("vars.email.command.1", "'config'", "'config'"),
+        ("actions.0.command.1", "install", "install"),
+        ("actions.1.trigger.after", "\"b\"", "after"),
         // What is not there is located at the record that lacks it.
-        ("vars.email.value", email, email),
-        ("vars.work.0", "\"false\"", "\"false\""),
-        ("actions.1.dest", "[[actions]]", "[[actions]]"),
+        ("vars.email.value", "email", "email"),
+        ("vars.work.value.0", "\"false\"", "\"false\""),
+        ("actions.1.mode", "copy", "copy"),
     ] {
         assert_eq!(located(written, Part::Value), value, "{written}");
         assert_eq!(located(written, Part::Key), key, "{written}");
     }
-    let second = DOCUMENT.rfind("[[actions]]").expect("the second action");
-    assert_eq!(document.span(&path("actions.1"), Part::Value).start, second);
     assert_eq!(document.span(&path("remotes.core"), Part::Value), 0..0);
 }
 
 #[test]
-fn a_nested_field_can_be_edited_and_removed() {
-    let mut document = document(DOCUMENT);
-    let trigger = document.get_mut(&path("actions.1.trigger")).expect("there");
-    let Content::Table(trigger) = &mut trigger.content else {
-        panic!("a table");
-    };
-    trigger.get_mut("after").expect("there").content = Content::String("b".to_owned());
-    trigger.entries.remove(1);
-    assert_eq!(
-        at(&document, "actions.1.trigger.after").content,
-        Content::String("b".to_owned())
-    );
-    assert_eq!(document.get_mut(&path("actions.1.trigger.every")), None);
-    assert_eq!(document.get_mut(&path("actions.2")), None);
-    assert_eq!(document.get_mut(&FieldPath::default()), None);
+fn a_missing_field_has_no_value() {
+    let document = manifest(MANIFEST);
+    assert_eq!(document.get(&path("actions.1.trigger.missing")), None);
+    assert_eq!(document.get(&path("actions.2")), None);
+    assert_eq!(document.get(&FieldPath::default()), None);
 }
 
-/// Data in every way TOML can write it, with other sections between its parts.
-const SCATTERED: &str = r##"# about a
-data.a = 1 # beside a
-other.x = 1
-data.b.c = "two" # beside c
-
-# about vars
-[vars]
-v = "x"
+const DATA: &str = r##"[vars]
+v: x
 
 # about data
 [data.nested] # beside data
@@ -206,73 +186,41 @@ key = """
 [vars]
 """
 
-[[actions]]
-type = "run"
-
 [[data.list]]
 n = 1
 # between
 [[data.list]]
 n = 2
-
-[[actions]]
-type = "run"
 [data.last.of]
 all = { x = [1, 2] }
-
-# at the end
 "##;
 
 #[test]
-fn data_keeps_its_own_text_without_what_is_written_between_its_parts() {
-    let mut document = document(SCATTERED);
-    let data = |document: &Document| {
-        let data = document.sections.get("data").expect("data");
-        let Content::Data(data) = &data.content else {
-            panic!("the data section");
-        };
-        data.clone()
+fn data_keeps_its_own_text() {
+    let text = format!("{DATA}\n# about actions\n[actions]\nrun a\n");
+    let document = manifest(&text);
+    let section = document.sections.get("data").expect("data");
+    assert_eq!(section.comments, Comments::default());
+    assert_eq!(keys(&section.content), ["nested", "list", "last"]);
+    let Content::Data(data) = &section.content else {
+        panic!("the data section");
     };
-    let read = data(&document);
-    assert_eq!(
-        read.text(),
-        r##"# about a
-data.a = 1 # beside a
-data.b.c = "two" # beside c
-
-# about data
-[data.nested] # beside data
-key = """
-[vars]
-"""
-
-[[data.list]]
-n = 1
-# between
-[[data.list]]
-n = 2
-[data.last.of]
-all = { x = [1, 2] }
-"##
-    );
-    let again = data(&Document::from_toml(read.text()).expect("a document of its own"));
-    assert_eq!(again.text(), read.text());
-    for data in [read, again] {
-        assert_eq!(
-            keys(&Content::Data(data)),
-            ["a", "b", "nested", "list", "last"]
-        );
-    }
-    assert_eq!(
-        document.sections.closing,
-        [Line::Blank, note("# at the end")]
-    );
+    let start = DATA.find("\n# about data").expect("a comment");
+    assert_eq!(data.text(), &DATA[start..]);
 
     let span = document.span(&path("data.last.of.all.x.1"), Part::Value);
-    assert_eq!(&SCATTERED[span], "2");
-    // Editing the values would leave the text behind.
-    assert_eq!(document.get_mut(&path("data")), None);
-    assert_eq!(document.get_mut(&path("data.a")), None);
+    assert_eq!(&text[span], "2");
+}
+
+#[test]
+fn nested_data_comments_belong_only_to_the_original_text() {
+    let fields = "items = [{\n  # key\n  x = [1, # item\n  ]\n}]\n";
+    let document = manifest(&format!("[data]\n{fields}"));
+    assert_eq!(document.comments(), ["# item", "# key"]);
+    for key in ["data.items.0.x", "data.items.0.x.0"] {
+        assert_eq!(at(&document, key).comments, Comments::default());
+    }
+    assert!(data(fields).comments().is_empty());
 }
 
 #[test]
@@ -288,15 +236,15 @@ fn a_repeated_key_is_located_with_its_first() {
         ("t = [{ x = 1, x = 2, y = 1, y = 2, x = 3 }]\n", 14, 7),
         ("t = [\n{ x = 1, x = 2 },\n{ x = 1, x = 2 },\n]\n", 15, 8),
     ] {
-        let error = Document::from_toml(text).expect_err(text);
+        let error = Document::from_data_toml(text).expect_err(text);
         assert_eq!(error.message, "duplicate key", "{text}");
         assert_eq!(error.span.start, repeated, "{text}");
         assert_eq!(error.first.expect(text).start, first, "{text}");
     }
-    let error = Document::from_toml("a = 1\nb = \n").expect_err("no value");
+    let error = Document::from_data_toml("a = 1\nb = \n").expect_err("no value");
     assert_eq!((error.span.start, error.first), (10, None));
     // Another error on its line hides the first.
-    let error = Document::from_toml("t = { a = 1, a = 2, b = }").expect_err("no value");
+    let error = Document::from_data_toml("t = { a = 1, a = 2, b = }").expect_err("no value");
     assert_eq!(error.first, None);
 }
 
@@ -320,7 +268,7 @@ struct Shapes {
 
 #[test]
 fn a_type_field_names_the_variant_of_a_table() {
-    let shapes: Shapes = document("shapes = [{ radius = 1, type = 'circle' }]")
+    let shapes: Shapes = data("shapes = [{ radius = 1, type = 'circle' }]")
         .read()
         .expect("a circle");
     let circle = Circle {
@@ -332,13 +280,11 @@ fn a_type_field_names_the_variant_of_a_table() {
 
 #[test]
 fn a_refused_value_is_reported_by_its_path() {
-    let error = document("shapes = ['circle']")
+    let error = data("shapes = ['circle']")
         .read::<Shapes>()
         .expect_err("a circle has a radius");
-    assert_eq!(
-        error.to_string(),
-        "invalid type: string \"circle\", expected a table with a `type` field"
-    );
+    assert_eq!(error.path(), &path("shapes.0"));
+    assert_eq!(error.part(), Part::Value);
     for (shape, message, written, part) in [
         (
             "type = 'circle'",
@@ -377,7 +323,7 @@ fn a_refused_value_is_reported_by_its_path() {
             Part::Key,
         ),
     ] {
-        let error = document(&format!("shapes = [{{ {shape} }}]"))
+        let error = data(&format!("shapes = [{{ {shape} }}]"))
             .read::<Shapes>()
             .expect_err(shape);
         assert_eq!(error.to_string(), message, "{shape}");

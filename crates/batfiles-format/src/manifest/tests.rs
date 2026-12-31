@@ -4,13 +4,13 @@ use crate::document::{Content, Document, Line, Table, Value};
 use crate::path::{FieldPath, Part};
 use crate::syntax::SyntaxError;
 
-fn native(text: &str) -> Document {
-    Document::from_native(text)
+fn read_manifest(text: &str) -> Document {
+    Document::from_manifest(text)
         .unwrap_or_else(|error| panic!("{} at {:?}\n{text}", error.message, error.span))
 }
 
 fn refused(text: &str) -> SyntaxError {
-    match Document::from_native(text) {
+    match Document::from_manifest(text) {
         Ok(document) => panic!("{text}\nis read as {}", said(&document)),
         Err(error) => error,
     }
@@ -44,11 +44,15 @@ fn said(document: &Document) -> String {
     fields(&document.sections)
 }
 
-/// Check that a native manifest says what a TOML one does.
-fn assert_says(native_text: &str, toml: &str) {
-    let toml =
-        Document::from_toml(toml).unwrap_or_else(|error| panic!("{}\n{toml}", error.message));
-    assert_eq!(said(&native(native_text)), said(&toml), "{native_text}");
+/// Check that a manifest's sections, records, and fields are the values that `data` spells out.
+fn assert_says(manifest: &str, data: &str) {
+    let expected =
+        Document::from_data_toml(data).unwrap_or_else(|error| panic!("{}\n{data}", error.message));
+    assert_eq!(
+        said(&read_manifest(manifest)),
+        said(&expected),
+        "{manifest}"
+    );
 }
 
 /// The path spelled `a.b.0.c`, where a number is an index.
@@ -63,15 +67,15 @@ fn path(written: &str) -> FieldPath {
 
 /// The value at `written` in the document `text` holds.
 fn at(text: &str, written: &str) -> Value {
-    native(text)
-        .get_mut(&path(written))
+    read_manifest(text)
+        .get(&path(written))
         .unwrap_or_else(|| panic!("nothing at {written}\n{text}"))
         .clone()
 }
 
 /// The text `words` says after `[vars]\na: `, as the document holds it.
 fn template(words: &str) -> String {
-    match at(&format!("[vars]\na: {words}\n"), "vars.a").content {
+    match at(&format!("[vars]\na: {words}\n"), "vars.a.value").content {
         Content::String(text) => text,
         other => panic!("{words} is read as {other:?}"),
     }
@@ -101,7 +105,7 @@ fn comment(text: &str) -> Line {
 }
 
 #[test]
-fn every_section_is_read_as_the_records_toml_has() {
+fn every_section_is_read_as_its_records() {
     assert_says(
         r#"[remotes]
 mise:      file    release=jdx/mise executable=true
@@ -167,8 +171,8 @@ actions = [
   { id = "corp", type = "include-remote", remote = "corporate", when = "work", install-groups = ["shell", "editor"], vars = { profile = "work" }, data = { packages = ["git", "curl"], port = 8080 }, pass-data = ["models"] },
   { id = "reload", type = "run", command = "tmux source-file ~/.tmux.conf", trigger = { after = ["corp", "@mise"] } },
 ]
-vars.work = "false"
-vars.is_mac = "${facts.os == 'macos'}"
+vars.work = { value = "false" }
+vars.is_mac = { value = "${facts.os == 'macos'}" }
 vars.email = { command = ["git", "config", "user.email"], cache = "1d" }
 vars.has_op = { command = "command -v op >/dev/null", capture = "status" }
 vars.editor = { cases = [
@@ -177,8 +181,11 @@ vars.editor = { cases = [
   { value = "vim" },
 ] }
 forges.corp = { origin = "https://ghe.example.com", api = "https://ghe.example.com/api/v3", credentials = "git" }
-default-disabled.actions = ["corp.zshrc", { id = "gui-app", unless = "facts.os == 'macos'" }]
-default-disabled.groups = ["gui"]
+default-disabled = [
+  { type = "action", id = "corp.zshrc" },
+  { type = "group", id = "gui" },
+  { type = "action", id = "gui-app", unless = "facts.os == 'macos'" },
+]
 data.models = ["model-a", 1.5]
 data.ports = { web = 8080 }
 "#,
@@ -189,17 +196,17 @@ data.ports = { web = 8080 }
 fn space_and_line_endings_mean_nothing() {
     let text = "[vars]\na: {\n  x when=b # one\n  # two\n  y\n}\n\n[actions]\n- run [a,\n  b]\n  cwd=~\n\
                 [data]\na = 1\n";
-    let expected = said(&native(text));
-    assert_eq!(said(&native(&text.replace('\n', "\r\n"))), expected);
-    assert_eq!(said(&native(&format!("\u{feff}{text}"))), expected);
+    let expected = said(&read_manifest(text));
+    assert_eq!(said(&read_manifest(&text.replace('\n', "\r\n"))), expected);
+    assert_eq!(said(&read_manifest(&format!("\u{feff}{text}"))), expected);
     let spaced = text
         .replace("  x when=b", "\t x  \t when=b  ")
         .replace("  y", "\t y ")
         .replace("[a,", "[ \t a ,");
-    assert_eq!(said(&native(&spaced)), expected);
-    assert_eq!(said(&native(text.trim_end())), expected);
-    assert_eq!(said(&native("")), "{}");
-    assert_eq!(said(&native("\u{feff}# only this")), "{}");
+    assert_eq!(said(&read_manifest(&spaced)), expected);
+    assert_eq!(said(&read_manifest(text.trim_end())), expected);
+    assert_eq!(said(&read_manifest("")), "{}");
+    assert_eq!(said(&read_manifest("\u{feff}# only this")), "{}");
 }
 
 #[test]
@@ -223,13 +230,13 @@ example: symlink 'files/${name}' ~/example
 shell:   run 'echo ${HOME}'
 "#,
         r"
-vars.label = 'command=whoami'
+vars.label = { value = 'command=whoami' }
 vars.user = { command = 'whoami' }
 vars.list = { command = ['whoami'] }
-vars.home = '$${env.HOME}/projects'
-vars.expand = '~'
-vars.work = 'false'
-vars.quoted = 'false'
+vars.home = { value = '$${env.HOME}/projects' }
+vars.expand = { value = '~' }
+vars.work = { value = 'false' }
+vars.quoted = { value = 'false' }
 vars.cases = { cases = [
   { value = 'command=whoami', when = 'a = b' },
   { command = 'a=b' },
@@ -390,7 +397,7 @@ fn an_edit_config_block_keeps_repeated_and_overlapping_paths_in_order() {
          {\"path\" = [\"b\"], \"value\" = {}}, \
          {\"path\" = [\"b\", \"c\"], \"value\" = Integer(3)}]"
     );
-    let document = native(text);
+    let document = read_manifest(text);
     let written = |field: &str| &text[document.span(&path(field), Part::Value)];
     assert_eq!(written("actions.0.values.0"), "b.c =");
     assert_eq!(written("actions.0.values.0.path"), "b.c");
@@ -413,9 +420,9 @@ fn data_is_never_interpolated_or_unescaped() {
         "1979-05-27",
         "[\n 1, # x\n 2\n]",
     ] {
-        let toml = Document::from_toml(&format!("[data]\na = {value}\n"));
+        let toml = Document::from_data_toml(&format!("[data]\na = {value}\n"));
         let expected = said(&toml.expect(value));
-        let section = native(&format!("[data]\na = {value}\n\n[vars]\n"));
+        let section = read_manifest(&format!("[data]\na = {value}\n\n[vars]\n"));
         assert_eq!(
             said(&section),
             format!("{}, \"vars\" = {{}}}}", &expected[..expected.len() - 1])
@@ -483,17 +490,18 @@ fn data_can_start_with_any_of_its_headers() {
         ),
         (
             "[data]\na = \"\"\"\n[actions]\n\"\"\" # x\nb = [\n['actions']\n]\n[vars]\nc: d\n",
-            r#"{"data" = {"a" = "[actions]\n", "b" = [["actions"]]}, "vars" = {"c" = "d"}}"#,
+            r#"{"data" = {"a" = "[actions]\n", "b" = [["actions"]]}, "vars" = {"c" = {"value" = "d"}}}"#,
         ),
         (
             "[ data ] # x\n[actions] # y\n",
             r#"{"data" = {}, "actions" = []}"#,
         ),
     ] {
-        assert_eq!(said(&native(text)), expected, "{text}");
+        assert_eq!(said(&read_manifest(text)), expected, "{text}");
     }
-    let document =
-        native("[vars]\n\n# about data\n[data] # beside\na = 1\n# last\n\n# vars\n[actions]\n");
+    let document = read_manifest(
+        "[vars]\n\n# about data\n[data] # beside\na = 1\n# last\n\n# vars\n[actions]\n",
+    );
     let data = &document.sections.get("data").expect("data").content;
     let Content::Data(data) = data else {
         panic!("{data:?}");
@@ -582,21 +590,18 @@ action h # beside h
     assert_eq!(cases.comments.beside.as_deref(), Some("# beside block"));
     let closing = &cases.content.as_list().expect("a list").closing;
     assert_eq!(closing, &[Line::Blank, comment("# end of block")]);
-    assert_eq!(above("vars.f"), [comment("# above g")]);
-    assert_eq!(beside("vars.f").as_deref(), Some("# beside g"));
+    assert_eq!(above("vars.f.value"), [comment("# above g")]);
+    assert_eq!(beside("vars.f.value").as_deref(), Some("# beside g"));
 
-    assert_eq!(
-        beside("default-disabled.actions.0").as_deref(),
-        Some("# beside h")
-    );
-    assert_eq!(native(text).sections.closing, [comment("# end")]);
+    assert_eq!(beside("default-disabled.0").as_deref(), Some("# beside h"));
+    assert_eq!(read_manifest(text).sections.closing, [comment("# end")]);
 }
 
 #[test]
 fn a_field_is_located_by_its_path() {
     let text = "[actions]\na: copy é [b,\n  'c d'] trigger.after=[x, \"y\"]\n[vars]\nf: g\nh: {\n  i when=j\n}\n\
                 [default-disabled]\ngroup k when=l\n[data]\nm = [1, 2]\n";
-    let document = native(text);
+    let document = read_manifest(text);
     for (field, key, value) in [
         ("actions.0", "a: copy", "a: copy"),
         ("actions.0.id", "a", "a"),
@@ -608,12 +613,13 @@ fn a_field_is_located_by_its_path() {
         ("actions.0.trigger.after", "after", "[x, \"y\"]"),
         ("actions.0.trigger.after.1", "\"y\"", "\"y\""),
         ("actions.0.group", "a: copy", "a: copy"),
-        ("vars.f", "f", "g"),
+        ("vars.f", "f", "f"),
+        ("vars.f.value", "g", "g"),
         ("vars.h", "h", "h"),
         ("vars.h.cases.0", "i", "i"),
         ("vars.h.cases.0.when", "when", "j"),
-        ("default-disabled.groups.0", "group", "group"),
-        ("default-disabled.groups.0.when", "when", "l"),
+        ("default-disabled.0", "group", "group"),
+        ("default-disabled.0.when", "when", "l"),
         ("data.m", "m", "[1, 2]"),
         ("data.m.1", "2", "2"),
     ] {
@@ -981,8 +987,8 @@ fn a_dash_and_the_space_after_it_mean_nothing() {
 
 #[test]
 fn a_clone_list_keeps_its_comments_and_blank_lines() {
-    let mut document = clone_list("# top\n\na: b # beside\n  # own\n\n# end\n");
-    let entry = document.get_mut(&path("entries.0")).expect("an entry");
+    let document = clone_list("# top\n\na: b # beside\n  # own\n\n# end\n");
+    let entry = document.get(&path("entries.0")).expect("an entry");
     assert_eq!(entry.comments.above, [comment("# top"), Line::Blank]);
     assert_eq!(entry.comments.beside.as_deref(), Some("# beside"));
     let table = entry.content.as_table().expect("a table");

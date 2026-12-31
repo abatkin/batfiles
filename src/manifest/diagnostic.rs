@@ -11,7 +11,6 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::check::ManifestErrorKind;
 use super::condition::Position;
-use super::file::ManifestFormat;
 use super::wording::schema_message;
 use crate::output::escape_controls;
 
@@ -51,23 +50,27 @@ impl ManifestErrorKind {
     }
 }
 
-/// Why the text of a manifest or of a `data.toml` was refused, and where. A `data.toml` is in the
-/// TOML format.
+/// Why the text of a manifest or of a `data.toml` was refused, and where.
 #[derive(Debug, Error)]
 pub(crate) enum LoadError {
-    /// The text does not follow its format's syntax, or its values are not a manifest's or data.
+    /// The manifest does not follow the syntax, or a field's value is not what the field takes.
     #[error("{message}")]
     Malformed {
-        format: ManifestFormat,
         message: String,
         location: ManifestLocation,
     },
 
     /// The manifest breaks a rule that its values' types cannot express.
-    #[error("{}", .kind.message(*.format))]
+    #[error("{kind}")]
     Invalid {
-        format: ManifestFormat,
         kind: Box<ManifestErrorKind>,
+        location: ManifestLocation,
+    },
+
+    /// The `data.toml` is not TOML, or holds what is not data.
+    #[error("{message}")]
+    Data {
+        message: String,
         location: ManifestLocation,
     },
 }
@@ -77,66 +80,37 @@ impl LoadError {
     /// on a terminal.
     pub fn in_file(&self, path: &Path) -> String {
         let path = path.display();
+        let message = escape_controls(&self.to_string());
         match self {
-            Self::Malformed {
-                format,
-                message,
-                location,
-            } => {
-                let message = escape_controls(message);
-                match format {
-                    ManifestFormat::Native => {
-                        format!("invalid native manifest in {path}: {message}\n{location}")
-                    }
-                    ManifestFormat::Toml => {
-                        format!("invalid TOML in {path}:\nTOML parse error {location}\n{message}")
-                    }
-                }
+            Self::Malformed { location, .. } => {
+                format!("invalid manifest in {path}: {message}\n{location}")
             }
-            Self::Invalid {
-                format,
-                kind,
-                location,
-            } => {
-                let message = escape_controls(&kind.message(*format));
+            Self::Invalid { location, .. } => {
                 format!("invalid configuration in {path}: {message}\n{location}")
+            }
+            Self::Data { location, .. } => {
+                format!("invalid TOML in {path}:\nTOML parse error {location}\n{message}")
             }
         }
     }
 
-    pub(super) fn syntax(text: &str, format: ManifestFormat, error: SyntaxError) -> Self {
+    pub(super) fn syntax(text: &str, error: SyntaxError) -> Self {
         Self::Malformed {
-            format,
             location: ManifestLocation::new(text, &error.span, error.first.as_ref()),
             message: error.message,
         }
     }
 
-    pub(super) fn schema(
-        text: &str,
-        document: &Document,
-        format: ManifestFormat,
-        error: &ReadError,
-    ) -> Self {
+    pub(super) fn schema(text: &str, document: &Document, error: &ReadError) -> Self {
         Self::Malformed {
-            format,
-            message: match format {
-                ManifestFormat::Native => schema_message(document, error),
-                ManifestFormat::Toml => error.to_string(),
-            },
+            message: schema_message(document, error),
             location: ManifestLocation::new(text, &document.span(error.path(), error.part()), None),
         }
     }
 
-    pub(super) fn invalid(
-        text: &str,
-        document: &Document,
-        format: ManifestFormat,
-        error: ManifestError,
-    ) -> Self {
+    pub(super) fn invalid(text: &str, document: &Document, error: ManifestError) -> Self {
         let ManifestError { kind, paths, part } = error;
         Self::Invalid {
-            format,
             kind,
             location: ManifestLocation::of(text, document, &paths, part),
         }

@@ -30,18 +30,15 @@ fn server() -> Server {
 }
 
 /// A manifest declaring the file remote `pathogen` at `path` on `server`, with
-/// `extra` fields, and linking it into the home.
-fn linking_a_file(server: &Server, path: &str, extra: &str) -> String {
+/// `attributes`, and linking it into the home.
+fn linking_a_file(server: &Server, path: &str, attributes: &str) -> String {
     format!(
-        r#"[remotes.pathogen]
-type = "file"
-url = "{}{path}"
-{extra}
-[[actions]]
-type = "symlink"
-source = "@pathogen"
-dest = "~/.vim/autoload/pathogen.vim"
-"#,
+        "[remotes]
+pathogen: file url={}{path} {attributes}
+
+[actions]
+pathogen: symlink @pathogen ~/.vim/autoload/pathogen.vim
+",
         server.address()
     )
 }
@@ -49,16 +46,12 @@ dest = "~/.vim/autoload/pathogen.vim"
 /// A manifest declaring the archive remote `fzf` and linking its executable.
 fn linking_an_archive(server: &Server) -> String {
     format!(
-        r#"[remotes.fzf]
-type = "archive"
-url = "{}/fzf.tar.gz"
-archive-root = "*"
+        "[remotes]
+fzf: archive url={}/fzf.tar.gz archive-root=*
 
-[[actions]]
-type = "symlink"
-source = "@fzf/bin/fzf"
-dest = "~/bin/fzf"
-"#,
+[actions]
+symlink @fzf/bin/fzf ~/bin/fzf
+",
         server.address()
     )
 }
@@ -136,15 +129,12 @@ fn a_file_remote_may_be_read_from_this_machine() {
     let published = tree.path("published.vim");
     fs::write(&published, PATHOGEN).expect("the published file");
     tree.write_manifest(&format!(
-        r#"[remotes.pathogen]
-type = "file"
-url = "{}"
+        "[remotes]
+pathogen: file url={}
 
-[[actions]]
-type = "copy"
-source = {{ remote = "pathogen" }}
-dest = "~/.vim/autoload/pathogen.vim"
-"#,
+[actions]
+copy @pathogen ~/.vim/autoload/pathogen.vim
+",
         file_url(&published)
     ));
 
@@ -222,11 +212,17 @@ fn a_changed_declaration_is_fetched_again() {
 fn refresh_remotes_fetches_every_file_and_archive_remote_again() {
     let server = server();
     let tree = Tree::new();
-    tree.write_manifest(&format!(
-        "{}\n{}",
-        linking_a_file(&server, "/pathogen.vim", ""),
-        linking_an_archive(&server)
-    ));
+    tree.write_manifest(
+        "[remotes]
+pathogen: file url=\"{server}/pathogen.vim\"
+fzf: archive url=\"{server}/fzf.tar.gz\" archive-root=*
+
+[actions]
+symlink @pathogen ~/.vim/autoload/pathogen.vim
+symlink @fzf/bin/fzf ~/bin/fzf
+",
+    );
+    tree.point_at(&server);
     tree.batfiles().arg("sync").assert().success();
     assert_eq!(server.requests(), 2);
     fs::write(materialization(&tree, "pathogen"), "edited by hand\n").expect("an edit");
@@ -269,7 +265,7 @@ fn an_archive_with_a_read_only_directory_can_be_replaced_repeatedly() {
     )]);
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        "[remotes.plugins]\ntype = \"archive\"\nurl = \"{}/plugins.tar.gz\"\n",
+        "[remotes]\nplugins: archive url={}/plugins.tar.gz\n",
         server.address()
     ));
     let locked = materialization(&tree, "plugins").join("locked");
@@ -342,7 +338,7 @@ fn a_remote_that_changes_type_replaces_what_batfiles_fetched_for_it() {
     let server = server();
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        "[remotes.fzf]\ntype = \"file\"\nurl = \"{}/pathogen.vim\"\n",
+        "[remotes]\nfzf: file url={}/pathogen.vim\n",
         server.address()
     ));
     tree.batfiles().arg("sync").assert().success();
@@ -365,7 +361,7 @@ fn a_failed_refetch_leaves_the_earlier_materialization_in_place() {
     tree.write_manifest(&linking_a_file(
         &server,
         "/pathogen-2.vim",
-        "sha256 = \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n",
+        "sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     ));
     let assertion = tree.batfiles().arg("sync").assert().failure();
 
@@ -509,11 +505,7 @@ fn a_dry_run_says_it_would_fetch_a_changed_declaration_again() {
 fn an_excluded_file_remote_is_not_fetched_or_read() {
     let server = server();
     let tree = Tree::new();
-    tree.write_manifest(&linking_a_file(
-        &server,
-        "/pathogen.vim",
-        "when = \"false\"\n",
-    ));
+    tree.write_manifest(&linking_a_file(&server, "/pathogen.vim", "when=false"));
 
     let assertion = tree.batfiles().arg("sync").assert().failure();
 
@@ -530,10 +522,7 @@ fn an_excluded_file_remote_is_not_fetched_or_read() {
 fn an_apply_command_fetches_nothing() {
     let server = server();
     let tree = Tree::new();
-    tree.write_manifest(&linking_a_file(&server, "/pathogen.vim", "").replace(
-        "type = \"symlink\"\n",
-        "type = \"symlink\"\nid = \"pathogen\"\n",
-    ));
+    tree.write_manifest(&linking_a_file(&server, "/pathogen.vim", ""));
 
     let assertion = tree
         .batfiles()
@@ -563,7 +552,7 @@ fn a_file_remote_is_named_whole_and_never_as_a_directory() {
         ),
     ] {
         let stderr = rejected(&format!(
-            "[remotes.pathogen]\ntype = \"file\"\nurl = \"https://e.example/p.vim\"\n\n{action}"
+            "[remotes]\npathogen: file url=https://e.example/p.vim\n\n{action}"
         ));
         assert!(stderr.contains(expected), "no `{expected}` in:\n{stderr}");
     }
@@ -572,15 +561,12 @@ fn a_file_remote_is_named_whole_and_never_as_a_directory() {
 #[test]
 fn an_inclusion_names_a_git_remote() {
     let stderr = rejected(
-        r#"[remotes.fzf]
-type = "archive"
-url = "https://e.example/fzf.tar.gz"
+        "[remotes]
+fzf: archive url=https://e.example/fzf.tar.gz
 
-[[actions]]
-type = "include-remote"
-id = "tools"
-remote = "fzf"
-"#,
+[actions]
+tools: include-remote fzf
+",
     );
     assert!(
         stderr.contains("remote `fzf` is of type `archive`"),
@@ -592,7 +578,7 @@ remote = "fzf"
 fn an_archive_remote_is_unpacked_through_its_filters() {
     let server = Server::new(&[("/fzf.tar.gz", Reply::Bytes(tarball(FZF_WITH_DOCS)))]);
     let tree = Tree::new();
-    tree.write_manifest(&linking_a_filtered_archive(&server, "exclude = \"*.md\"\n"));
+    tree.write_manifest(&linking_a_filtered_archive(&server, "exclude=*.md"));
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -606,13 +592,10 @@ fn an_archive_remote_is_unpacked_through_its_filters() {
 fn a_changed_filter_is_a_changed_declaration() {
     let server = Server::new(&[("/fzf.tar.gz", Reply::Bytes(tarball(FZF_WITH_DOCS)))]);
     let tree = Tree::new();
-    tree.write_manifest(&linking_a_filtered_archive(&server, "exclude = \"*.md\"\n"));
+    tree.write_manifest(&linking_a_filtered_archive(&server, "exclude=*.md"));
     tree.batfiles().arg("sync").assert().success();
 
-    tree.write_manifest(&linking_a_filtered_archive(
-        &server,
-        "exclude = [\"*.md\"]\n",
-    ));
+    tree.write_manifest(&linking_a_filtered_archive(&server, "exclude=[*.md]"));
     tree.batfiles().arg("sync").assert().success();
     assert_eq!(server.requests(), 1, "one spelling of a filter for another");
 
@@ -643,10 +626,7 @@ fn marking_files_executable_is_part_of_the_declaration() {
     tree.write_manifest(&linking_a_filtered_archive(&server, ""));
     tree.batfiles().arg("sync").assert().success();
 
-    tree.write_manifest(&linking_a_filtered_archive(
-        &server,
-        "executable = \"*.md\"\n",
-    ));
+    tree.write_manifest(&linking_a_filtered_archive(&server, "executable=*.md"));
     tree.batfiles().arg("sync").assert().success();
 
     assert_eq!(server.requests(), 2);
@@ -677,11 +657,7 @@ fn an_executable_file_remote_lands_executable_and_changing_it_fetches_again() {
     };
     assert_eq!(mode(), 0o644);
 
-    tree.write_manifest(&linking_a_file(
-        &server,
-        "/pathogen.vim",
-        "executable = true\n",
-    ));
+    tree.write_manifest(&linking_a_file(&server, "/pathogen.vim", "executable=true"));
     tree.batfiles().arg("sync").assert().success();
 
     assert_eq!(server.requests(), 2);
@@ -698,7 +674,7 @@ fn a_file_remote_may_be_decompressed_and_is_stamped_so() {
     tree.write_manifest(&linking_a_file(
         &server,
         "/pathogen.vim.gz",
-        "decompress = true\n",
+        "decompress=true",
     ));
 
     tree.batfiles().arg("sync").assert().success();
@@ -728,9 +704,5 @@ const FZF_WITH_DOCS: &[Member] = &[
 
 /// A manifest declaring the archive remote `fzf` with `filters`, and linking its executable.
 fn linking_a_filtered_archive(server: &Server, filters: &str) -> String {
-    linking_an_archive(server).replacen(
-        "archive-root = \"*\"\n",
-        &format!("archive-root = \"*\"\n{filters}"),
-        1,
-    )
+    linking_an_archive(server).replacen("archive-root=*", &format!("archive-root=* {filters}"), 1)
 }

@@ -11,8 +11,7 @@ use simple_expressions::types::value::Value;
 use simple_expressions::types::{dict, list};
 use toml_datetime::de::VisitMap;
 
-use super::diagnostic::LoadError;
-use super::file::ManifestFormat;
+use super::diagnostic::{LoadError, ManifestLocation};
 
 /// One value: a scalar, a list, or a dictionary, nested to any depth a document can write.
 /// Floats are finite.
@@ -176,12 +175,14 @@ pub(crate) struct DataTable(BTreeMap<String, DataValue>);
 impl DataTable {
     /// Read the text of a machine-local `data.toml`, locating in it whatever is refused.
     pub fn parse(text: &str) -> Result<Self, LoadError> {
-        const FORMAT: ManifestFormat = ManifestFormat::Toml;
-        let document = Document::from_data_toml(text)
-            .map_err(|error| LoadError::syntax(text, FORMAT, error))?;
-        document
-            .read()
-            .map_err(|error| LoadError::schema(text, &document, FORMAT, &error))
+        let document = Document::from_data_toml(text).map_err(|error| LoadError::Data {
+            location: ManifestLocation::new(text, &error.span, error.first.as_ref()),
+            message: error.message,
+        })?;
+        document.read().map_err(|error| LoadError::Data {
+            location: ManifestLocation::new(text, &document.span(error.path(), error.part()), None),
+            message: error.to_string(),
+        })
     }
 
     /// Whether the top-level key `key` is written.

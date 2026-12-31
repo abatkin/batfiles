@@ -1,6 +1,6 @@
-//! Find, parse, and validate manifests, in either format, and the declarations they are
-//! made of: item names, conditions, templates, literal data, repository paths, entry filters, clone
-//! lists, and the `disabled.toml` that switches items off on this machine.
+//! Find, parse, and validate manifests, and the declarations they are made of: item names,
+//! conditions, templates, literal data, repository paths, entry filters, clone lists, and the
+//! `disabled.toml` that switches items off on this machine.
 
 pub(crate) mod actions;
 pub(crate) mod assignment;
@@ -26,8 +26,9 @@ mod wording;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::Path;
 
-use batfiles_format::{Document, FieldPath, ReadError, SyntaxError};
+use batfiles_format::{Document, FieldPath};
 use serde::Deserialize;
 
 use crate::error::Error as CrateError;
@@ -35,9 +36,8 @@ use crate::filesystem::tomlfile;
 use crate::manifest::actions::Action;
 use crate::manifest::check::{check_conditions, check_included_source, check_var};
 use crate::manifest::data::DataTable;
-use crate::manifest::default_disabled::DefaultDisabled;
+use crate::manifest::default_disabled::DisabledCandidate;
 use crate::manifest::diagnostic::{LoadError, ManifestError};
-use crate::manifest::file::{ManifestFile, ManifestFormat};
 use crate::manifest::item::{ItemAddress, ItemId, ItemKind};
 use crate::manifest::release::Forge;
 use crate::manifest::remote::Remote;
@@ -50,9 +50,9 @@ use crate::manifest::check::ManifestErrorKind;
 /// bootstrap candidate's kind and address, a remote ID, or a variable name.
 #[derive(Debug, Clone)]
 pub(crate) enum DeclarationName {
-    /// An action, by its one-based position in `[[actions]]`.
+    /// An action, by its one-based position in `[actions]`.
     Action(usize),
-    /// A `[default-disabled]` candidate, by its list, its index there, and the address it names.
+    /// A `[default-disabled]` candidate, by its index there, its kind, and the address it names.
     Candidate {
         kind: ItemKind,
         index: usize,
@@ -75,12 +75,7 @@ impl DeclarationName {
         let section = |name| FieldPath::default().key(name);
         match self {
             Self::Action(number) => section("actions").index(number - 1),
-            Self::Candidate { kind, index, .. } => section("default-disabled")
-                .key(match kind {
-                    ItemKind::Action => "actions",
-                    ItemKind::Group => "groups",
-                })
-                .index(*index),
+            Self::Candidate { index, .. } => section("default-disabled").index(*index),
             Self::Remote(id) => section("remotes").key(id.as_str()),
             Self::Forge(id) => section("forges").key(id.as_str()),
             Self::Var(name) => section("vars").key(name.as_str()),
@@ -122,9 +117,6 @@ pub(crate) enum ReadAs {
 /// A validated manifest.
 #[derive(Debug)]
 pub(crate) struct Manifest {
-    /// The format it is written in, for messages about it.
-    pub format: ManifestFormat,
-
     /// Remote declarations keyed by ID. Sync materializes admitted remotes in ID order,
     /// including unreferenced ones.
     pub remotes: BTreeMap<ItemId, Remote>,
@@ -141,8 +133,8 @@ pub(crate) struct Manifest {
     /// Literal structured data, by top-level key.
     pub data: DataTable,
 
-    /// Validated action and group candidates for bootstrap disabled state.
-    pub default_disabled: DefaultDisabled,
+    /// Validated action and group candidates for bootstrap disabled state, in the order written.
+    pub default_disabled: Vec<DisabledCandidate>,
 }
 
 /// A manifest as its schema reads it, before anything is decided from several fields at once.
@@ -160,77 +152,37 @@ struct ManifestFields {
     #[serde(default)]
     data: DataTable,
     #[serde(default)]
-    default_disabled: DefaultDisabled,
-}
-
-/// Why a document is not a manifest.
-enum Refusal {
-    Schema(ReadError),
-    Invalid(ManifestError),
-}
-
-impl From<ReadError> for Refusal {
-    fn from(error: ReadError) -> Self {
-        Self::Schema(error)
-    }
-}
-
-impl From<ManifestError> for Refusal {
-    fn from(error: ManifestError) -> Self {
-        Self::Invalid(error)
-    }
+    default_disabled: Vec<DisabledCandidate>,
 }
 
 impl Manifest {
-    /// Read, parse, and check the leaf repository's own manifest.
-    pub fn load(file: &ManifestFile) -> Result<Self, CrateError> {
-        Self::load_as(file, ReadAs::Leaf)
+    /// Read, parse, and check the leaf repository's own manifest, the file at `path`.
+    pub fn load(path: &Path) -> Result<Self, CrateError> {
+        Self::load_as(path, ReadAs::Leaf)
     }
 
-    /// Read and validate a remote manifest using [`ReadAs::Included`] rules.
-    pub fn load_included(file: &ManifestFile) -> Result<Self, CrateError> {
-        Self::load_as(file, ReadAs::Included)
+    /// Read and validate a remote's manifest using [`ReadAs::Included`] rules.
+    pub fn load_included(path: &Path) -> Result<Self, CrateError> {
+        Self::load_as(path, ReadAs::Included)
     }
 
-    fn load_as(file: &ManifestFile, read_as: ReadAs) -> Result<Self, CrateError> {
-        let text = tomlfile::read_text(&file.path)?;
-        Self::parse(&text, file.format, read_as).map_err(|source| CrateError::Manifest {
-            path: file.path.clone(),
+    fn load_as(path: &Path, read_as: ReadAs) -> Result<Self, CrateError> {
+        let text = tomlfile::read_text(path)?;
+        Self::parse(&text, read_as).map_err(|source| CrateError::Manifest {
+            path: path.to_path_buf(),
             source: Box::new(source),
         })
     }
 
     /// Read and validate the text of a manifest, locating in it whatever is refused.
-    pub fn parse(text: &str, format: ManifestFormat, read_as: ReadAs) -> Result<Self, LoadError> {
-        let document = match format {
-            ManifestFormat::Native => Document::from_native(text),
-            ManifestFormat::Toml => Document::from_toml(text),
-        };
-        Self::of(text, document, format, read_as)
+    pub fn parse(text: &str, read_as: ReadAs) -> Result<Self, LoadError> {
+        let (document, fields) = read_fields(text)?;
+        Self::from_fields(fields, read_as)
+            .map_err(|error| LoadError::invalid(text, &document, error))
     }
 
-    /// Build and validate what reading `text` gave, locating in it whatever is refused.
-    fn of(
-        text: &str,
-        document: Result<Document, SyntaxError>,
-        format: ManifestFormat,
-        read_as: ReadAs,
-    ) -> Result<Self, LoadError> {
-        let document = document.map_err(|error| LoadError::syntax(text, format, error))?;
-        Self::from_document(&document, format, read_as).map_err(|refusal| match refusal {
-            Refusal::Schema(error) => LoadError::schema(text, &document, format, &error),
-            Refusal::Invalid(error) => LoadError::invalid(text, &document, format, error),
-        })
-    }
-
-    fn from_document(
-        document: &Document,
-        format: ManifestFormat,
-        read_as: ReadAs,
-    ) -> Result<Self, Refusal> {
-        let fields: ManifestFields = document.read()?;
+    fn from_fields(fields: ManifestFields, read_as: ReadAs) -> Result<Self, ManifestError> {
         let manifest = Self {
-            format,
             remotes: fields.remotes,
             forges: fields.forges,
             actions: fields.actions,
@@ -276,13 +228,13 @@ impl Manifest {
                 positions.entry(id).or_insert(index + 1);
             }
         }
-        let mut seen: BTreeMap<&ItemId, usize> = BTreeMap::new();
         for (index, action) in self.actions.iter().enumerate() {
             let action_number = index + 1;
             let record = DeclarationName::Action(action_number);
 
             if let Some(id) = action.id()
-                && let Some(first) = seen.insert(id, action_number)
+                && let Some(&first) = positions.get(id)
+                && first != action_number
             {
                 return Err(ManifestErrorKind::DuplicateActionId {
                     id: id.clone(),
@@ -310,16 +262,39 @@ impl Manifest {
         for (name, spec) in &self.vars {
             check_var(spec, name)?;
         }
-        self.default_disabled.validate()
+        for (index, entry) in self.default_disabled.iter().enumerate() {
+            let record = DeclarationName::Candidate {
+                kind: entry.kind,
+                index,
+                address: entry.id.clone(),
+            };
+            check_conditions(entry.when.as_ref(), entry.unless.as_ref(), &record)?;
+        }
+        Ok(())
     }
 }
 
-/// Read `text` as one `T`, a record that holds an enum with a `type` field.
-#[cfg(test)]
-pub(crate) fn read_record<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, ReadError> {
-    Document::from_toml(text)
-        .unwrap_or_else(|error| panic!("{}", error.message))
+/// Read the document that `text` spells out, and its fields, without validating them.
+fn read_fields(text: &str) -> Result<(Document, ManifestFields), LoadError> {
+    let document = Document::from_manifest(text).map_err(|error| LoadError::syntax(text, error))?;
+    let fields = document
         .read()
+        .map_err(|error| LoadError::schema(text, &document, &error))?;
+    Ok((document, fields))
+}
+
+/// Read `record`, one of `[actions]`, without validating it.
+#[cfg(test)]
+pub(crate) fn read_action(record: &str) -> Result<actions::Action, LoadError> {
+    let (_, mut fields) = read_fields(&format!("[actions]\n{record}\n"))?;
+    Ok(fields.actions.remove(0))
+}
+
+/// Read what comes after the ID in a record of `[remotes]`, without validating it.
+#[cfg(test)]
+pub(crate) fn read_remote(record: &str) -> Result<Remote, LoadError> {
+    let (_, fields) = read_fields(&format!("[remotes]\ncore: {record}\n"))?;
+    Ok(fields.remotes.into_values().next().expect("a remote"))
 }
 
 #[cfg(test)]

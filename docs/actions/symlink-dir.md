@@ -3,13 +3,9 @@
 Declares one symlink per direct child of a directory in the repository, all of
 them in one destination directory.
 
-```toml
-[[actions]]
-type = "symlink-dir"
-id = "rcfiles"
-source-dir = "files"
-dest-dir = "~"
-dot-prefix = true
+```conf
+[actions]
+rcfiles: symlink-dir files ~ dot-prefix=true
 ```
 
 | Field        | Type    | Required | Description                                                             |

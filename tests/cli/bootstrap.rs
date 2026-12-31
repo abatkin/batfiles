@@ -15,28 +15,14 @@ fn origin_with(candidates: &str) -> BareRepo {
         origin.publish(&format!("files/{name}"), name, "a file to install");
     }
     origin.publish(
-        "batfiles.toml",
+        "batfiles.conf",
         &format!(
-            r#"{candidates}
-[[actions]]
-type = "copy"
-id = "p10k"
-source = "files/p10k"
-dest = "~/p10k"
-
-[[actions]]
-type = "copy"
-id = "zshrc"
-source = "files/zshrc"
-dest = "~/zshrc"
-
-[[actions]]
-type = "copy"
-id = "gvim"
-group = "gui"
-source = "files/gvim"
-dest = "~/gvim"
-"#
+            "{candidates}
+[actions]
+p10k:  copy files/p10k ~/p10k
+zshrc: copy files/zshrc ~/zshrc
+gvim:  copy files/gvim ~/gvim group=gui
+"
         ),
         "a leaf with a bootstrap policy",
     );
@@ -61,10 +47,7 @@ fn installed(tree: &Tree) -> Vec<&'static str> {
 #[test]
 fn a_candidate_is_adopted_and_the_synchronization_passes_it_over() {
     let tree = Tree::roots();
-    let origin = origin_with(
-        "[[default-disabled.actions]]\nid = \"p10k\"\n\n\
-         [[default-disabled.groups]]\nid = \"gui\"\n",
-    );
+    let origin = origin_with("[default-disabled]\naction p10k\n\ngroup gui\n");
 
     let assertion = cloning(&tree, &origin).assert().success();
 
@@ -86,10 +69,11 @@ fn a_candidate_is_adopted_and_the_synchronization_passes_it_over() {
 #[test]
 fn the_compact_lists_are_adopted_like_records() {
     let origin = origin_with(
-        r#"[default-disabled]
-actions = ["p10k", { id = "zshrc", when = "slow" }]
-groups = ["gui"]
-"#,
+        "[default-disabled]
+action p10k
+action zshrc when=slow
+group  gui
+",
     );
 
     let slow = Tree::roots();
@@ -115,7 +99,7 @@ groups = ["gui"]
 fn a_machine_that_already_has_a_disabled_document_is_not_offered_them() {
     let tree = Tree::roots();
     tree.write_disabled("actions = [\"zshrc\"]\ngroups = []\n");
-    let origin = origin_with("[[default-disabled.actions]]\nid = \"p10k\"\n");
+    let origin = origin_with("[default-disabled]\naction p10k\n");
 
     cloning(&tree, &origin).assert().success();
 
@@ -130,7 +114,7 @@ fn a_machine_that_already_has_a_disabled_document_is_not_offered_them() {
 fn an_explicit_decision_applies_to_such_a_machine_all_the_same() {
     let tree = Tree::roots();
     tree.write_disabled("actions = []\ngroups = []\n");
-    let origin = origin_with("[[default-disabled.actions]]\nid = \"p10k\"\n");
+    let origin = origin_with("[default-disabled]\naction p10k\n");
 
     let assertion = cloning(&tree, &origin)
         .args(["--disable-action", "zshrc"])
@@ -161,7 +145,7 @@ fn a_bootstrap_that_decides_nothing_writes_no_document() {
 #[test]
 fn the_command_line_outranks_the_environment_and_enable_outranks_disable() {
     let tree = Tree::roots();
-    let origin = origin_with("[[default-disabled.actions]]\nid = \"p10k\"\n");
+    let origin = origin_with("[default-disabled]\naction p10k\n");
 
     cloning(&tree, &origin)
         .env("BATFILES_ENABLE_ACTIONS", "p10k")
@@ -189,10 +173,8 @@ fn an_enable_within_one_source_wins_over_its_own_disable() {
 
 #[test]
 fn a_candidate_is_offered_only_where_its_condition_admits_it() {
-    let origin = origin_with(
-        "[[default-disabled.actions]]\nid = \"p10k\"\nwhen = \"slow\"\n\n\
-         [[default-disabled.actions]]\nid = \"zshrc\"\nunless = \"slow\"\n",
-    );
+    let origin =
+        origin_with("[default-disabled]\naction p10k when=slow\n\naction zshrc unless=slow\n");
 
     let slow = Tree::roots();
     cloning(&slow, &origin)
@@ -212,7 +194,7 @@ fn a_candidate_is_offered_only_where_its_condition_admits_it() {
 #[test]
 fn a_condition_this_machine_cannot_decide_leaves_the_candidate_alone() {
     let tree = Tree::roots();
-    let origin = origin_with("[[default-disabled.actions]]\nid = \"p10k\"\nwhen = \"nowhere\"\n");
+    let origin = origin_with("[default-disabled]\naction p10k when=nowhere\n");
 
     let assertion = cloning(&tree, &origin).assert().success();
 
@@ -228,7 +210,7 @@ fn a_condition_this_machine_cannot_decide_leaves_the_candidate_alone() {
 #[test]
 fn a_candidate_a_condition_closes_is_reported_at_one_level_of_detail() {
     let tree = Tree::roots();
-    let origin = origin_with("[[default-disabled.actions]]\nid = \"p10k\"\nwhen = \"slow\"\n");
+    let origin = origin_with("[default-disabled]\naction p10k when=slow\n");
 
     let quiet = cloning(&tree, &origin)
         .args(["--var", "slow=false"])
@@ -296,32 +278,26 @@ fn an_included_remotes_own_candidates_are_ignored() {
     let core = BareRepo::new();
     core.publish("files/corerc", "# core\n", "the file it installs");
     core.publish(
-        "batfiles.toml",
-        r#"[[default-disabled.actions]]
-id = "corerc"
+        "batfiles.conf",
+        "[default-disabled]
+action corerc
 
-[[actions]]
-type = "copy"
-id = "corerc"
-source = "files/corerc"
-dest = "~/.corerc"
-"#,
+[actions]
+corerc: copy files/corerc ~/.corerc
+",
         "a remote with a policy of its own",
     );
 
     let origin = BareRepo::new();
     origin.publish(
-        "batfiles.toml",
+        "batfiles.conf",
         &format!(
-            r#"[remotes.core]
-type = "git"
-url = "{}"
+            "[remotes]
+core: git {}
 
-[[actions]]
-type = "include-remote"
-id = "core"
-remote = "core"
-"#,
+[actions]
+core: include-remote core
+",
             display(&core.origin())
         ),
         "a leaf composing it",
@@ -342,7 +318,7 @@ remote = "core"
 #[test]
 fn sync_is_not_a_bootstrap_and_adopts_nothing() {
     let tree = Tree::roots();
-    let origin = origin_with("[[default-disabled.actions]]\nid = \"p10k\"\n");
+    let origin = origin_with("[default-disabled]\naction p10k\n");
 
     cloning(&tree, &origin).assert().success();
     fs::remove_file(tree.disabled()).expect("the adopted document");
@@ -372,7 +348,7 @@ fn checkout(tree: &Tree, origin: &BareRepo) {
 #[test]
 fn sync_bootstrap_adopts_as_clone_does() {
     let tree = Tree::roots();
-    let origin = origin_with("[[default-disabled.actions]]\nid = \"p10k\"\n");
+    let origin = origin_with("[default-disabled]\naction p10k\n");
     checkout(&tree, &origin);
 
     let assertion = tree
@@ -406,7 +382,7 @@ fn sync_bootstrap_adopts_as_clone_does() {
 #[test]
 fn a_dry_run_bootstrap_plans_with_the_policy_and_writes_nothing() {
     let tree = Tree::roots();
-    let origin = origin_with("[[default-disabled.actions]]\nid = \"p10k\"\n");
+    let origin = origin_with("[default-disabled]\naction p10k\n");
     checkout(&tree, &origin);
 
     let assertion = tree

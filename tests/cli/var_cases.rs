@@ -62,13 +62,13 @@ fn the_first_case_whose_guard_holds_is_chosen_and_overlap_is_valid() {
     let tree = Tree::new();
     tree.write_manifest(
         r#"[vars]
-mode = "x"
-editor = { cases = [
-  { when = "facts.os == 'no-such-os'", value = "code" },
-  { when = "env.BATFILES_TEST_DISPLAY != ''", value = "gvim-${mode}" },
-  { when = "true", value = "overlapping" },
-  { value = "vim" },
-] }
+mode:   x
+editor: {
+  code when="facts.os == 'no-such-os'"
+  gvim-${mode} when="env.BATFILES_TEST_DISPLAY != ''"
+  overlapping when=true
+  vim
+}
 "#,
     );
     assert_eq!(
@@ -76,14 +76,14 @@ editor = { cases = [
             &list_with(&tree, &[], &[("BATFILES_TEST_DISPLAY", "")]),
             "editor"
         ),
-        "editor = \"overlapping\" (batfiles.toml, case 3)"
+        "editor = \"overlapping\" (batfiles.conf, case 3)"
     );
     assert_eq!(
         line(
             &list_with(&tree, &[], &[("BATFILES_TEST_DISPLAY", ":0")]),
             "editor"
         ),
-        "editor = \"gvim-x\" (batfiles.toml, case 2, template \"gvim-${mode}\")"
+        "editor = \"gvim-x\" (batfiles.conf, case 2, template \"gvim-${mode}\")"
     );
 }
 
@@ -91,23 +91,28 @@ editor = { cases = [
 fn an_unconditional_case_is_chosen_last_and_without_one_nothing_may_match() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[vars]
-fallback = { cases = [{ when = "false", value = "a" }, { value = "b" }] }
-none = { cases = [{ when = "false", value = "a" }, { when = "0", value = "b" }] }
+        "[vars]
+fallback: {
+  a when=false
+  b
+}
+none: {
+  a when=false
+  b when=0
+}
 
-[[actions]]
-type = "create-dir"
-dest = "~/none-${none}"
-"#,
+[actions]
+create-dir ~/none-${none}
+",
     );
     let listing = list(&tree, &[]);
     assert_eq!(
         line(&listing, "fallback"),
-        "fallback = \"b\" (batfiles.toml, case 2)"
+        "fallback = \"b\" (batfiles.conf, case 2)"
     );
     assert_eq!(
         line(&listing, "none"),
-        "none     = no value (batfiles.toml, no case matched)"
+        "none     = no value (batfiles.conf, no case matched)"
     );
     let assertion = tree.batfiles().arg("sync").assert().failure();
     let stderr = stderr_of(&assertion);
@@ -119,21 +124,14 @@ dest = "~/none-${none}"
 
 #[test]
 fn a_variable_with_no_matching_case_still_overrides_an_included_manifests_value() {
-    let origin = remote(
-        "editor = \"remote\"\n\n[[actions]]\ntype = \"create-dir\"\ndest = \"~/empty\"\n\
-         when = \"vars.editor == ''\"",
-    );
-    let tree = including(
-        &origin,
-        "",
-        "editor = { cases = [{ when = \"false\", value = \"leaf\" }] }",
-        "",
-    );
+    let origin =
+        remote("editor: remote\n\n[actions]\ncreate-dir ~/empty when=\"vars.editor == ''\"");
+    let tree = including(&origin, "", "editor: {\n  leaf when=false\n}", "");
     let stderr = sync(&tree, &["-vv"]);
     assert!(tree.home("empty").is_dir(), "{stderr}");
     assert!(
         stderr.contains(
-            "  editor = no value (batfiles.toml, no case matched; over batfiles.toml of \
+            "  editor = no value (batfiles.conf, no case matched; over batfiles.conf of \
              include-remote action 1 of remote `corp`)"
         ),
         "{stderr}"
@@ -146,23 +144,21 @@ fn a_variable_with_no_matching_case_still_overrides_an_included_manifests_value(
 fn a_guard_that_cannot_be_evaluated_stops_selection_rather_than_falling_through() {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[vars.email]
-cases = [
-  {{ when = "work && facts.os != 'no-such-os'", command = {}, cache = "1h" }},
-  {{ when = "work", command = ["git", "config", "--get", "user.email"] }},
-  {{ value = "me@example.org" }},
-]
+        r#"[vars]
+email: {{
+  command={} when="work && facts.os != 'no-such-os'" cache=1h
+  command=[git, config, --get, user.email] when=work
+  me@example.org
+}}
 
-[[actions]]
-type = "create-dir"
-dest = "~/personal"
-when = "email == 'me@example.org'"
+[actions]
+create-dir ~/personal when="email == 'me@example.org'"
 "#,
         logged("runs", "corp", "me@corp.example")
     ));
     assert_eq!(
         line(&list(&tree, &[]), "email"),
-        "email = no value (batfiles.toml, case 1 when cannot be evaluated: `work` is not declared)"
+        "email = no value (batfiles.conf, case 1 when cannot be evaluated: `work` is not declared)"
     );
     let stderr = sync(&tree, &[]);
     assert!(!tree.home("personal").exists(), "{stderr}");
@@ -183,21 +179,27 @@ when = "email == 'me@example.org'"
 fn a_guard_reading_a_variable_with_no_value_or_no_boolean_stops_selection() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[vars]
-empty = "${nope}"
-word = "maybe"
-reads = { cases = [{ when = "empty", value = "a" }, { value = "b" }] }
-vague = { cases = [{ when = "word", value = "a" }, { value = "b" }] }
-"#,
+        "[vars]
+empty: ${nope}
+word:  maybe
+reads: {
+  a when=empty
+  b
+}
+vague: {
+  a when=word
+  b
+}
+",
     );
     let listing = list(&tree, &[]);
     assert_eq!(
         line(&listing, "reads"),
-        "reads = no value (batfiles.toml, case 1 when reads `empty`: `nope` is not declared)"
+        "reads = no value (batfiles.conf, case 1 when reads `empty`: `nope` is not declared)"
     );
     assert!(
         line(&listing, "vague")
-            .starts_with("vague = no value (batfiles.toml, case 1 when cannot be evaluated: a value in it is not a boolean"),
+            .starts_with("vague = no value (batfiles.conf, case 1 when cannot be evaluated: a value in it is not a boolean"),
         "{listing}"
     );
 }
@@ -207,19 +209,25 @@ fn a_chosen_payload_with_no_value_never_resumes_selection() {
     let tree = Tree::new();
     tree.write_manifest(&format!(
         r#"[vars]
-failed = {{ cases = [{{ when = "true", command = "exit 3" }}, {{ command = {} }}] }}
-unresolved = {{ cases = [{{ when = "true", value = "${{nope}}" }}, {{ value = "b" }}] }}
+failed: {{
+  command="exit 3" when=true
+  command={}
+}}
+unresolved: {{
+  ${{nope}} when=true
+  b
+}}
 "#,
         logged("runs", "second", "b")
     ));
     let listing = list(&tree, &[]);
     assert_eq!(
         line(&listing, "failed"),
-        "failed     = no value (batfiles.toml, case 1, command exited with status 3)"
+        "failed     = no value (batfiles.conf, case 1, command exited with status 3)"
     );
     assert_eq!(
         line(&listing, "unresolved"),
-        "unresolved = no value (batfiles.toml, case 1, template \"${nope}\", `nope` is not declared)"
+        "unresolved = no value (batfiles.conf, case 1, template \"${nope}\", `nope` is not declared)"
     );
     assert!(runs(&tree).is_empty());
     let assertion = tree
@@ -239,16 +247,15 @@ fn only_the_chosen_command_runs() {
     let tree = Tree::new();
     tree.write_manifest(&format!(
         r#"[vars]
-pick = "two"
-chosen = {{ cases = [
-  {{ when = "pick == 'one'", command = {} }},
-  {{ when = "pick == 'two'", command = {} }},
-  {{ command = {} }},
-] }}
+pick:   two
+chosen: {{
+  command={} when="pick == 'one'"
+  command={} when="pick == 'two'"
+  command={}
+}}
 
-[[actions]]
-type = "create-dir"
-dest = "~/${{chosen}}"
+[actions]
+create-dir ~/${{chosen}}
 "#,
         logged("runs", "one", "from-one"),
         logged("runs", "two", "from-two"),
@@ -270,36 +277,35 @@ dest = "~/${{chosen}}"
 fn guards_and_payloads_read_values_evaluated_before_them_whatever_their_names() {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[vars]
-a_mail = {{ cases = [{{ when = "z_work", command = ["printf", "%s@corp", "${{z_user}}"] }}, {{ value = "home" }}] }}
-z_work = "${{z_flag}}"
-z_flag = "true"
-z_user = {{ command = {} }}
-"#,
+        "[vars]
+a_mail: {{
+  command=[printf, %s@corp, ${{z_user}}] when=z_work
+  home
+}}
+z_work: ${{z_flag}}
+z_flag: true
+z_user: command={}
+",
         logged("runs", "user", "me")
     ));
     assert_eq!(
         line(&list(&tree, &[]), "a_mail"),
-        "a_mail = \"me@corp\" (batfiles.toml, case 1, command)"
+        "a_mail = \"me@corp\" (batfiles.conf, case 1, command)"
     );
 }
 
 #[test]
 fn a_reference_in_an_unchosen_case_can_form_a_cycle() {
-    for cases in [
-        r#"[{ when = "true", value = "x" }, { value = "${b}" }]"#,
-        r#"[{ when = "true", value = "x" }, { when = "b == ''", value = "y" }]"#,
-        r#"[{ when = "true", value = "x" }, { command = ["printf", "${vars.b}"] }]"#,
-    ] {
+    for unchosen in ["${b}", r#"y when="b == ''""#, "command=[printf, ${vars.b}]"] {
         let tree = Tree::new();
         tree.write_manifest(&format!(
-            "[vars]\na = {{ cases = {cases} }}\nb = \"${{a}}\"\n"
+            "[vars]\na: {{\n  x when=true\n  {unchosen}\n}}\nb: ${{a}}\n"
         ));
         let assertion = tree.batfiles().args(["vars", "list"]).assert().failure();
         let stderr = stderr_of(&assertion);
         assert!(
             stderr.contains("variables refer to each other in a cycle: a -> b -> a"),
-            "{cases}: {stderr}"
+            "{unchosen}: {stderr}"
         );
         assert!(runs(&tree).is_empty());
     }
@@ -309,17 +315,17 @@ fn a_reference_in_an_unchosen_case_can_form_a_cycle() {
 fn a_skipped_guard_or_unchosen_payload_reading_a_variable_with_no_value_does_not_fail() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[vars]
-empty = "${nope}"
-ok = { cases = [
-  { when = "true", value = "chosen" },
-  { when = "empty", value = "${empty}" },
-] }
-"#,
+        "[vars]
+empty: ${nope}
+ok: {
+  chosen when=true
+  ${empty} when=empty
+}
+",
     );
     assert_eq!(
         line(&list(&tree, &[]), "ok"),
-        "ok    = \"chosen\" (batfiles.toml, case 1)"
+        "ok    = \"chosen\" (batfiles.conf, case 1)"
     );
 }
 
@@ -327,16 +333,19 @@ ok = { cases = [
 fn a_separately_declared_dynamic_variable_runs_even_if_only_an_unchosen_case_reads_it() {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[vars]
-tag = {{ command = {} }}
-pick = {{ cases = [{{ when = "false", value = "${{tag}}" }}, {{ value = "plain" }}] }}
-"#,
+        "[vars]
+tag:  command={}
+pick: {{
+  ${{tag}} when=false
+  plain
+}}
+",
         logged("runs", "tag", "v1")
     ));
     let listing = list(&tree, &[]);
     assert_eq!(
         line(&listing, "pick"),
-        "pick = \"plain\" (batfiles.toml, case 2)"
+        "pick = \"plain\" (batfiles.conf, case 2)"
     );
     assert_eq!(runs(&tree), ["tag"]);
 }
@@ -347,20 +356,23 @@ pick = {{ cases = [{{ when = "false", value = "${{tag}}" }}, {{ value = "plain" 
 fn a_higher_layer_replaces_the_whole_declaration_before_ordering_and_evaluation() {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[vars]
-email = {{ cases = [{{ when = "work", command = {} }}, {{ value = "${{b}}" }}] }}
-b = "${{email}}"
-"#,
+        "[vars]
+email: {{
+  command={} when=work
+  ${{b}}
+}}
+b:     ${{email}}
+",
         logged("runs", "corp", "me@corp.example")
     ));
     let listing = list_with(&tree, &[], &[("BATFILES_VAR_email", "set")]);
     assert_eq!(
         line(&listing, "email"),
-        "email = \"set\" (BATFILES_VAR_*; over batfiles.toml)"
+        "email = \"set\" (BATFILES_VAR_*; over batfiles.conf)"
     );
     assert_eq!(
         line(&listing, "b"),
-        "b     = \"set\" (batfiles.toml, template \"${email}\")"
+        "b     = \"set\" (batfiles.conf, template \"${email}\")"
     );
     assert!(runs(&tree).is_empty());
 }
@@ -368,16 +380,10 @@ b = "${{email}}"
 #[test]
 fn a_leaf_value_overrides_a_remotes_cases_whose_commands_never_run() {
     let origin = remote(&format!(
-        "email = {{ cases = [{{ when = \"true\", command = {} }}] }}\n\n[[actions]]\n\
-         type = \"create-dir\"\ndest = \"~/${{email}}\"",
+        "email: {{\n  command={} when=true\n}}\n\n[actions]\ncreate-dir ~/${{email}}",
         logged("../../runs", "remote", "remote")
     ));
-    let tree = including(
-        &origin,
-        "allow-dynamic-vars = true\n",
-        "email = \"leaf\"",
-        "",
-    );
+    let tree = including(&origin, "allow-dynamic-vars=true", "email: leaf", "");
     let stderr = sync(&tree, &[]);
     assert!(tree.home("leaf").is_dir(), "{stderr}");
     assert!(runs(&tree).is_empty());
@@ -386,13 +392,13 @@ fn a_leaf_value_overrides_a_remotes_cases_whose_commands_never_run() {
 
 // An included remote's permissions
 
-/// A leaf with `leaf_vars`, including the remote `origin`, declared with `fields`, once with
-/// `inclusion` as its further fields.
-fn including(origin: &BareRepo, fields: &str, leaf_vars: &str, inclusion: &str) -> Tree {
+/// A leaf with `leaf_vars`, including the remote `origin`, declared with `attributes`, once with
+/// `inclusion` as the attributes of that.
+fn including(origin: &BareRepo, attributes: &str, leaf_vars: &str, inclusion: &str) -> Tree {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        "[remotes.corp]\ntype = \"git\"\nurl = \"{{origin}}\"\n{fields}\n[vars]\n{leaf_vars}\n\n\
-         [[actions]]\ntype = \"include-remote\"\nremote = \"corp\"\n{inclusion}\n"
+        "[remotes]\ncorp: git \"{{origin}}\" {attributes}\n\n[vars]\n{leaf_vars}\n\n\
+         [actions]\ninclude-remote corp {inclusion}\n"
     ));
     tree.point_at_origin(origin);
     tree
@@ -401,45 +407,39 @@ fn including(origin: &BareRepo, fields: &str, leaf_vars: &str, inclusion: &str) 
 /// A remote whose manifest starts with `[vars]` holding `vars`.
 fn remote(vars: &str) -> BareRepo {
     let origin = BareRepo::new();
-    origin.publish("batfiles.toml", &format!("[vars]\n{vars}\n"), "a remote");
+    origin.publish("batfiles.conf", &format!("[vars]\n{vars}\n"), "a remote");
     origin
 }
 
 #[test]
 fn a_remote_command_case_needs_allow_dynamic_vars_only_when_chosen() {
     let origin = remote(&format!(
-        r#"pick = "value"
-chosen = {{ cases = [
-  {{ when = "pick == 'command'", command = {} }},
-  {{ value = "plain" }},
-] }}
+        r#"pick:   value
+chosen: {{
+  command={} when="pick == 'command'"
+  plain
+}}
 
-[[actions]]
-type = "create-dir"
-dest = "~/chosen-${{vars.chosen}}"
+[actions]
+create-dir ~/chosen-${{vars.chosen}}
 "#,
         logged("../../runs", "remote", "ran"),
     ));
-    for (fields, pick, made, ran) in [
+    for (attributes, pick, made, ran) in [
         ("", "value", "chosen-plain", false),
         ("", "command", "chosen-", false),
-        ("allow-dynamic-vars = true\n", "command", "chosen-ran", true),
+        ("allow-dynamic-vars=true", "command", "chosen-ran", true),
     ] {
-        let tree = including(
-            &origin,
-            fields,
-            "",
-            &format!("vars = {{ pick = \"{pick}\" }}"),
-        );
+        let tree = including(&origin, attributes, "", &format!("vars.pick={pick}"));
         let stderr = sync(&tree, &["-vv"]);
         assert!(tree.home(made).is_dir(), "{pick}: no {made}:\n{stderr}");
         assert_eq!(runs(&tree).len(), usize::from(ran), "{pick}: {stderr}");
         if made == "chosen-" {
             assert_eq!(
                 line(&stderr, "chosen"),
-                "chosen = no value (batfiles.toml of include-remote action 1 of remote `corp`, case 1, command not \
+                "chosen = no value (batfiles.conf of include-remote action 1 of remote `corp`, case 1, command not \
                  run: remote `corp` is not allowed to run dynamic-variable commands; set \
-                 `allow-dynamic-vars = true` on it to run them)"
+                 `allow-dynamic-vars=true` on it to run them)"
             );
         }
     }
@@ -448,19 +448,20 @@ dest = "~/chosen-${{vars.chosen}}"
 #[test]
 fn a_remote_guard_reads_env_as_any_condition_does_and_a_value_only_if_the_leaf_allows_it() {
     let origin = remote(
-        r#"who = { cases = [{ when = "env.BATFILES_TEST_WHO == 'me'", value = "env" }, { value = "other" }] }
-echo = { cases = [{ when = "env.BATFILES_TEST_WHO == 'me'", value = "${env.BATFILES_TEST_WHO}" }] }
+        r#"who: {
+  env when="env.BATFILES_TEST_WHO == 'me'"
+  other
+}
+echo: {
+  ${env.BATFILES_TEST_WHO} when="env.BATFILES_TEST_WHO == 'me'"
+}
 
-[[actions]]
-type = "create-dir"
-dest = "~/who-${vars.who}-${vars.echo}"
+[actions]
+create-dir ~/who-${vars.who}-${vars.echo}
 "#,
     );
-    for (fields, made) in [
-        ("", "who-env-"),
-        ("allow-env-templates = true\n", "who-env-me"),
-    ] {
-        let tree = including(&origin, fields, "", "");
+    for (attributes, made) in [("", "who-env-"), ("allow-env-templates=true", "who-env-me")] {
+        let tree = including(&origin, attributes, "", "");
         let assertion = tree
             .batfiles()
             .args(["sync", "-vv"])
@@ -473,9 +474,9 @@ dest = "~/who-${vars.who}-${vars.echo}"
             let echo = line(&stderr, "echo");
             assert!(
                 echo.starts_with(
-                    "echo = no value (batfiles.toml of include-remote action 1 of remote `corp`, \
+                    "echo = no value (batfiles.conf of include-remote action 1 of remote `corp`, \
                      case 1, template "
-                ) && echo.contains("sets `allow-env-templates = true`"),
+                ) && echo.contains("sets `allow-env-templates=true`"),
                 "{echo}"
             );
         }
@@ -488,7 +489,7 @@ dest = "~/who-${vars.who}-${vars.echo}"
 fn switching_cases_never_serves_another_cases_entry() {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        "[vars]\nemail = {{ cases = [{{ when = \"work\", command = {} }}, {{ command = {} }}] }}\n",
+        "[vars]\nemail: {{\n  command={} when=work\n  command={}\n}}\n",
         logged("runs", "corp", "me@corp.example"),
         logged("runs", "home", "me@home.example"),
     ));
@@ -496,23 +497,23 @@ fn switching_cases_never_serves_another_cases_entry() {
     let home = [("BATFILES_VAR_work", "false")];
     assert_eq!(
         line(&list_with(&tree, &[], &work), "email"),
-        "email = \"me@corp.example\" (batfiles.toml, case 1, command)"
+        "email = \"me@corp.example\" (batfiles.conf, case 1, command)"
     );
     assert_eq!(
         line(&list_with(&tree, &["--no-refresh"], &home), "email"),
-        "email = no value (batfiles.toml, case 2, cached for a different declaration)"
+        "email = no value (batfiles.conf, case 2, cached for a different declaration)"
     );
     assert_eq!(
         line(&list_with(&tree, &[], &home), "email"),
-        "email = \"me@home.example\" (batfiles.toml, case 2, command)"
+        "email = \"me@home.example\" (batfiles.conf, case 2, command)"
     );
     assert_eq!(
         line(&list_with(&tree, &["--no-refresh"], &work), "email"),
-        "email = \"me@corp.example\" (batfiles.toml, case 1, cached just now)"
+        "email = \"me@corp.example\" (batfiles.conf, case 1, cached just now)"
     );
     assert_eq!(
         line(&list_with(&tree, &[], &home), "email"),
-        "email = \"me@home.example\" (batfiles.toml, case 2, cached just now)"
+        "email = \"me@home.example\" (batfiles.conf, case 2, cached just now)"
     );
     assert_eq!(runs(&tree), ["corp", "home"]);
 }
@@ -522,10 +523,10 @@ fn each_case_keeps_its_own_cache_and_capture_settings() {
     let tree = Tree::new();
     tree.write_manifest(&format!(
         r#"[vars]
-probe = {{ cases = [
-  {{ when = "vars.fast == 'yes'", command = {}, cache = "0s" }},
-  {{ command = "echo status >> runs; exit 1", capture = "status", cache = "1h" }},
-] }}
+probe: {{
+  command={} when="vars.fast == 'yes'" cache=0s
+  command="echo status >> runs; exit 1" capture=status cache=1h
+}}
 "#,
         logged("runs", "fast", "v")
     ));
@@ -534,11 +535,11 @@ probe = {{ cases = [
     list_with(&tree, &[], &fast);
     assert_eq!(
         line(&list(&tree, &[]), "probe"),
-        "probe = \"false\" (batfiles.toml, case 2, command)"
+        "probe = \"false\" (batfiles.conf, case 2, command)"
     );
     assert_eq!(
         line(&list(&tree, &[]), "probe"),
-        "probe = \"false\" (batfiles.toml, case 2, cached just now)"
+        "probe = \"false\" (batfiles.conf, case 2, cached just now)"
     );
     assert_eq!(runs(&tree), ["fast", "fast", "status"]);
 }
@@ -549,17 +550,11 @@ fn including_each(origin: &BareRepo, picks: &[&str]) -> Tree {
     let inclusions: String = picks
         .iter()
         .enumerate()
-        .map(|(n, pick)| {
-            format!(
-                "\n[[actions]]\ntype = \"include-remote\"\nremote = \"corp\"\nid = \"i{n}\"\n\
-                 vars = {{ pick = \"{pick}\" }}\n"
-            )
-        })
+        .map(|(n, pick)| format!("i{n}: include-remote corp vars.pick={pick}\n"))
         .collect();
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        "[remotes.corp]\ntype = \"git\"\nurl = \"{{origin}}\"\nallow-dynamic-vars = true\n\n\
-         [vars]\n{inclusions}"
+        "[remotes]\ncorp: git \"{{origin}}\" allow-dynamic-vars=true\n\n[actions]\n{inclusions}"
     ));
     tree.point_at_origin(origin);
     tree
@@ -569,13 +564,13 @@ fn including_each(origin: &BareRepo, picks: &[&str]) -> Tree {
 fn cases_resolving_alike_share_a_capture_in_a_run_only_if_their_caches_agree() {
     let command = logged("../../runs", "mail", "me@corp.example");
     let origin = remote(&format!(
-        r#"pick = "long"
-mail = {{ cases = [
-  {{ when = "pick == 'long'", command = {command}, cache = "1h" }},
-  {{ when = "pick == 'default'", command = {command} }},
-  {{ when = "pick == 'day'", command = {command}, cache = "1d", command-timeout = "5s" }},
-  {{ command = {command}, cache = "0s" }},
-] }}
+        r#"pick: long
+mail: {{
+  command={command} when="pick == 'long'" cache=1h
+  command={command} when="pick == 'default'"
+  command={command} when="pick == 'day'" cache=1d command-timeout=5s
+  command={command} cache=0s
+}}
 "#
     ));
     let tree = including_each(&origin, &["long", "never", "long", "default", "day"]);
@@ -590,11 +585,11 @@ mail = {{ cases = [
 fn cases_resolving_alike_share_a_capture_in_a_run_only_if_their_timeouts_agree() {
     let command = logged("../../runs", "mail", "me@corp.example");
     let origin = remote(&format!(
-        r#"pick = "short"
-mail = {{ cases = [
-  {{ when = "pick == 'short'", command = {command}, cache = "0s", command-timeout = "5s" }},
-  {{ command = {command}, cache = "0s", command-timeout = "10s" }},
-] }}
+        r#"pick: short
+mail: {{
+  command={command} when="pick == 'short'" cache=0s command-timeout=5s
+  command={command} cache=0s command-timeout=10s
+}}
 "#
     ));
     let tree = including_each(&origin, &["short", "long", "long"]);
@@ -610,7 +605,7 @@ fn a_stale_entry_of_the_chosen_case_is_reported_and_refreshing_marks_every_cases
     let tree = Tree::new();
     let command = logged("runs", "corp", "me@corp.example");
     tree.write_manifest(&format!(
-        "[vars]\nemail = {{ cases = [{{ when = \"true\", command = {command} }}] }}\n"
+        "[vars]\nemail: {{\n  command={command} when=true\n}}\n"
     ));
     fs::create_dir_all(tree.path("cache")).expect("the cache root");
     fs::write(
@@ -624,7 +619,7 @@ fn a_stale_entry_of_the_chosen_case_is_reported_and_refreshing_marks_every_cases
     .expect("a cache");
     assert_eq!(
         line(&list(&tree, &["--no-refresh"]), "email"),
-        "email = \"old\" (batfiles.toml, case 1, stale, cached 2d ago)"
+        "email = \"old\" (batfiles.conf, case 1, stale, cached 2d ago)"
     );
     let assertion = tree
         .batfiles()
@@ -639,7 +634,7 @@ fn a_stale_entry_of_the_chosen_case_is_reported_and_refreshing_marks_every_cases
     );
     assert_eq!(
         line(&list(&tree, &[]), "email"),
-        "email = \"me@corp.example\" (batfiles.toml, case 1, command)"
+        "email = \"me@corp.example\" (batfiles.conf, case 1, command)"
     );
     tree.batfiles()
         .args(["vars", "refresh", "email"])
@@ -647,7 +642,7 @@ fn a_stale_entry_of_the_chosen_case_is_reported_and_refreshing_marks_every_cases
         .success();
     assert_eq!(
         line(&list(&tree, &["--no-refresh"]), "email"),
-        "email = \"me@corp.example\" (batfiles.toml, case 1, marked stale, cached just now)"
+        "email = \"me@corp.example\" (batfiles.conf, case 1, marked stale, cached just now)"
     );
     assert_eq!(runs(&tree), ["corp"]);
 }

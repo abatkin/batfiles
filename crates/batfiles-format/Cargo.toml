@@ -12,14 +12,15 @@ publish = false
 # Builds a caller's types from a document.
 serde.workspace = true
 
-# TOML manifest text: its structure, spans, and comments, and its dates, which data refuses by name.
+# TOML in a manifest and in `data.toml`: its structure, spans, and comments, and its dates, which
+# data refuses by name.
 toml_edit.workspace = true
 toml_datetime = { workspace = true, features = ["serde"] }
 
-# Where a value or section of TOML written inside a native manifest ends.
+# Where a value or section of TOML written inside a manifest ends.
 toml_parser = "1"
 
-# Where a native manifest's `${...}` ends, and whether it is an expression.
+# Where a manifest's `${...}` ends, and whether it is an expression.
 simple-expressions.workspace = true
 
 # How many columns written text takes.

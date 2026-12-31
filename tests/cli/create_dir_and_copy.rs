@@ -27,14 +27,7 @@ fn a_create_dir_action_makes_the_directory_and_says_so() {
 #[test]
 fn a_create_dir_action_parses_with_every_field_it_accepts() {
     let tree = Tree::new();
-    tree.write_manifest(
-        r#"[[actions]]
-type = "create-dir"
-id = "plugin-root"
-group = "shell"
-dest = "~/.config"
-"#,
-    );
+    tree.write_manifest("[actions]\nplugin-root: create-dir ~/.config group=shell\n");
 
     tree.batfiles().arg("sync").assert().success();
     assert!(tree.home(".config").is_dir());
@@ -158,15 +151,7 @@ fn a_broken_link_above_a_copy_is_cleared_and_the_removal_reported_first() {
 fn a_copy_action_parses_with_every_field_it_accepts() {
     let tree = Tree::new();
     with_seed(&tree);
-    tree.write_manifest(
-        r#"[[actions]]
-type = "copy"
-id = "gitconfig"
-group = "git"
-source = "seed/gitconfig"
-dest = "~/.gitconfig"
-"#,
-    );
+    tree.write_manifest("[actions]\ngitconfig: copy seed/gitconfig ~/.gitconfig group=git\n");
 
     tree.batfiles().arg("sync").assert().success();
     assert!(tree.home(".gitconfig").is_file());
@@ -338,9 +323,9 @@ fn with_filtered_seed(tree: &Tree) {
     tree.repo_file("seed/private/key", "secret\n");
 }
 
-/// A manifest declaring one action with filter fields appended.
-fn filtered(action: String, filters: &str) -> String {
-    format!("{action}{filters}\n")
+/// The manifest `one_action` with `filters` added to its action.
+fn filtered(one_action: String, filters: &str) -> String {
+    format!("{one_action}  {filters}\n")
 }
 
 #[test]
@@ -349,7 +334,7 @@ fn a_filtered_copy_installs_only_what_is_selected_beneath_its_source() {
     with_filtered_seed(&tree);
     tree.write_manifest(&filtered(
         one_copy("seed", "~/.seed"),
-        r#"exclude = ["private", "**/*.bak"]"#,
+        "exclude=[private, **/*.bak]",
     ));
 
     tree.batfiles().arg("sync").assert().success();
@@ -367,7 +352,7 @@ fn an_include_below_the_root_brings_only_the_directories_that_hold_it() {
     with_filtered_seed(&tree);
     tree.write_manifest(&filtered(
         one_copy("seed", "~/.seed"),
-        r#"include = "scripts/lib""#,
+        "include=scripts/lib",
     ));
 
     tree.batfiles().arg("sync").assert().success();
@@ -383,7 +368,7 @@ fn a_class_in_a_filter_stays_within_one_segment() {
     tree.repo_file("seed/a-b", "flat\n");
     tree.write_manifest(&filtered(
         one_copy("seed", "~/.seed"),
-        r#"include = "a[!x]b""#,
+        r#"include="a[!x]b""#,
     ));
 
     tree.batfiles().arg("sync").assert().success();
@@ -397,7 +382,7 @@ fn a_filtered_copy_of_a_file_is_refused_whatever_its_destination_holds() {
     fs::write(tree.home(".gitconfig"), "mine\n").expect("an occupied destination");
     tree.write_manifest(&filtered(
         one_copy("seed/gitconfig", "~/.gitconfig"),
-        r#"include = "*""#,
+        "include=*",
     ));
 
     let assertion = tree
@@ -420,7 +405,7 @@ fn a_filtered_copy_dir_seeds_only_the_children_with_something_selected() {
     with_filtered_seed(&tree);
     tree.write_manifest(&filtered(
         one_copy_dir("seed", "~/installed", false),
-        "include = [\"gitconfig\", \"scripts/lib\"]",
+        "include=[gitconfig, scripts/lib]",
     ));
 
     let assertion = tree
@@ -447,7 +432,7 @@ fn a_symlink_the_filters_leave_out_is_not_a_copy_error() {
         .expect("a symlink");
     tree.write_manifest(&filtered(
         one_copy_dir("seed", "~/installed", false),
-        r#"exclude = "links""#,
+        "exclude=links",
     ));
 
     tree.batfiles().arg("sync").assert().success();
@@ -463,7 +448,7 @@ fn a_filtered_copy_dir_says_at_verbose_what_matched_nothing() {
     with_filtered_seed(&tree);
     tree.write_manifest(&filtered(
         one_copy_dir("seed", "~/installed", false),
-        r#"exclude = ["private", "*.orig"]"#,
+        "exclude=[private, *.orig]",
     ));
 
     let assertion = tree
@@ -488,7 +473,7 @@ fn a_dry_run_reports_only_what_a_filtered_copy_dir_would_seed() {
     with_filtered_seed(&tree);
     tree.write_manifest(&filtered(
         one_copy_dir("seed", "~/installed", false),
-        r#"exclude = ["private", "scripts"]"#,
+        "exclude=[private, scripts]",
     ));
 
     let assertion = tree
@@ -579,7 +564,7 @@ fn a_copy_whose_destination_is_inside_its_source_is_refused() {
     let tree = Tree::new();
     let repo = seeded_repository_in_the_home(&tree);
     fs::write(
-        repo.join("batfiles.toml"),
+        repo.join("batfiles.conf"),
         one_copy("seed", "~/dotfiles/seed/inner"),
     )
     .expect("a manifest");
@@ -603,7 +588,7 @@ fn a_copy_dir_whose_destination_is_inside_its_source_is_refused() {
     let tree = Tree::new();
     let repo = seeded_repository_in_the_home(&tree);
     fs::write(
-        repo.join("batfiles.toml"),
+        repo.join("batfiles.conf"),
         one_copy_dir("seed", "~/dotfiles/seed/inner", false),
     )
     .expect("a manifest");
@@ -628,7 +613,7 @@ fn a_copy_dir_checks_its_source_before_it_checks_its_destination() {
     let tree = Tree::new();
     let repo = seeded_repository_in_the_home(&tree);
     fs::write(
-        repo.join("batfiles.toml"),
+        repo.join("batfiles.conf"),
         one_copy_dir("seed/a", "~/dotfiles/seed/a/inner", false),
     )
     .expect("a manifest");
@@ -723,12 +708,8 @@ fn a_destination_resolving_into_the_source_is_kept_rather_than_refused() {
     fs::create_dir(repo.join("seed/inner")).expect("somewhere inside the source");
     std::os::unix::fs::symlink(repo.join("seed/inner"), tree.home(".seed")).expect("their link");
     fs::write(
-        repo.join("batfiles.toml"),
-        format!(
-            "{}{}",
-            one_copy("seed", "~/.seed"),
-            one_create_dir("~/later-action-ran")
-        ),
+        repo.join("batfiles.conf"),
+        "[actions]\ncopy seed ~/.seed\ncreate-dir ~/later-action-ran\n",
     )
     .expect("a manifest");
 
@@ -925,21 +906,22 @@ fn the_first_of_two_seeds_naming_one_destination_is_the_one_that_lands() {
 /// before failing.
 #[test]
 fn the_leaf_manifest_declares_its_portable_actions_before_its_symlinks() {
-    // The closing quote is what keeps `symlink` from matching `symlink-dir`,
-    // and `copy` from matching `copy-dir`.
+    // The spaces keep `symlink` from matching `symlink-dir`, and `copy` from matching `copy-dir`.
     const PORTABLE: [&str; 5] = [
-        "type = \"create-dir\"",
-        "type = \"copy\"",
-        "type = \"copy-dir\"",
-        "type = \"template\"",
-        "type = \"edit-config\"",
+        " create-dir ",
+        " copy ",
+        " copy-dir ",
+        " template ",
+        " edit-config ",
     ];
-    const LINKING: [&str; 2] = ["type = \"symlink\"", "type = \"symlink-dir\""];
+    const LINKING: [&str; 2] = [" symlink ", " symlink-dir "];
 
     let manifest = fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/leaf/batfiles.toml"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/leaf/batfiles.conf"),
     )
     .expect("the fixture manifest");
+    let actions = manifest.lines().filter(|line| !line.starts_with('#'));
+    let manifest = actions.collect::<Vec<_>>().join("\n");
     let boundary = LINKING
         .iter()
         .filter_map(|declaration| manifest.find(declaration))

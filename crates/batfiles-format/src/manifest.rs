@@ -1,4 +1,4 @@
-//! Read a native manifest into a [`Document`]: its sections, and what is in each. A clone list is
+//! Read a manifest into a [`Document`]: its sections, and what is in each. A clone list is
 //! read here too, as the records of one section with no header.
 
 mod block;
@@ -13,22 +13,22 @@ use toml_parser::Source;
 use toml_parser::lexer::TokenKind;
 
 use self::text::{KeyPart, Reader};
-use crate::document::{Comments, Content, Document, Entry, Line, List, Table, Value};
-use crate::records::{DATA, ENTRIES, SECTIONS};
+use crate::document::{Comments, Content, Data, Document, Entry, Line, List, Table, Value};
+use crate::lines;
+use crate::records::{self, DATA, ENTRIES, Section};
 use crate::syntax::SyntaxError;
 use crate::toml;
-use crate::write::Format;
 
 pub(crate) use self::quoted::{OPENER, as_template, literal_of_template};
 pub(crate) use self::record::MAX_KEY_PARTS;
 pub(crate) use self::record::kind_at;
-pub(crate) use self::written::{Place, is_expression, is_label, is_template, is_word};
+pub(crate) use self::written::{Place, is_word};
 
 /// The byte order mark a file may start with.
 pub(crate) const BYTE_ORDER_MARK: &str = "\u{feff}";
 
-/// The section whose records are a list. Every other one is a table.
 const ACTIONS: &str = "actions";
+const CANDIDATES: &str = "default-disabled";
 
 pub(crate) fn read(text: &str) -> Result<Document, SyntaxError> {
     check_characters(text)?;
@@ -61,17 +61,6 @@ fn reader(text: &str) -> Reader<'_> {
     reader
 }
 
-/// The first control character of `text` that a manifest cannot hold as it is.
-pub(crate) fn refused_character(text: &str) -> Option<char> {
-    refused_at(text).map(|(_, character)| character)
-}
-
-/// That character, and where it is.
-fn refused_at(text: &str) -> Option<(usize, char)> {
-    let mut characters = text.char_indices();
-    characters.find(|(at, _)| starts_with_refused(&text[*at..]))
-}
-
 /// Whether the first character of `text` is a control character that a manifest cannot hold as it
 /// is.
 pub(crate) fn starts_with_refused(text: &str) -> bool {
@@ -79,9 +68,10 @@ pub(crate) fn starts_with_refused(text: &str) -> bool {
         && !text.starts_with("\r\n")
 }
 
-/// Refuse the control characters that TOML does, so that either format can hold any text.
+/// Refuse the control characters that TOML does.
 fn check_characters(text: &str) -> Result<(), SyntaxError> {
-    let Some((at, character)) = refused_at(text) else {
+    let mut characters = text.char_indices();
+    let Some((at, character)) = characters.find(|(at, _)| starts_with_refused(&text[*at..])) else {
         return Ok(());
     };
     let code = u32::from(character);
@@ -100,7 +90,7 @@ fn other_section(line: &str) -> Option<&str> {
     let name = name.trim();
     let rest = rest.trim();
     let is_header = rest.is_empty() || rest.starts_with('#');
-    (is_header && name != DATA && SECTIONS.contains(&name)).then_some(name)
+    (is_header && name != DATA && records::section(name).is_some()).then_some(name)
 }
 
 impl Reader<'_> {
@@ -113,7 +103,7 @@ impl Reader<'_> {
                 sections.closing = above;
                 return Ok(Document {
                     sections,
-                    format: Format::Native,
+                    is_manifest: true,
                 });
             }
             if self.next() != Some('[') {
@@ -167,7 +157,7 @@ impl Reader<'_> {
                 };
                 return Ok(Document {
                     sections,
-                    format: Format::Native,
+                    is_manifest: false,
                 });
             }
             entries.items.push(self.clone_list_entry(above)?);
@@ -202,7 +192,7 @@ impl Reader<'_> {
         }
         let Some(mut section) = toml::read_part(self.text, span.clone())
             .ok()
-            .and_then(|document| document.sections.entries.into_iter().next())
+            .and_then(|document| document.entries.into_iter().next())
         else {
             return refused(
                 "a section starts with its name in brackets, on a line of its own, such as \
@@ -211,14 +201,14 @@ impl Reader<'_> {
             );
         };
         let name = section.key.as_str();
-        if name == DATA {
-            return Ok(section);
-        }
-        if !SECTIONS.contains(&name) {
+        let Some(kind) = records::section(name) else {
             return refused(format!(
                 "there is no `{name}` section: a manifest has `[{}]`",
-                SECTIONS.join("]`, `[")
+                records::section_names().collect::<Vec<_>>().join("]`, `[")
             ));
+        };
+        if matches!(kind, Section::Data) {
+            return Ok(section);
         }
         let inner = match &section.value.content {
             Content::Table(table) => table.entries.first().map(|entry| entry.key.as_str()),
@@ -231,7 +221,8 @@ impl Reader<'_> {
                 example(name, inner)
             ));
         }
-        if name == ACTIONS {
+        section.value.comments.beside = lines::comment(self.line());
+        if matches!(kind, Section::List(_)) {
             section.value.content = Content::List(List::default());
         }
         Ok(section)
@@ -250,9 +241,7 @@ impl Reader<'_> {
         let (parts, _) = reader.key()?;
         let first = parts.into_iter().next()?;
         let is_quoted = self.text[first.span].starts_with(['"', '\'']);
-        SECTIONS
-            .contains(&first.name.as_str())
-            .then_some((first.name, is_quoted))
+        records::section(&first.name).map(|_| (first.name, is_quoted))
     }
 
     /// The section that the header at `at`, the start of a line within `[data]`, starts or was
@@ -312,8 +301,8 @@ impl Reader<'_> {
         self.end_line();
         let part = above_at..self.at;
         let document = toml::read_part(self.text, part.clone())?;
-        let mut data = None;
-        for entry in document.sections.entries {
+        let mut section = None;
+        for entry in document.entries {
             if entry.key != DATA {
                 return Err(SyntaxError::new(
                     entry.key_span.unwrap_or_default(),
@@ -324,9 +313,35 @@ impl Reader<'_> {
                     ),
                 ));
             }
-            data = Some(entry);
+            section = Some(entry);
         }
-        data.ok_or_else(|| SyntaxError::new(part, "this holds no data"))
+        match section {
+            Some(Entry {
+                key,
+                value:
+                    Value {
+                        content: Content::Table(table),
+                        span,
+                        ..
+                    },
+                key_span,
+            }) => Ok(Entry {
+                key,
+                value: Value {
+                    content: Content::Data(Data {
+                        table,
+                        text: self.text[part].to_owned(),
+                    }),
+                    comments: Comments::default(),
+                    span,
+                },
+                key_span,
+            }),
+            _ => Err(SyntaxError::new(
+                part,
+                "data is a table, so its header is `[data]` or, for a table in it, `[data.x]`",
+            )),
+        }
     }
 
     /// What is wrong with the line here, which no section comes before.
@@ -380,7 +395,7 @@ impl Reader<'_> {
     }
 }
 
-/// How the native format writes a record of `section`, called `name` if it has one.
+/// How a manifest writes a record of `section`, called `name` if it has one.
 fn example(section: &str, name: Option<&str>) -> String {
     let named = |rest: &str| format!("`{}: {rest}`", name.unwrap_or("name"));
     match section {

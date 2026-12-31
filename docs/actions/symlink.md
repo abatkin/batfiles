@@ -2,12 +2,9 @@
 
 Declares one symlink, from a path in the repository to a destination.
 
-```toml
-[[actions]]
-type = "symlink"
-id = "zshrc"
-source = "shell/zshrc"
-dest = "~/.zshrc"
+```conf
+[actions]
+zshrc: symlink shell/zshrc ~/.zshrc
 ```
 
 | Field    | Type   | Required | Description                                                        |

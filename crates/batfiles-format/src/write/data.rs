@@ -1,26 +1,21 @@
-//! Write `[data]`, which is the same plain TOML in either format. Its text is kept, except for
-//! what only a TOML manifest can write before its first header.
+//! Write plain TOML values, and `[data]`, whose text is kept.
 
 use toml_parser::Source;
 use toml_parser::lexer::TokenKind;
 
-use super::canonical::{dotted, lift_first, paragraphs_before, settle};
-use super::layout::{Item, ListNode, Node};
-use super::toml::Statements;
-use super::{MAX_BRACKETS, MAX_TOML_KEY_PARTS, Output, WriteError, notes, quote, unspaced};
-use crate::document::{Content, Data, Table, Value};
-use crate::lines::line_around;
-use crate::native::{BYTE_ORDER_MARK, OPENER, as_template};
+use super::dotted::dotted;
+use super::layout::{Item, Node};
+use super::{MAX_BRACKETS, MAX_TOML_KEY_PARTS, WriteError, quote};
+use crate::document::{Content, Data, Value};
+use crate::manifest::{OPENER, as_template};
 use crate::path::FieldPath;
-use crate::records::DATA;
-use crate::toml;
 
 /// What a string of plain TOML values means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Strings {
     /// Its text and nothing more, as in all data.
     Plain,
-    /// In double quotes, text in which `${` is escaped, as in a native `edit-config` block.
+    /// In double quotes, text in which `${` is escaped, as in an `edit-config` block.
     Escaped,
 }
 
@@ -59,11 +54,7 @@ fn node(value: &Value, strings: Strings, is_dotted: bool) -> Node {
         Content::Boolean(boolean) => boolean.to_string(),
         Content::Datetime(datetime) => datetime.to_string(),
         Content::List(list) => {
-            return Node::List(ListNode {
-                items: list.items.iter().map(item).collect(),
-                closing: list.closing.clone(),
-                is_block: false,
-            });
+            return Node::List(list.items.iter().map(item).collect(), list.closing.clone());
         }
         Content::Table(table) | Content::Data(Data { table, .. }) => {
             let mut fields = Vec::new();
@@ -90,127 +81,28 @@ fn string(text: &str, strings: Strings) -> String {
     }
 }
 
-/// Write the section that `value` holds, which starts with a header.
-pub(super) fn section(
-    output: &mut Output,
-    value: &Value,
-    data: &Data,
-    width: usize,
-) -> Result<(), WriteError> {
-    output.blank();
-    output.lines(unspaced(&value.comments.above), 0);
-    let text = data.text.trim_start_matches(BYTE_ORDER_MARK);
-    let (first, headed) = text.split_at(first_header(text));
-    let rest = match toml::read_data(first) {
-        Ok(first) if first.sections.get(DATA).is_some() => {
-            fields(output, first.sections, !headed.is_empty(), width)?;
-            headed
-        }
-        _ => text,
-    };
-    output.text.push_str(&tidy(rest));
-    Ok(())
-}
-
-/// Write the data of `sections`, which has no header, under one.
-fn fields(
-    output: &mut Output,
-    mut sections: Table,
-    goes_on: bool,
-    width: usize,
-) -> Result<(), WriteError> {
-    let Some(data) = sections.get_mut(DATA) else {
-        return Ok(());
-    };
-    let comments = std::mem::take(&mut data.comments);
-    let mut above = comments.above;
-    let Content::Table(table) = &mut data.content else {
-        return Ok(());
-    };
-    for entry in &mut table.entries {
-        settle(&mut entry.value);
-        lift_first(&mut entry.value);
-    }
-    if let Some(first) = table.entries.first_mut() {
-        above.extend(paragraphs_before(&mut first.value.comments.above));
-    }
-    output.lines(unspaced(&above), 0);
-    output.line(0, &format!("[{DATA}]"), comments.beside.as_deref());
-    let path = FieldPath::default().key(DATA);
-    let statements = Statements {
-        width,
-        path: &path,
-        // A header below can add to a table that has dotted keys, and not to an inline one.
-        is_dotted: goes_on,
-    };
-    statements.write_all(output, &table.entries)?;
-    // These are read as what is above the next header.
-    let closing = [notes(&table.closing), notes(&sections.closing)].concat();
-    if !closing.is_empty() {
-        output.blank();
-        output.lines(&closing, 0);
-    }
-    Ok(())
-}
-
-/// Where the line with the first header of `text` starts, or its end if it has none.
-fn first_header(text: &str) -> usize {
-    let mut depth = 0_usize;
-    let mut starts_line = true;
-    for token in Source::new(text).lex() {
-        let kind = token.kind();
-        match kind {
-            TokenKind::LeftSquareBracket if starts_line && depth == 0 => {
-                return line_around(text, token.span().start()).0;
-            }
-            TokenKind::LeftSquareBracket | TokenKind::LeftCurlyBracket => depth += 1,
-            TokenKind::RightSquareBracket | TokenKind::RightCurlyBracket => {
-                depth = depth.saturating_sub(1);
-            }
-            _ => {}
-        }
-        starts_line = kind == TokenKind::Newline || starts_line && kind == TokenKind::Whitespace;
-    }
-    text.len()
-}
-
-/// `text`, which starts with a header or with what is above one, with its lines ended alike, and
-/// each header at the left margin with no quotes around the section's name, as the native format
-/// needs them. The comments above the first header are at the margin too, since an indented one
-/// would belong to the native record before it.
-fn tidy(text: &str) -> String {
+/// The text of `[data]`, which starts with its first header or with what is above that, with its
+/// lines ended alike and each header at the left margin. The comments above the first header are at
+/// the margin too, since an indented one would belong to the record before it.
+pub(super) fn tidy(text: &str) -> String {
     let mut written = String::new();
     let mut depth = 0_usize;
     let mut starts_line = true;
-    let mut is_name = false;
     let mut has_header = false;
     for token in Source::new(text).lex() {
         let kind = token.kind();
         let raw = &text[token.span().start()..token.span().end()];
         let is_header = kind == TokenKind::LeftSquareBracket && starts_line && depth == 0;
-        if is_header || kind == TokenKind::Comment && !has_header {
-            // Any indentation is on this line alone.
+        let is_above = kind == TokenKind::Comment && !has_header;
+        if is_header || is_above || kind == TokenKind::Newline {
             written.truncate(written.trim_end_matches([' ', '\t']).len());
         }
-        if is_header {
-            is_name = true;
-            has_header = true;
-        }
-        match kind {
-            TokenKind::Newline => {
-                written.truncate(written.trim_end_matches([' ', '\t']).len());
-                written.push('\n');
-            }
-            TokenKind::Comment => written.push_str(raw.trim_end()),
-            TokenKind::LeftSquareBracket | TokenKind::Whitespace if is_name => {
-                written.push_str(raw.trim());
-            }
-            _ if is_name => {
-                written.push_str(DATA);
-                is_name = false;
-            }
-            _ => written.push_str(raw),
-        }
+        has_header |= is_header;
+        written.push_str(match kind {
+            TokenKind::Newline => "\n",
+            TokenKind::Comment => raw.trim_end(),
+            _ => raw,
+        });
         match kind {
             TokenKind::LeftSquareBracket | TokenKind::LeftCurlyBracket => depth += 1,
             TokenKind::RightSquareBracket | TokenKind::RightCurlyBracket => {
@@ -223,8 +115,6 @@ fn tidy(text: &str) -> String {
     let start = written.len() - written.trim_start().len();
     written.replace_range(..start, "");
     written.truncate(written.trim_end().len());
-    if !written.is_empty() {
-        written.push('\n');
-    }
+    written.push('\n');
     written
 }

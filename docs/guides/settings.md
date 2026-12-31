@@ -17,14 +17,14 @@ are complete working versions of the ones below.
 
 ## Write the list once
 
-Add this at the top of `batfiles.toml`, before any `[[actions]]`:
+Add this to `batfiles.conf`:
 
-```toml
-[vars.MODEL_PROFILE]
-cases = [
-  { when = "facts.arch == 'aarch64'", value = "worst" },
-  { value = "best" },
-]
+```conf
+[vars]
+MODEL_PROFILE: {
+  worst when="facts.arch == 'aarch64'"
+  best
+}
 
 [data.models]
 best = ["model-a", "model-b", "model-c"]
@@ -33,7 +33,7 @@ worst = ["model-d"]
 
 [Data](../variables.md#data) holds lists and tables, where a variable holds one
 string. The variable picks a list, by processor unless you
-[choose another](#choose-another-list). Data is literal: `"${MODEL_PROFILE}"`
+[choose another](#choose-another-list). Data is literal: `${MODEL_PROFILE}`
 written in it stays that text.
 
 ## Use it in both files
@@ -47,30 +47,20 @@ model.${i} = ${model}
 {% endfor %}
 ```
 
-Then add the two actions:
+Then add the two actions, under `[actions]`:
 
-```toml
-[[actions]]
-type = "template"
-id = "agent-models"
-source = "agent/models.conf.tmpl"
-dest = "~/.config/coding-agents-demo/models.conf"
-trigger = "always"
-
-[[actions]]
-type = "edit-config"
-id = "agent-settings"
-dest = "~/.config/coding-agents-demo/settings.json"
-
-[[actions.values]]
-path = ["provider", "availableModels"]
-expression = "data.models[MODEL_PROFILE]"
+```conf
+[actions]
+agent-models:   template    agent/models.conf.tmpl ~/.config/coding-agents-demo/models.conf trigger=always
+agent-settings: edit-config ~/.config/coding-agents-demo/settings.json {
+  provider.availableModels = ${data.models[MODEL_PROFILE]}
+}
 ```
 
 [`template`](../actions/template.md) owns the whole file. It would normally
-write it once and then leave it to you; `trigger = "always"` keeps it current
+write it once and then leave it to you; `trigger=always` keeps it current
 instead. [`edit-config`](../actions/edit-config.md) owns only the value at
-`path`, and keeps it current by default. Both read the same expression, and the
+`provider.availableModels`, and keeps it current by default. Both read the same expression, and the
 second assigns it as a list, not as text.
 
 ## Preview and apply
@@ -95,7 +85,7 @@ would render .../models.conf from .../agent/models.conf.tmpl
 edit-config agent-settings
 would back up .../settings.json to .../settings.json.batfiles-backup-20261225T182354Z
 would edit .../settings.json
-would assign ["provider", "availableModels"]
+would assign provider.availableModels
 ```
 
 It names the setting but never shows a value or the generated text, since either
@@ -121,7 +111,7 @@ changes one line of them:
 The second finds both files correct. It prints nothing, writes neither, and
 makes no backup.
 
-From now on, change the list in `batfiles.toml` and sync. A program that must
+From now on, change the list in `batfiles.conf` and sync. A program that must
 reload can [follow both actions](../triggers.md#after-targets) with a `run`
 action, as the sample does.
 

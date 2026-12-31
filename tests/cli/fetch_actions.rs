@@ -49,14 +49,10 @@ fn fetching(server: &Server) -> Tree {
 
 /// A tree whose manifest declares one `fetch-archive` and nothing else, for the
 /// archives that are about what extraction refuses.
-fn one_archive(server: &Server, extra: &str) -> Tree {
+fn one_archive(server: &Server, attributes: &str) -> Tree {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "fetch-archive"
-source = "{}/tool.tar.gz"
-dest = "~/.local/tool"
-{extra}"#,
+        "[actions]\nfetch-archive {}/tool.tar.gz ~/.local/tool {attributes}\n",
         server.address()
     ));
     tree
@@ -174,13 +170,7 @@ fn a_digest_that_does_not_match_installs_nothing() {
 fn a_transfer_that_stops_early_installs_nothing() {
     let address = server_that_hangs_up("half a file\n", 4096);
     let tree = Tree::new();
-    tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "fetch-file"
-source = "{address}/a"
-dest = "~/.vimrc"
-"#
-    ));
+    tree.write_manifest(&format!("[actions]\nfetch-file {address}/a ~/.vimrc\n"));
 
     let assertion = tree.batfiles().arg("sync").assert().failure();
 
@@ -222,11 +212,7 @@ fn an_answer_that_is_not_a_whole_file_installs_nothing() {
         let server = Server::new(&[("/pathogen.vim", reply)]);
         let tree = Tree::new();
         tree.write_manifest(&format!(
-            r#"[[actions]]
-type = "fetch-file"
-source = "{}/pathogen.vim"
-dest = "~/.vimrc"
-"#,
+            "[actions]\nfetch-file {}/pathogen.vim ~/.vimrc\n",
             server.address()
         ));
 
@@ -305,12 +291,7 @@ fn a_fetched_file_declared_executable_arrives_executable() {
     let server = Server::new(&[("/tool", Reply::Body("#!/bin/sh\necho tool\n"))]);
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "fetch-file"
-source = "{}/tool"
-dest = "~/bin/tool"
-executable = true
-"#,
+        "[actions]\nfetch-file {}/tool ~/bin/tool executable=true\n",
         server.address()
     ));
 
@@ -326,13 +307,7 @@ executable = true
 #[test]
 fn a_source_that_is_not_a_url_is_refused_before_anything_runs() {
     let tree = Tree::new();
-    tree.write_manifest(
-        r#"[[actions]]
-type = "fetch-file"
-source = "files/ackrc"
-dest = "~/.ackrc"
-"#,
-    );
+    tree.write_manifest("[actions]\nfetch-file files/ackrc ~/.ackrc\n");
 
     let assertion = tree.batfiles().arg("sync").assert().failure();
 
@@ -351,18 +326,10 @@ fn a_file_url_fetches_a_file_on_this_machine() {
     fs::write(published.join("starship.toml"), STARSHIP).expect("the published file");
     fs::write(published.join("fzf.tar.gz"), tarball(FZF)).expect("the published archive");
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "fetch-file"
-source = "{}"
-sha256 = "{STARSHIP_SHA256}"
-dest = "~/.config/starship.toml"
-
-[[actions]]
-type = "fetch-archive"
-source = "{}"
-dest = "~/.local/fzf"
-archive-root = "*"
-"#,
+        "[actions]
+fetch-file    {} ~/.config/starship.toml sha256={STARSHIP_SHA256}
+fetch-archive {} ~/.local/fzf archive-root=*
+",
         file_url(&published.join("starship.toml")),
         file_url(&published.join("fzf.tar.gz")),
     ));
@@ -387,11 +354,7 @@ fn a_file_url_naming_nothing_fails_naming_the_path() {
     let tree = Tree::new();
     let missing = tree.path("nowhere/pathogen.vim");
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "fetch-file"
-source = "{}"
-dest = "~/.vim/autoload/pathogen.vim"
-"#,
+        "[actions]\nfetch-file {} ~/.vim/autoload/pathogen.vim\n",
         file_url(&missing)
     ));
 
@@ -412,13 +375,7 @@ dest = "~/.vim/autoload/pathogen.vim"
 #[test]
 fn a_file_url_naming_another_host_is_refused_as_the_manifest_is_read() {
     let tree = Tree::new();
-    tree.write_manifest(
-        r#"[[actions]]
-type = "fetch-file"
-source = "file://fileserver/share/hosts"
-dest = "~/.hosts"
-"#,
-    );
+    tree.write_manifest("[actions]\nfetch-file file://fileserver/share/hosts ~/.hosts\n");
 
     let assertion = tree.batfiles().arg("sync").assert().failure();
 
@@ -432,14 +389,7 @@ dest = "~/.hosts"
 #[test]
 fn a_digest_that_is_not_one_is_refused_before_anything_is_fetched() {
     let tree = Tree::new();
-    tree.write_manifest(
-        r#"[[actions]]
-type = "fetch-file"
-source = "https://e.example/a"
-sha256 = "abc123"
-dest = "~/.a"
-"#,
-    );
+    tree.write_manifest("[actions]\nfetch-file https://e.example/a ~/.a sha256=abc123\n");
 
     let assertion = tree.batfiles().arg("sync").assert().failure();
 
@@ -450,22 +400,13 @@ dest = "~/.a"
     );
 }
 
-/// Reject archive-specific fields on `fetch-file` actions.
+/// Reject archive-specific attributes on `fetch-file` actions.
 #[test]
 fn the_archive_fields_are_not_fields_of_a_plain_download() {
     let tree = Tree::new();
-    for field in [
-        "archive-root = \"*\"",
-        "include = [\"bin/*\"]",
-        "extract = true",
-    ] {
+    for field in ["archive-root=*", "include=[bin/*]", "extract=true"] {
         tree.write_manifest(&format!(
-            r#"[[actions]]
-type = "fetch-file"
-source = "https://e.example/a.tar.gz"
-dest = "~/.local/tool"
-{field}
-"#,
+            "[actions]\nfetch-file https://e.example/a.tar.gz ~/.local/tool {field}\n"
         ));
 
         tree.batfiles().arg("sync").assert().failure();
@@ -535,12 +476,7 @@ fn an_xz_or_zstd_tarball_is_unpacked() {
         let server = Server::new(&[(path, Reply::Bytes(compressed_tarball(members, stream)))]);
         let tree = Tree::new();
         tree.write_manifest(&format!(
-            r#"[[actions]]
-type = "fetch-archive"
-source = "{}{path}"
-dest = "~/.local/tool"
-archive-root = "*"
-"#,
+            "[actions]\nfetch-archive {}{path} ~/.local/tool archive-root=*\n",
             server.address()
         ));
 
@@ -568,7 +504,7 @@ fn entries_written_with_a_leading_dot_slash_are_unpacked_as_though_they_were_not
         Member::Directory("./tool-1.0/bin", 0o755),
         Member::File("./tool-1.0/bin/tool", 0o755, "run\n"),
     ]);
-    let tree = one_archive(&server, "archive-root = \"*\"\n");
+    let tree = one_archive(&server, "archive-root=*");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -637,7 +573,7 @@ fn a_named_root_selects_what_is_under_it_and_leaves_the_rest() {
         Member::Directory("tool-1.0/bin", 0o755),
         Member::File("tool-1.0/bin/tool", 0o755, "run\n"),
     ]);
-    let tree = one_archive(&server, "archive-root = \"tool-1.0/bin\"\n");
+    let tree = one_archive(&server, "archive-root=tool-1.0/bin");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -665,7 +601,7 @@ fn filters_match_what_is_left_once_the_root_is_stripped() {
     let server = serving(RELEASE);
     let tree = one_archive(
         &server,
-        "archive-root = \"*\"\ninclude = [\"bin\", \"lib\"]\nexclude = \"**/*.bak\"\n",
+        "archive-root=* include=[bin, lib] exclude=**/*.bak",
     );
 
     tree.batfiles().arg("sync").assert().success();
@@ -684,7 +620,7 @@ fn a_directory_entry_holding_what_is_selected_keeps_its_own_mode() {
     use std::os::unix::fs::PermissionsExt;
 
     let server = serving(RELEASE);
-    let tree = one_archive(&server, "archive-root = \"*\"\ninclude = \"bin/tool\"\n");
+    let tree = one_archive(&server, "archive-root=* include=bin/tool");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -699,7 +635,7 @@ fn a_directory_entry_holding_what_is_selected_keeps_its_own_mode() {
 #[test]
 fn filters_that_leave_nothing_install_nothing() {
     let server = serving(RELEASE);
-    let tree = one_archive(&server, "archive-root = \"*\"\ninclude = \"share\"\n");
+    let tree = one_archive(&server, "archive-root=* include=share");
 
     let assertion = tree
         .batfiles()
@@ -721,7 +657,7 @@ fn a_hard_link_to_an_entry_the_filters_leave_out_installs_nothing() {
         Member::File("lib/core", 0o644, "core\n"),
         Member::Hardlink("bin/core", "lib/core"),
     ]);
-    let tree = one_archive(&server, "include = \"bin\"\n");
+    let tree = one_archive(&server, "include=bin");
 
     let assertion = tree
         .batfiles()
@@ -746,7 +682,7 @@ fn a_hard_link_to_an_entry_the_filters_keep_is_installed() {
         Member::Hardlink("lib/alias", "lib/core"),
         Member::File("doc/core.md", 0o644, "# core\n"),
     ]);
-    let tree = one_archive(&server, "exclude = \"doc\"\n");
+    let tree = one_archive(&server, "exclude=doc");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -763,7 +699,7 @@ fn an_entry_a_filter_leaves_out_must_still_have_a_safe_path() {
         Member::File("bin/tool", 0o755, "run\n"),
         Member::File("../escape", 0o644, "x\n"),
     ]);
-    let tree = one_archive(&server, "include = \"bin\"\n");
+    let tree = one_archive(&server, "include=bin");
 
     let assertion = tree.batfiles().arg("sync").assert().failure();
 
@@ -783,10 +719,7 @@ fn executable_marks_the_files_it_matches_whatever_their_recorded_modes() {
     use std::os::unix::fs::PermissionsExt;
 
     let server = serving(RELEASE);
-    let tree = one_archive(
-        &server,
-        "archive-root = \"*\"\nexecutable = [\"lib\", \"*.md\"]\n",
-    );
+    let tree = one_archive(&server, "archive-root=* executable=[lib, *.md]");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -808,10 +741,7 @@ fn executable_marks_the_files_it_matches_whatever_their_recorded_modes() {
 #[test]
 fn an_executable_pattern_that_marked_no_file_is_said_at_verbose() {
     let server = serving(RELEASE);
-    let tree = one_archive(
-        &server,
-        "archive-root = \"*\"\nexecutable = [\"bin\", \"share\"]\n",
-    );
+    let tree = one_archive(&server, "archive-root=* executable=[bin, share]");
 
     let assertion = tree
         .batfiles()
@@ -833,10 +763,7 @@ fn an_executable_pattern_that_marked_no_file_is_said_at_verbose() {
 #[test]
 fn an_archive_filter_that_matched_nothing_is_said_at_verbose() {
     let server = serving(RELEASE);
-    let tree = one_archive(
-        &server,
-        "archive-root = \"*\"\nexclude = [\"README.md\", \"*.txt\"]\n",
-    );
+    let tree = one_archive(&server, "archive-root=* exclude=[README.md, *.txt]");
 
     let assertion = tree
         .batfiles()
@@ -943,11 +870,7 @@ fn an_entry_reached_through_the_archives_own_symlink_installs_nothing() {
     ]);
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "fetch-archive"
-source = "{}/tool.tar.gz"
-dest = "~/.local/tool"
-"#,
+        "[actions]\nfetch-archive {}/tool.tar.gz ~/.local/tool\n",
         server.address()
     ));
     // Create the outside directory so an unsafe write succeeds instead of failing for a missing
@@ -1022,7 +945,7 @@ fn a_hardlink_to_another_entry_is_installed() {
         Member::File("tool-1.0/bin/tool", 0o755, "run\n"),
         Member::Hardlink("tool-1.0/bin/also-tool", "tool-1.0/bin/tool"),
     ]);
-    let tree = one_archive(&server, "archive-root = \"*\"\n");
+    let tree = one_archive(&server, "archive-root=*");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -1087,7 +1010,7 @@ fn an_archive_with_no_single_top_level_directory_is_refused() {
         Member::File("tool-1.0/bin/tool", 0o755, "run\n"),
         Member::File("docs/README.md", 0o644, "# tool\n"),
     ]);
-    let tree = one_archive(&server, "archive-root = \"*\"\n");
+    let tree = one_archive(&server, "archive-root=*");
 
     let assertion = tree.batfiles().arg("sync").assert().failure();
     let said = stderr_of(&assertion);
@@ -1102,7 +1025,7 @@ fn an_archive_with_no_single_top_level_directory_is_refused() {
 #[test]
 fn a_named_root_that_matches_nothing_is_refused() {
     let server = serving(&[Member::File("tool-2.0/bin/tool", 0o755, "run\n")]);
-    let tree = one_archive(&server, "archive-root = \"tool-1.0\"\n");
+    let tree = one_archive(&server, "archive-root=tool-1.0");
 
     let assertion = tree.batfiles().arg("sync").assert().failure();
 
@@ -1122,7 +1045,7 @@ fn an_archive_whose_digest_does_not_match_is_never_unpacked() {
     let tree = one_archive(
         &server,
         // The empty-body digest cannot match this archive.
-        "sha256 = \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n",
+        "sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 
     let assertion = tree.batfiles().arg("sync").assert().failure();
@@ -1141,14 +1064,11 @@ fn an_archive_whose_digest_does_not_match_is_never_unpacked() {
 #[test]
 fn an_archive_root_that_names_nothing_inside_is_refused_before_anything_is_fetched() {
     let tree = Tree::new();
-    for root in ["/tool", "../tool", ""] {
+    for root in ["/tool", "../tool", "''"] {
         tree.write_manifest(&format!(
-            r#"[[actions]]
-type = "fetch-archive"
-source = "https://e.example/a.tar.gz"
-dest = "~/.local/tool"
-archive-root = "{root}"
-"#,
+            "[actions]
+fetch-archive https://e.example/a.tar.gz ~/.local/tool archive-root={root}
+",
         ));
 
         let assertion = tree.batfiles().arg("sync").assert().failure();
@@ -1204,7 +1124,7 @@ fn the_destination_carries_the_mode_of_the_directory_that_was_stripped() {
         Member::Directory("tool-1.0", 0o755),
         Member::File("tool-1.0/tool", 0o755, "run\n"),
     ]);
-    let tree = one_archive(&server, "archive-root = \"*\"\n");
+    let tree = one_archive(&server, "archive-root=*");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -1245,7 +1165,7 @@ fn a_destination_no_entry_describes_is_still_published_readable() {
 #[test]
 fn an_archive_root_is_matched_however_it_is_spelled() {
     let server = serving(&[Member::File("tool-1.0/bin/tool", 0o755, "run\n")]);
-    let tree = one_archive(&server, "archive-root = \"./tool-1.0\"\n");
+    let tree = one_archive(&server, "archive-root=./tool-1.0");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -1260,12 +1180,9 @@ fn an_archive_root_is_matched_however_it_is_spelled() {
 fn an_archive_root_that_climbs_is_refused_before_anything_is_fetched() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[[actions]]
-type = "fetch-archive"
-source = "https://e.example/a.tar.gz"
-dest = "~/.local/tool"
-archive-root = "releases/../tool"
-"#,
+        "[actions]
+fetch-archive https://e.example/a.tar.gz ~/.local/tool archive-root=releases/../tool
+",
     );
 
     let assertion = tree.batfiles().arg("sync").assert().failure();

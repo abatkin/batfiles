@@ -3,16 +3,12 @@
 Declares one text file, rendered from a template in the repository to a
 destination where nothing is, or kept current there.
 
-```toml
+```conf
 [data]
 models = ["model-a", "model-b"]
 
-[[actions]]
-type = "template"
-id = "agent-models"
-source = "agent/models.tmpl"
-dest = "~/.config/agent/models.conf"
-trigger = "always"
+[actions]
+agent-models: template agent/models.tmpl ~/.config/agent/models.conf trigger=always
 ```
 
 With this in `agent/models.tmpl`, the file lists every model:
@@ -27,8 +23,8 @@ model.${i} = ${model}
 |----------|--------|:--------:|-------------------------------------------------------------------|
 | `source` | repository path |   yes    | The template file, within this repository or a remote it names. |
 | `dest`   | [template string](../variables.md#templates) |   yes    | Where the file goes, exactly. Never empty; `~` is the home.     |
-| `mode`   | string | no | The file's permissions: four octal digits in quotes, from `"0000"` through `"0777"`. See [permissions](#permissions). |
-| `trigger` | [trigger](../triggers.md#triggers) | no | When the destination is checked. Defaults to `"missing"`, which seeds only a vacant one. |
+| `mode`   | string | no | The file's permissions: four octal digits, from `0000` through `0777`. See [permissions](#permissions). |
+| `trigger` | [trigger](../triggers.md#triggers) | no | When the destination is checked. Defaults to `missing`, which seeds only a vacant one. |
 
 The [template file](../variables.md#template-files) must be a regular file,
 reached directly or through a symlink, and hold UTF-8 text. The shared
@@ -44,7 +40,7 @@ reached directly or through a symlink, and hold UTF-8 text. The shared
 | Due, and the destination is kept: by `missing`, or by `--no-overwrite` | The source must be a readable regular file. Its text is not read, so an error in it goes unreported. |
 | Due, and the destination is vacant or may be replaced | The whole file is rendered in memory and compared with the destination before anything is created or moved. |
 
-An omitted `trigger` suits a file you edit after it is installed; `"always"`
+An omitted `trigger` suits a file you edit after it is installed; `always`
 suits one you never edit. A render that fails changes nothing.
 
 A [dry run](../cmdline.md#dry-run-behavior) renders and compares too, so it
@@ -55,8 +51,8 @@ questions or errors.
 
 ## Permissions
 
-`mode` is applied exactly, whatever the umask: `"0600"` for a file holding a
-secret, `"0755"` for a script. Without it, a new file gets the permissions the
+`mode` is applied exactly, whatever the umask: `0600` for a file holding a
+secret, `0755` for a script. Without it, a new file gets the permissions the
 umask gives one, which usually let every user on the machine read it, and a
 replaced file keeps its own, apart from any setuid, setgid, or sticky bit. A
 symlink that is replaced counts as a new file. The template's own permissions
@@ -64,7 +60,7 @@ are never used.
 
 A destination with different permissions from `mode` differs, even if its text
 matches, and is [replaced](../safety.md#refreshing-seeds). One that is kept
-keeps its permissions too. If the owner cannot read the file, as with `"0200"`,
+keeps its permissions too. If the owner cannot read the file, as with `0200`,
 comparisons that need to read its contents can fail.
 
 `mode` is checked but has no effect on Windows.

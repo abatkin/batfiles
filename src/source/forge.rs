@@ -76,7 +76,7 @@ pub(crate) struct Page {
 
 impl Client {
     /// A client for `repository`, `OWNER/REPO`, on `forge`. A forge with
-    /// `credentials = "git"` asks Git's helpers now, without prompting; without an answer, its
+    /// `credentials=git` asks Git's helpers now, without prompting; without an answer, its
     /// requests are anonymous.
     pub fn new(forge: &Forge, repository: &str) -> Self {
         let credential = match forge.credentials {

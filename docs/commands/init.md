@@ -22,7 +22,7 @@ before anything is created.
 
 Before writing, `init` refuses:
 
-- Anything already named `batfiles.conf` or `batfiles.toml`.
+- Anything already named `batfiles.conf`.
 - The invoking user's OS home directory, regardless of `--home-dir`. An
   undeterminable home does not fail this check.
 - A layout path of the wrong filesystem kind. Symlinks are classified by their
@@ -36,10 +36,9 @@ any layout already created remains.
 
 ## Adding the stubs to a repository
 
-`init --stubs` requires a [manifest](../repoformat.md#repository-layout) of
-either format in the current directory, as a file, and refuses a directory with
-both. It writes only missing stubs, creates no other layout, and runs no Git. It
-cannot be combined with `--no-git-init`. Existing stubs follow the rules above;
+`init --stubs` requires a [manifest](../repoformat.md#repository-layout) in the
+current directory, as a file. It writes only missing stubs, creates no other
+layout, and runs no Git. It cannot be combined with `--no-git-init`. Existing stubs follow the rules above;
 a wrong node kind refuses the command before writing. Output names the stubs
 created, or reports that all were already present.
 

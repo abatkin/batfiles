@@ -5,8 +5,6 @@
 use std::fmt;
 
 use serde::Deserialize;
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{self, Deserializer, MapAccess, Visitor};
 use thiserror::Error;
 
 use crate::manifest::item::{ItemId, ItemIdError};
@@ -15,12 +13,12 @@ use crate::manifest::item::{ItemId, ItemIdError};
 /// repository path and ordinary anywhere else in one.
 pub(crate) const REMOTE_PREFIX: char = '@';
 
-/// A path in the declaring repository or a named remote. Accept a local string, `@remote/path`,
-/// or `{ remote = "id", path = "..." }`.
+/// A path in the declaring repository, or in a named remote as `@remote/path`.
 ///
 /// Remote IDs are validated during parsing; path rules and remote declarations are checked by
 /// the manifest.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
 pub(crate) struct RepoPath {
     /// The remote whose materialization the path is read from, or `None` for
     /// the repository that declared it.
@@ -45,18 +43,18 @@ impl RepoPath {
     pub fn path(&self) -> &str {
         &self.path
     }
+}
 
-    /// Read the string spelling, which is a remote reference when it starts with
-    /// `@` and a path in the declaring repository otherwise.
-    fn parse(value: &str) -> Result<Self, RepoPathError> {
-        let Some(reference) = value.strip_prefix(REMOTE_PREFIX) else {
-            return Ok(Self::local(value.to_owned()));
+impl TryFrom<String> for RepoPath {
+    type Error = RepoPathError;
+
+    fn try_from(written: String) -> Result<Self, Self::Error> {
+        let Some(reference) = written.strip_prefix(REMOTE_PREFIX) else {
+            return Ok(Self::local(written));
         };
         let (id, path) = reference.split_once('/').unwrap_or((reference, ""));
         if id.is_empty() {
-            return Err(RepoPathError::RemoteUnnamed {
-                candidate: value.to_owned(),
-            });
+            return Err(RepoPathError::RemoteUnnamed { candidate: written });
         }
         Ok(Self {
             remote: Some(ItemId::try_from(id.to_owned())?),
@@ -65,7 +63,7 @@ impl RepoPath {
     }
 }
 
-/// One spelling for a diagnostic to quote, whichever of the three was written.
+/// The path as a manifest writes it.
 impl fmt::Display for RepoPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.remote {
@@ -87,73 +85,20 @@ pub(crate) enum RepoPathError {
     RemoteId(#[from] ItemIdError),
 }
 
-/// Read a string or a closed table, preserving field-specific parse errors.
-impl<'de> Deserialize<'de> for RepoPath {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_any(RepoPathVisitor)
-    }
-}
-
-/// The table spelling of a [`RepoPath`], which always names a remote.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RemotePath {
-    remote: ItemId,
-    /// Omitted, the remote's entire materialization.
-    #[serde(default)]
-    path: String,
-}
-
-struct RepoPathVisitor;
-
-impl<'de> Visitor<'de> for RepoPathVisitor {
-    type Value = RepoPath;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a repository path, `@remote/path`, or a table with `remote` and `path`")
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        RepoPath::parse(value).map_err(E::custom)
-    }
-
-    fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        let RemotePath { remote, path } = RemotePath::deserialize(MapAccessDeserializer::new(map))?;
-        Ok(RepoPath {
-            remote: Some(remote),
-            path,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[derive(Debug, Deserialize)]
-    struct Record {
-        source: RepoPath,
+    fn read(written: &str) -> Result<RepoPath, RepoPathError> {
+        RepoPath::try_from(written.to_owned())
     }
 
-    fn read(document: &str) -> Result<RepoPath, toml::de::Error> {
-        toml::from_str::<Record>(document).map(|record| record.source)
+    fn parsed(written: &str) -> RepoPath {
+        read(written).unwrap_or_else(|error| panic!("{error}"))
     }
 
-    fn parsed(document: &str) -> RepoPath {
-        read(document).unwrap_or_else(|error| panic!("{error}"))
-    }
-
-    fn refused(document: &str) -> String {
-        read(document)
+    fn refused(written: &str) -> String {
+        read(written)
             .expect_err("expected the path to be refused")
             .to_string()
     }
@@ -163,88 +108,34 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_string_is_a_path_in_the_declaring_repository() {
-        let source = parsed("source = \"files/zshrc\"\n");
-        assert_eq!(source.remote(), None);
-        assert_eq!(source.path(), "files/zshrc");
-    }
-
-    #[test]
-    fn both_remote_spellings_read_as_the_same_two_parts() {
-        let shorthand = parsed("source = \"@core/files/zshrc\"\n");
-        let structured = parsed("source = { remote = \"core\", path = \"files/zshrc\" }\n");
-        assert_eq!(shorthand, structured);
-        assert_eq!(shorthand.remote(), Some(&remote("core")));
-        assert_eq!(shorthand.path(), "files/zshrc");
-        assert_eq!(
-            parsed("[source]\nremote = \"core\"\npath = \"files/zshrc\"\n"),
-            structured
-        );
-    }
-
-    #[test]
     fn only_a_leading_at_sign_names_a_remote() {
-        let source = parsed("source = \"files/@work/zshrc\"\n");
-        assert_eq!(source.remote(), None);
-        assert_eq!(source.path(), "files/@work/zshrc");
-    }
-
-    #[test]
-    fn a_reference_may_name_a_remote_and_no_path() {
-        // Manifest validation decides whether an empty remote path can name the whole
-        // materialization.
-        let source = parsed("source = \"@core\"\n");
-        assert_eq!(source.remote(), Some(&remote("core")));
-        assert_eq!(source.path(), "");
+        for (written, named, path) in [
+            ("files/zshrc", None, "files/zshrc"),
+            ("files/@work/zshrc", None, "files/@work/zshrc"),
+            ("@core/files/zshrc", Some("core"), "files/zshrc"),
+            // Manifest validation decides whether an empty remote path can name the whole
+            // materialization.
+            ("@core", Some("core"), ""),
+        ] {
+            let source = parsed(written);
+            assert_eq!(source.remote(), named.map(remote).as_ref(), "{written}");
+            assert_eq!(source.path(), path);
+            assert_eq!(source.to_string(), written);
+        }
     }
 
     #[test]
     fn a_reference_naming_no_remote_is_refused() {
         for candidate in ["@", "@/files/zshrc"] {
-            let message = refused(&format!("source = \"{candidate}\"\n"));
+            let message = refused(candidate);
             assert!(message.contains("names no remote"), "{message}");
         }
     }
 
     #[test]
     fn a_remote_is_named_by_an_id() {
-        let message = refused("source = \"@core.old/files/zshrc\"\n");
+        let message = refused("@core.old/files/zshrc");
         assert!(message.contains("`core.old`"), "{message}");
         assert!(message.contains("not a valid ID"), "{message}");
-        let structured = refused("source = { remote = \"core.old\", path = \"a\" }\n");
-        assert!(structured.contains("not a valid ID"), "{structured}");
-    }
-
-    #[test]
-    fn the_structured_spelling_is_closed_and_needs_a_remote() {
-        let unknown = refused("source = { remote = \"core\", path = \"a\", ref = \"main\" }\n");
-        assert!(unknown.contains("unknown field `ref`"), "{unknown}");
-        let missing = refused("source = { path = \"files/zshrc\" }\n");
-        assert!(missing.contains("missing field `remote`"), "{missing}");
-        assert_eq!(
-            parsed("source = { remote = \"core\" }\n"),
-            parsed("source = \"@core\"\n")
-        );
-    }
-
-    #[test]
-    fn a_value_that_is_neither_spelling_says_what_one_looks_like() {
-        let message = refused("source = 3\n");
-        assert!(message.contains("`@remote/path`"), "{message}");
-    }
-
-    #[test]
-    fn a_path_is_quoted_the_way_the_shorthand_spells_it() {
-        for (document, written) in [
-            ("source = \"files/zshrc\"\n", "files/zshrc"),
-            ("source = \"@core/files/zshrc\"\n", "@core/files/zshrc"),
-            (
-                "source = { remote = \"core\", path = \"files/zshrc\" }\n",
-                "@core/files/zshrc",
-            ),
-            ("source = \"@core\"\n", "@core"),
-        ] {
-            assert_eq!(parsed(document).to_string(), written);
-        }
     }
 }

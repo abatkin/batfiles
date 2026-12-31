@@ -1,12 +1,11 @@
-//! The Unix permissions a manifest gives a file, as `mode = "0755"` writes them.
+//! The Unix permissions a manifest gives a file, as `mode=0755` writes them.
 
 use std::fmt;
 
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer};
 
-/// Permission bits from `0000` through `0777`, written as four octal digits in quotes. A number
-/// is refused: TOML would read an unquoted `755` as decimal.
+/// Permission bits from `0000` through `0777`, written as four octal digits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FileMode(u32);
 
@@ -33,7 +32,7 @@ impl<'de> Deserialize<'de> for FileMode {
             type Value = FileMode;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("four octal digits in quotes, from `\"0000\"` through `\"0777\"`")
+                f.write_str("four octal digits, from `0000` through `0777`")
             }
 
             fn visit_str<E: de::Error>(self, written: &str) -> Result<FileMode, E> {

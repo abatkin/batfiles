@@ -8,34 +8,20 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::support::*;
 
-/// A `copy` of `source` to `~/<id>`, with `trigger` written as TOML.
+/// A `copy` record of `source` to `~/<id>`, with `trigger` as its last attribute.
 fn copy(id: &str, source: &str, trigger: &str) -> String {
-    format!(
-        "{}id = \"{id}\"\ngroup = \"files\"\ntrigger = {trigger}\n\n",
-        one_copy(source, &format!("~/{id}"))
-    )
+    format!("{id}: copy {source} ~/{id} group=files {trigger}\n")
 }
 
-/// A `copy-dir` of `seed` into `~/seeds`, with the ID `seeds` and `trigger` written as TOML.
+/// A `copy-dir` record of `seed` into `~/seeds`, with the ID `seeds`.
 fn copy_dir(trigger: &str) -> String {
-    format!(
-        "{}id = \"seeds\"\ntrigger = {trigger}\n\n",
-        one_copy_dir("seed", "~/seeds", false)
-    )
+    format!("seeds: copy-dir seed ~/seeds dot-prefix=false {trigger}\n")
 }
 
-/// A `fetch-file` of `/<path>` from `server` to `~/<id>`, with `trigger` written as TOML.
+/// A `fetch-file` record of `/<path>` from `server` to `~/<id>`.
 fn fetch(id: &str, server: &Server, path: &str, trigger: &str) -> String {
     format!(
-        r#"[[actions]]
-type = "fetch-file"
-id = "{id}"
-group = "files"
-source = "{}/{path}"
-dest = "~/{id}"
-trigger = {trigger}
-
-"#,
+        "{id}: fetch-file {}/{path} ~/{id} group=files {trigger}\n",
         server.address()
     )
 }
@@ -44,9 +30,14 @@ fn serving_tool() -> Server {
     Server::new(&[("/tool", Reply::Body("tool\n"))])
 }
 
-fn leaf(manifest: &str) -> Tree {
+/// A manifest whose `[actions]` section holds `records`.
+fn actions(records: &str) -> String {
+    format!("[actions]\n{records}")
+}
+
+fn leaf(records: &str) -> Tree {
     let tree = Tree::new();
-    tree.write_manifest(manifest);
+    tree.write_manifest(&actions(records));
     tree
 }
 
@@ -78,22 +69,19 @@ fn changed_in(tree: &Tree, address: &str) -> Option<i64> {
         .and_then(toml::Value::as_integer)
 }
 
-/// Every trigger but `missing`, as TOML, for a manifest declaring an earlier action `first`.
+/// Every trigger but `missing`, as an attribute, for a manifest declaring an earlier action `first`.
 const SCHEDULES: [&str; 5] = [
-    r#""always""#,
-    r#""bootstrap""#,
-    r#""once""#,
-    r#"{ every = "24h" }"#,
-    r#"{ after = "first" }"#,
+    "trigger=always",
+    "trigger=bootstrap",
+    "trigger=once",
+    "trigger.every=24h",
+    "trigger.after=first",
 ];
 
 #[test]
 fn a_missing_trigger_seeds_vacant_destinations_and_keeps_an_edited_one() {
-    for trigger in ["", "trigger = \"missing\"\n"] {
-        let tree = leaf(&format!(
-            "{}id = \"rc\"\ngroup = \"files\"\n{trigger}",
-            one_copy("rc", "~/rc")
-        ));
+    for trigger in ["", "trigger=missing"] {
+        let tree = leaf(&copy("rc", "rc", trigger));
         tree.repo_file("rc", "theirs\n");
         ok(&tree, &["sync"]);
         fs::write(tree.home("rc"), "mine\n").expect("the user's edit");
@@ -130,16 +118,10 @@ fn an_always_trigger_checks_every_file_action_on_every_sync() {
         ),
     ]);
     let tree = leaf(&format!(
-        r#"{}{}{}[[actions]]
-type = "fetch-archive"
-id = "tree"
-source = "{}/tool.tar.gz"
-dest = "~/tree"
-trigger = "always"
-"#,
-        copy("rc", "rc", r#""always""#),
-        copy_dir(r#""always""#),
-        fetch("tool", &server, "tool", r#""always""#),
+        "{}{}{}tree: fetch-archive {}/tool.tar.gz ~/tree trigger=always\n",
+        copy("rc", "rc", "trigger=always"),
+        copy_dir("trigger=always"),
+        fetch("tool", &server, "tool", "trigger=always"),
         server.address()
     ));
     tree.repo_file("rc", "rc\n");
@@ -193,7 +175,7 @@ fn a_matching_tree_with_a_read_only_directory_is_checked_on_every_sync() {
     let set_mode = |path: &std::path::Path, mode| {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("a mode");
     };
-    let tree = leaf(&copy("tree", "tree", r#""always""#));
+    let tree = leaf(&copy("tree", "tree", "trigger=always"));
     tree.repo_file("tree/locked/inner/file", "x\n");
     let locked = tree.path("repo/tree/locked");
     set_mode(&locked.join("inner"), 0o500);
@@ -231,13 +213,7 @@ fn a_link_differing_only_in_a_trailing_slash_does_not_satisfy_once() {
         ])),
     )]);
     let tree = leaf(&format!(
-        r#"[[actions]]
-type = "fetch-archive"
-id = "tree"
-source = "{}/tool.tar.gz"
-dest = "~/tree"
-trigger = "once"
-"#,
+        "tree: fetch-archive {}/tool.tar.gz ~/tree trigger=once\n",
         server.address()
     ));
     ok(&tree, &["sync"]);
@@ -254,7 +230,7 @@ trigger = "once"
 
 #[test]
 fn a_bootstrap_trigger_checks_only_in_a_bootstrap() {
-    let tree = leaf(&copy("rc", "rc", r#""bootstrap""#));
+    let tree = leaf(&copy("rc", "rc", "trigger=bootstrap"));
     tree.repo_file("rc", "theirs\n");
     let stderr = ok(&tree, &["sync", "-v"]);
     assert!(!tree.home("rc").exists());
@@ -268,8 +244,8 @@ fn a_bootstrap_trigger_checks_only_in_a_bootstrap() {
     let origin = BareRepo::new();
     origin.publish("rc", "theirs\n", "a source");
     origin.publish(
-        "batfiles.toml",
-        &copy("rc", "rc", r#""bootstrap""#),
+        "batfiles.conf",
+        &actions(&copy("rc", "rc", "trigger=bootstrap")),
         "a manifest",
     );
     let fresh = Tree::roots();
@@ -282,8 +258,8 @@ fn a_once_seed_stays_deleted_where_a_missing_one_returns() {
     let server = serving_tool();
     let tree = leaf(&format!(
         "{}{}",
-        fetch("once", &server, "tool", r#""once""#),
-        copy("missing", "rc", r#""missing""#),
+        fetch("once", &server, "tool", "trigger=once"),
+        copy("missing", "rc", "trigger=missing"),
     ));
     tree.repo_file("rc", "rc\n");
     ok(&tree, &["sync"]);
@@ -302,7 +278,7 @@ fn a_once_seed_stays_deleted_where_a_missing_one_returns() {
 
 #[test]
 fn a_match_already_in_place_satisfies_once_without_a_change() {
-    let tree = leaf(&copy("rc", "rc", r#""once""#));
+    let tree = leaf(&copy("rc", "rc", "trigger=once"));
     let source = tree.repo_file("rc", "same\n");
     fs::copy(&source, tree.home("rc")).expect("a file already in place");
     ok(&tree, &["sync"]);
@@ -311,22 +287,14 @@ fn a_match_already_in_place_satisfies_once_without_a_change() {
     assert!(backups_of(&tree.home("rc")).is_empty());
 
     // Neither a local edit nor a new source, even one under a changed declaration, matters now.
-    tree.write_manifest(&copy("rc", "other", r#""once""#));
+    tree.write_manifest(&actions(&copy("rc", "other", "trigger=once")));
     ok(&tree, &["sync"]);
     assert_eq!(read(&tree, "rc"), "same\n");
 }
 
 #[test]
 fn an_action_that_is_not_due_evaluates_no_field_and_reads_no_source() {
-    let tree = leaf(
-        r#"[[actions]]
-type = "copy"
-id = "rc"
-source = "absent"
-dest = "~/${missing}"
-trigger = "once"
-"#,
-    );
+    let tree = leaf("rc: copy absent ~/${missing} trigger=once\n");
     fails(&tree, &["sync"]);
     assert!(!runs_toml(&tree).exists(), "a failure records nothing");
     write_runs(&tree, &succeeded(&["rc"], Timestamp::now()));
@@ -336,7 +304,7 @@ trigger = "once"
 #[test]
 fn an_every_trigger_checks_when_its_last_success_is_old_enough() {
     let server = serving_tool();
-    let tree = leaf(&fetch("tool", &server, "tool", r#"{ every = "24h" }"#));
+    let tree = leaf(&fetch("tool", &server, "tool", "trigger.every=24h"));
     let hours_ago = |hours| Timestamp::now() - SignedDuration::from_hours(hours);
 
     write_runs(&tree, &succeeded(&["tool"], hours_ago(3)));
@@ -366,7 +334,7 @@ fn an_every_trigger_checks_when_its_last_success_is_old_enough() {
 #[test]
 fn a_failed_fetch_is_tried_again() {
     let server = Server::new(&[]);
-    let tree = leaf(&fetch("tool", &server, "tool", r#""once""#));
+    let tree = leaf(&fetch("tool", &server, "tool", "trigger=once"));
     fails(&tree, &["sync"]);
     fails(&tree, &["sync"]);
     assert_eq!(server.requests(), 2);
@@ -378,9 +346,9 @@ fn a_failed_fetch_is_tried_again() {
 fn a_chain(server: &Server) -> Tree {
     let tree = leaf(&format!(
         "{}{}{}",
-        copy("first", "first", r#""always""#),
-        copy("middle", "middle", r#"{ after = "first" }"#),
-        fetch("last", server, "tool", r#"{ after = ["middle"] }"#),
+        copy("first", "first", "trigger=always"),
+        copy("middle", "middle", "trigger.after=first"),
+        fetch("last", server, "tool", "trigger.after=[middle]"),
     ));
     tree.repo_file("first", "one\n");
     tree.repo_file("middle", "one\n");
@@ -454,7 +422,7 @@ fn a_follower_catches_up_on_a_change_it_was_skipped_for() {
 fn an_edited_download(server: &Server, trigger: &str) -> Tree {
     let tree = leaf(&format!(
         "{}{}",
-        one_create_dir("~/first") + "id = \"first\"\n\n",
+        "first: create-dir ~/first\n",
         fetch("tool", server, "tool", trigger)
     ));
     fs::create_dir(tree.home("first")).expect("a directory");
@@ -471,12 +439,12 @@ fn commands_and_refresh_content_override_each_trigger_as_documented() {
     let apply_action: &[&str] = &["apply-action", "--id", "tool"];
     // Whether each command checks an occupied destination: without the option, and with it.
     let mut cases = vec![
-        (r#""missing""#, sync, false, true),
-        (r#""missing""#, apply_group, false, true),
-        (r#""missing""#, apply_action, false, true),
+        ("trigger=missing", sync, false, true),
+        ("trigger=missing", apply_group, false, true),
+        ("trigger=missing", apply_action, false, true),
     ];
     for trigger in SCHEDULES {
-        let always = trigger == r#""always""#;
+        let always = trigger == "trigger=always";
         cases.push((trigger, sync, always, always));
         cases.push((trigger, apply_group, always, always));
         cases.push((trigger, apply_action, true, true));
@@ -502,11 +470,7 @@ fn commands_and_refresh_content_override_each_trigger_as_documented() {
 #[test]
 fn a_forced_check_records_its_success() {
     let server = serving_tool();
-    for trigger in [
-        r#""once""#,
-        r#"{ every = "24h" }"#,
-        r#"{ after = "first" }"#,
-    ] {
+    for trigger in ["trigger=once", "trigger.every=24h", "trigger.after=first"] {
         let tree = an_edited_download(&server, trigger);
         let apply =
             |extra: &[&str]| ok(&tree, &[&["apply-action", "--id", "tool"], extra].concat());
@@ -532,10 +496,10 @@ fn a_dry_run_fetches_nothing_and_leaves_the_history_alone() {
 
         let stderr = ok(&tree, &["sync", "--dry-run", "-v"]);
         let expected = match trigger {
-            r#""always""# => "would refresh ",
-            r#""bootstrap""# => "not run: not a bootstrap run",
-            r#""once""# => "not run: already ran",
-            r#"{ every = "24h" }"# => "not run: ran ",
+            "trigger=always" => "would refresh ",
+            "trigger=bootstrap" => "not run: not a bootstrap run",
+            "trigger=once" => "not run: already ran",
+            "trigger.every=24h" => "not run: ran ",
             _ => "fetch-file tool (group files): would run if `first` changes",
         };
         assert!(stderr.contains(expected), "{trigger}\n{stderr}");
@@ -550,7 +514,7 @@ fn a_dry_run_fetches_nothing_and_leaves_the_history_alone() {
 
 #[test]
 fn a_dry_run_of_a_due_action_records_no_success() {
-    let tree = leaf(&copy("rc", "rc", r#""once""#));
+    let tree = leaf(&copy("rc", "rc", "trigger=once"));
     tree.repo_file("rc", "rc\n");
     let stderr = ok(&tree, &["sync", "--dry-run"]);
     assert!(stderr.contains("would copy "), "{stderr}");
@@ -562,7 +526,7 @@ fn a_dry_run_of_a_due_action_records_no_success() {
 #[test]
 fn a_skipped_conflict_is_neither_a_success_nor_a_change() {
     let server = serving_tool();
-    let tree = leaf(&fetch("tool", &server, "tool", r#""once""#));
+    let tree = leaf(&fetch("tool", &server, "tool", "trigger=once"));
     fs::write(tree.home("tool"), "mine\n").expect("the user's file");
 
     ok(&tree, &["sync", "--no-overwrite"]);
@@ -585,10 +549,7 @@ fn a_skipped_conflict_is_neither_a_success_nor_a_change() {
 
 #[test]
 fn a_skipped_parent_directory_leaves_a_once_action_due() {
-    let tree = leaf(&format!(
-        "{}id = \"rc\"\ntrigger = \"once\"\n",
-        one_copy("rc", "~/dir/rc")
-    ));
+    let tree = leaf("rc: copy rc ~/dir/rc trigger=once\n");
     tree.repo_file("rc", "rc\n");
     fs::write(tree.home("dir"), "in the way\n").expect("a file where a directory goes");
     ok(&tree, &["sync", "--no-overwrite"]);
@@ -603,8 +564,8 @@ fn a_partial_copy_dir_is_a_change_and_stays_due_until_every_child_is_settled() {
     let server = serving_tool();
     let tree = leaf(&format!(
         "{}{}",
-        copy_dir(r#""once""#),
-        fetch("follower", &server, "tool", r#"{ after = "seeds" }"#)
+        copy_dir("trigger=once"),
+        fetch("follower", &server, "tool", "trigger.after=seeds")
     ));
     tree.repo_file("seed/edited", "theirs\n");
     tree.repo_file("seed/vacant", "theirs\n");
@@ -638,7 +599,7 @@ fn a_partial_copy_dir_is_a_change_and_stays_due_until_every_child_is_settled() {
 
 #[test]
 fn a_copy_dir_that_only_creates_or_skips_its_container_says_so() {
-    let tree = leaf(&copy_dir(r#""once""#));
+    let tree = leaf(&copy_dir("trigger=once"));
     fs::create_dir(tree.path("repo/seed")).expect("an empty source");
     fs::write(tree.home("seeds"), "in the way\n").expect("a file where the container goes");
     ok(&tree, &["sync", "--no-overwrite"]);
@@ -656,19 +617,13 @@ fn including(inclusion: &str) -> (BareRepo, Tree) {
     let origin = BareRepo::new();
     origin.publish("rc", "theirs\n", "a source");
     origin.publish(
-        "batfiles.toml",
-        &copy("rc", "rc", r#""once""#),
+        "batfiles.conf",
+        &actions(&copy("rc", "rc", "trigger=once")),
         "a manifest",
     );
-    let tree = leaf(&format!(
-        r#"[remotes.corporate]
-type = "git"
-url = "{{origin}}"
-
-[[actions]]
-type = "include-remote"
-remote = "corporate"
-{inclusion}"#
+    let tree = Tree::new();
+    tree.write_manifest(&format!(
+        "[remotes]\ncorporate: git \"{{origin}}\"\n\n[actions]\n{inclusion}\n"
     ));
     tree.point_at_origin(&origin);
     (origin, tree)
@@ -677,7 +632,7 @@ remote = "corporate"
 #[test]
 fn a_contributed_action_keeps_state_under_its_qualified_address() {
     // Without `allow-commands`, which only a contributed `run` action needs.
-    let (_origin, tree) = including("id = \"corp\"\n");
+    let (_origin, tree) = including("corp: include-remote corporate");
     ok(&tree, &["sync"]);
     assert!(has_succeeded(&tree, "corp.rc"));
     assert_eq!(changed_in(&tree, "corp"), Some(1));
@@ -691,7 +646,7 @@ fn a_contributed_action_keeps_state_under_its_qualified_address() {
 
 #[test]
 fn a_stateful_action_from_an_unnamed_inclusion_is_refused() {
-    let (_origin, tree) = including("");
+    let (_origin, tree) = including("include-remote corporate");
     let stderr = fails(&tree, &["sync"]);
     assert!(
         stderr.contains("needs an `id` on include-remote action 1 of remote `corporate`"),
@@ -702,41 +657,41 @@ fn a_stateful_action_from_an_unnamed_inclusion_is_refused() {
 
 #[test]
 fn load_errors() {
-    for (manifest, expected) in [
+    for (records, expected) in [
         (
-            format!("{}trigger = \"once\"\n", one_copy("a", "~/a")),
-            "a `once` trigger records when the action last succeeded",
+            "copy a ~/a trigger=once\n".to_string(),
+            "its `once` trigger records when the action last succeeded",
         ),
         (
-            format!(
-                "{}trigger = {{ every = \"1h\" }}\n",
-                one_copy_dir("a", "~/a", false)
-            ),
-            "a `every` trigger records when the action last succeeded",
+            "copy-dir a ~/a dot-prefix=false trigger.every=1h\n".to_string(),
+            "its `every` trigger records when the action last succeeded",
         ),
         (
-            copy("a", "a", r#"{ after = "nothing" }"#),
+            copy("a", "a", "trigger.after=nothing"),
             "`after` names `nothing`, which no action in this manifest declares",
         ),
         (
-            copy("a", "a", r#"{ after = "a" }"#),
+            copy("a", "a", "trigger.after=a"),
             "`after` names `a`, the action itself",
         ),
         (
-            copy("a", "a", r#"{ after = "b" }"#) + &copy("b", "b", r#""missing""#),
+            copy("a", "a", "trigger.after=b") + &copy("b", "b", "trigger=missing"),
             "`after` names `b`, which is action 2",
         ),
         (
-            copy("a", "a", r#"{ after = "@nowhere" }"#),
+            copy("a", "a", "trigger.after=@nowhere"),
             "`after` names `@nowhere`, which this manifest does not declare",
         ),
-        (copy("a", "a", r#""daily""#), "`daily` is not a trigger"),
         (
-            format!("{}trigger = \"always\"\n", one_create_dir("~/a")),
-            "unknown field `trigger`",
+            copy("a", "a", "trigger=daily"),
+            "`trigger` must be one of `trigger=always`",
+        ),
+        (
+            "create-dir ~/a trigger=always\n".to_string(),
+            "unknown attribute `trigger`",
         ),
     ] {
-        let stderr = rejected(&manifest);
-        assert!(stderr.contains(expected), "{manifest}\n{stderr}");
+        let stderr = rejected(&actions(&records));
+        assert!(stderr.contains(expected), "{records}\n{stderr}");
     }
 }

@@ -54,7 +54,8 @@ impl fmt::Display for ItemId {
 }
 
 /// Whether an item is an action or a group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum ItemKind {
     Action,
     Group,

@@ -6,10 +6,10 @@ use std::fs;
 use super::support::{ForgeAsset, ForgeRelease, ForgeServer, Member, tarball};
 use super::support::{Tree, backup_of, runs_toml, snapshot, stderr_of, stdout_of};
 
-/// The document's TOML examples, in order. Tests select them by position, so a guide gaining or
+/// The document's example manifests, in order. Tests select them by position, so a guide gaining or
 /// losing an example fails here until its test is reviewed.
-fn toml_blocks(document: &str, expected: usize) -> Vec<&str> {
-    blocks(document, "toml", expected)
+fn manifests(document: &str, expected: usize) -> Vec<&str> {
+    blocks(document, "conf", expected)
 }
 
 /// The document's examples in `language`, in order.
@@ -30,8 +30,9 @@ fn blocks<'a>(document: &'a str, language: &str, expected: usize) -> Vec<&'a str
 #[test]
 fn the_first_repository_tutorial_previews_installs_keeps_and_refreshes() {
     let guide = include_str!("../../docs/getting-started.md");
-    let initial = toml_blocks(guide, 1)[0];
-    let manifests = blocks(guide, "text", 2);
+    let initial = blocks(guide, "toml", 1)[0];
+    let manifest = manifests(guide, 1)[0];
+    let link = blocks(guide, "text", 1)[0];
     let tree = Tree::roots();
     fs::create_dir(tree.path("repo")).expect("a new tutorial checkout");
     tree.batfiles()
@@ -46,7 +47,7 @@ fn the_first_repository_tutorial_previews_installs_keeps_and_refreshes() {
         .assert()
         .success();
     tree.repo_file("files/editor.toml", initial);
-    tree.write_manifest(manifests[0]);
+    tree.write_manifest(manifest);
     let dest = tree.home(".config/batfiles-demo/editor.toml");
 
     let preview = tree
@@ -81,7 +82,7 @@ fn the_first_repository_tutorial_previews_installs_keeps_and_refreshes() {
         initial
     );
 
-    tree.write_manifest(&manifests.concat());
+    tree.write_manifest(&format!("{manifest}{link}"));
     tree.repo_file("files/zshrc", "# mine\n");
     #[cfg(unix)]
     {
@@ -95,7 +96,7 @@ fn the_first_repository_tutorial_previews_installs_keeps_and_refreshes() {
 
 #[test]
 fn the_machine_guide_selects_work_and_adopts_bootstrap_choices() {
-    let guide = toml_blocks(include_str!("../../docs/guides/machines.md"), 6);
+    let guide = manifests(include_str!("../../docs/guides/machines.md"), 6);
     let tree = Tree::new();
     tree.write_manifest(&format!("{}\n{}", guide[0], guide[1]));
     tree.batfiles().arg("sync").assert().success();
@@ -140,7 +141,7 @@ fn the_machine_guide_selects_work_and_adopts_bootstrap_choices() {
 
 #[test]
 fn the_machine_guide_chooses_an_email_by_case_and_stops_when_work_is_undeclared() {
-    let guide = toml_blocks(include_str!("../../docs/guides/machines.md"), 6);
+    let guide = manifests(include_str!("../../docs/guides/machines.md"), 6);
     let tree = Tree::new();
     let git_config = tree.path("gitconfig");
     fs::write(&git_config, "[user]\n\temail = work@example.com\n").expect("a Git config");
@@ -170,18 +171,19 @@ fn the_machine_guide_chooses_an_email_by_case_and_stops_when_work_is_undeclared(
     };
     let list = || batfiles(&["vars", "list"]);
 
-    tree.write_manifest(&format!("{}\n{}", guide[0], guide[5]));
+    let email = guide[5].strip_prefix("[vars]\n").expect("one section");
+    tree.write_manifest(&format!("{}{email}", guide[0]));
     let listing = list();
     assert!(
-        listing.contains("email = \"me@example.org\" (batfiles.toml, case 3)\n"),
+        listing.contains("email = \"me@example.org\" (batfiles.conf, case 3)\n"),
         "{listing}"
     );
     batfiles(&["vars", "set", "work", "true"]);
     let listing = list();
     let expected = if cfg!(target_os = "macos") {
-        "email = \"corp@example.com\" (batfiles.toml, case 1, command)\n"
+        "email = \"corp@example.com\" (batfiles.conf, case 1, command)\n"
     } else {
-        "email = \"work@example.com\" (batfiles.toml, case 2, command)\n"
+        "email = \"work@example.com\" (batfiles.conf, case 2, command)\n"
     };
     assert!(listing.contains(expected), "{listing}");
 
@@ -190,7 +192,7 @@ fn the_machine_guide_chooses_an_email_by_case_and_stops_when_work_is_undeclared(
     let listing = list();
     assert!(
         listing.contains(
-            "email = no value (batfiles.toml, case 1 when cannot be evaluated: `work` is not \
+            "email = no value (batfiles.conf, case 1 when cannot be evaluated: `work` is not \
              declared)\n"
         ),
         "{listing}"
@@ -199,7 +201,7 @@ fn the_machine_guide_chooses_an_email_by_case_and_stops_when_work_is_undeclared(
 
 /// Seed, synchronized copy, private file, download, per-machine download, checkout, and a command.
 fn content_guide() -> [&'static str; 7] {
-    toml_blocks(include_str!("../../docs/guides/content.md"), 7)
+    manifests(include_str!("../../docs/guides/content.md"), 7)
         .try_into()
         .expect("the content guide's examples")
 }
@@ -225,8 +227,8 @@ fn the_content_guide_examples_preview_without_network_access() {
 fn the_content_guide_says_what_each_trigger_does_to_a_local_change() {
     let [seed, synchronized, ..] = content_guide();
     let (source, edit) = ("theme = \"dark\"\n", "theme = \"mine\"\n");
-    let once = format!("{seed}trigger = \"once\"\n");
-    let every = format!("{seed}trigger = {{ every = \"24h\" }}\n");
+    let once = format!("{seed}  trigger=once\n");
+    let every = format!("{seed}  trigger.every=24h\n");
     // Whether an existing file is kept, a later edit is kept, and a deleted file stays deleted.
     for (manifest, keeps_existing, keeps_edit, stays_deleted) in [
         (seed, true, true, false),
@@ -265,8 +267,7 @@ fn the_content_guide_says_what_each_trigger_does_to_a_local_change() {
     let dest = tree.home(".config/my-editor/settings.toml");
     tree.repo_file("files/editor.toml", source);
     tree.write_manifest(&format!(
-        "{once}\n[[actions]]\ntype = \"run\"\nid = \"reload\"\ncommand = \"echo reloaded\"\n\
-         trigger = {{ after = \"editor\" }}\n"
+        "{once}reload: run \"echo reloaded\" trigger.after=editor\n"
     ));
     fs::create_dir_all(dest.parent().expect("a parent")).expect("a directory");
     fs::write(&dest, source).expect("a match");
@@ -300,8 +301,7 @@ fn the_content_guide_keeps_private_files_private() {
     let tree = Tree::new();
     tree.repo_file("files/api.conf.tmpl", "token = ${env.API_TOKEN}\n");
     tree.write_manifest(&format!(
-        "{private}\n[[actions]]\ntype = \"edit-config\"\ndest = \"~/.config/my-agent/settings.json\"\n\
-         values = [{{ path = [\"theme\"], value = \"dark\" }}]\n"
+        "{private}edit-config ~/.config/my-agent/settings.json {{\n  theme = \"dark\"\n}}\n"
     ));
     let succeeds = |command: &str| {
         std::process::Command::new("sh")
@@ -343,13 +343,9 @@ fn the_content_guide_keeps_private_files_private() {
     );
 
     // With `always`, `chmod` protects the backup but does not keep the edit in place.
-    let manifest = tree.path("repo/batfiles.toml");
+    let manifest = tree.path("repo/batfiles.conf");
     let kept = fs::read_to_string(&manifest).expect("the manifest");
-    let always = kept.replacen(
-        "mode = \"0600\"",
-        "mode = \"0600\"\ntrigger = \"always\"",
-        1,
-    );
+    let always = kept.replacen("mode=0600", "mode=0600 trigger=always", 1);
     assert_ne!(always, kept);
     fs::write(&manifest, always).expect("the manifest");
     sync();
@@ -376,9 +372,10 @@ fn the_content_guide_keeps_private_files_private() {
 #[test]
 fn the_settings_guide_keeps_one_list_in_two_files() {
     let document = include_str!("../../docs/guides/settings.md");
-    let [declarations, actions, machine_data] = toml_blocks(document, 3)
+    let [declarations, actions] = manifests(document, 2)
         .try_into()
         .expect("the settings guide's examples");
+    let machine_data = self::blocks(document, "toml", 1)[0];
     let blocks = |language: &str| -> Vec<&str> {
         document
             .split(&format!("```{language}\n"))
@@ -421,9 +418,7 @@ fn the_settings_guide_keeps_one_list_in_two_files() {
         let tree = Tree::new();
         tree.repo_file("agent/models.conf.tmpl", template);
         tree.write_manifest(&format!(
-            "{}\n{actions}\n[[actions]]\ntype = \"run\"\nid = \"reload\"\n\
-             command = \"echo reloaded\"\n\
-             trigger = {{ after = [\"agent-models\", \"agent-settings\"] }}\n",
+            "{}\n{actions}reload: run \"echo reloaded\" trigger.after=[agent-models, agent-settings]\n",
             declarations.replace(condition, is_arm)
         ));
         let models = tree.home(".config/coding-agents-demo/models.conf");
@@ -443,7 +438,7 @@ fn the_settings_guide_keeps_one_list_in_two_files() {
             "would render ",
             "would back up ",
             "would edit ",
-            "would assign [\"provider\", \"availableModels\"]",
+            "would assign provider.availableModels",
         ] {
             assert!(preview.contains(line), "{preview}");
         }
@@ -521,7 +516,7 @@ fn the_settings_guide_keeps_one_list_in_two_files() {
 
 /// Remote sources, an inclusion, a gated remote, data for an inclusion, and a remote's template.
 fn composition_guide() -> [&'static str; 6] {
-    toml_blocks(include_str!("../../docs/guides/composition.md"), 6)
+    manifests(include_str!("../../docs/guides/composition.md"), 6)
         .try_into()
         .expect("the composition guide's examples")
 }
@@ -562,9 +557,9 @@ fn the_composition_guide_hands_data_to_an_inclusion_and_a_scope_to_a_template() 
     let [_, _, _, _, inclusion, template] = composition_guide();
     let tree = Tree::new();
     tree.repo_file(
-        "remotes/shared/batfiles.toml",
-        "[data]\nmodels = { best = [\"own\"] }\npackages = []\n\n[[actions]]\ntype = \"template\"\n\
-         id = \"report\"\nsource = \"report.tmpl\"\ndest = \"~/report\"\ntrigger = \"always\"\n",
+        "remotes/shared/batfiles.conf",
+        "[data]\nmodels = { best = [\"own\"] }\npackages = []\n\n[actions]\n\
+         report: template report.tmpl ~/report trigger=always\n",
     );
     tree.repo_file(
         "remotes/shared/report.tmpl",
@@ -601,7 +596,7 @@ fn the_composition_guide_hands_data_to_an_inclusion_and_a_scope_to_a_template() 
 /// Installation, override, pin, fork, and private forge.
 #[cfg(unix)]
 fn releases_guide() -> [&'static str; 5] {
-    toml_blocks(include_str!("../../docs/guides/releases.md"), 5)
+    manifests(include_str!("../../docs/guides/releases.md"), 5)
         .try_into()
         .expect("the releases guide's examples")
 }
@@ -636,14 +631,14 @@ fn fzf_release(owner: &str, version: &str, first_id: u64) -> ForgeRelease {
 /// as `corp`, in place of github.com.
 #[cfg(unix)]
 fn on_loopback_forge(forge: &ForgeServer, example: &str) -> String {
-    assert!(example.contains("release = { repo = "), "{example}");
+    let release = ["release=", "release.repo="]
+        .into_iter()
+        .find(|release| example.contains(release))
+        .expect("a release source");
     format!(
         "{}\n{}",
         forge.declaration("none"),
-        example.replace(
-            "release = { repo = ",
-            "release = { forge = \"corp\", repo = "
-        )
+        example.replace(release, "release.forge=corp release.repo=")
     )
 }
 
@@ -668,7 +663,7 @@ fn the_releases_guide_installs_a_tool_and_follows_its_releases() {
     let [intro, ..] = releases_guide();
     let forge = ForgeServer::http_releases(vec![fzf_release("junegunn", "0.65.2", 101)]);
     let tree = Tree::new();
-    assert!(intro.contains(r#"release = { repo = "junegunn/fzf" }"#));
+    assert!(intro.contains("release=junegunn/fzf\n"));
     tree.write_manifest(&on_loopback_forge(&forge, intro));
     let sync = |args: &[&str]| {
         let assertion = tree
@@ -749,9 +744,9 @@ fn the_releases_guide_installs_a_tool_and_follows_its_releases() {
 #[test]
 fn the_releases_guide_selects_a_linux_archive_and_pins_a_tag() {
     let [intro, pattern, pinned, ..] = releases_guide();
-    assert!(pattern.contains("asset = \"fzf-*-linux_"), "{pattern}");
-    assert!(pinned.contains("tag = \"v0.65.2\""), "{pinned}");
-    let actions = &intro[intro.find("[[actions]]").expect("the guide's actions")..];
+    assert!(pattern.contains("release.asset=fzf-*-linux_"), "{pattern}");
+    assert!(pinned.contains("release.tag=v0.65.2"), "{pinned}");
+    let actions = &intro[intro.find("[actions]").expect("the guide's actions")..];
     let forge = ForgeServer::http_releases(vec![fzf_release("junegunn", "0.65.2", 101)]);
     forge.publish(fzf_release("junegunn", "0.66.0", 121));
     let tree = Tree::new();
@@ -810,7 +805,7 @@ fn the_releases_guide_follows_a_fork_named_by_a_variable() {
     );
 }
 
-/// The releases guide's private release: a forge with `credentials = "git"` sends the token a
+/// The releases guide's private release: a forge with `credentials=git` sends the token a
 /// Git credential helper answers with. The forge's HTTPS fixture is Linux's.
 #[cfg(target_os = "linux")]
 #[test]
@@ -819,9 +814,9 @@ fn the_releases_guide_installs_a_private_release_with_a_token_from_git() {
 
     const TOKEN: &str = "ghs_guide0token0value";
     let [_, _, _, _, example, ..] = releases_guide();
-    assert!(example.starts_with("[forges.corp]\n"), "{example}");
-    assert!(example.contains("credentials = \"git\""), "{example}");
-    let remote = &example[example.find("[remotes.deploy]").expect("the remote")..];
+    assert!(example.starts_with("[forges]\ncorp: "), "{example}");
+    assert!(example.contains("credentials=git\n"), "{example}");
+    let remote = &example[example.find("[remotes]").expect("the remote")..];
 
     let authority = Authority::fresh();
     let deploy = b"#!/bin/sh\necho deploy\n";

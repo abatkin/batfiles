@@ -258,12 +258,11 @@ pub(crate) struct ArchiveRemote {
 
 #[cfg(test)]
 mod tests {
-    use batfiles_format::ReadError;
-
     use super::*;
+    use crate::manifest::diagnostic::LoadError;
 
-    fn parse(document: &str) -> Result<Remote, ReadError> {
-        crate::manifest::read_record(document)
+    fn parse(document: &str) -> Result<Remote, LoadError> {
+        crate::manifest::read_remote(document)
     }
 
     fn checked(document: &str) -> Result<(), ManifestError> {
@@ -281,40 +280,35 @@ mod tests {
     }
 
     /// A Git remote declaration with optional ref and condition fields.
-    const COMPLETE: &str = "type = \"git\"\n\
-         url = \"https://e.example/core.git\"\n\
-         ref = \"main\"\n\
-         when = \"work\"\n";
+    const COMPLETE: &str = "git https://e.example/core.git ref=main when=work";
 
     #[test]
     fn a_git_remote_takes_a_url_a_ref_and_one_condition() {
         assert!(checked(COMPLETE).is_ok());
-        assert!(checked("type = \"git\"\nurl = \"git@e.example:me/core.git\"\n").is_ok());
+        assert!(checked("git git@e.example:me/core.git").is_ok());
         assert!(
-            checked("type = \"git\"\nurl = \"/srv/core.git\"\nunless = \"work\"\n").is_ok(),
+            checked("git /srv/core.git unless=work").is_ok(),
             "a plain directory is a repository git can clone"
         );
     }
 
     #[test]
     fn a_url_is_whatever_git_accepts_but_never_nothing() {
-        let message = refused("type = \"git\"\nurl = \"\"\n");
+        let message = refused("git ''");
         assert!(message.contains("remote `core`"), "{message}");
         assert!(message.contains("url is empty"), "{message}");
     }
 
     #[test]
     fn a_ref_written_with_nothing_in_it_is_refused() {
-        let message = refused("type = \"git\"\nurl = \"https://e.example/a.git\"\nref = \" \"\n");
+        let message = refused("git https://e.example/a.git ref=' '");
         assert!(message.contains("remote `core`"), "{message}");
         assert!(message.contains("ref is empty"), "{message}");
     }
 
     #[test]
     fn a_remote_writes_one_condition_or_none() {
-        let message = refused(
-            "type = \"git\"\nurl = \"https://e.example/a.git\"\nwhen = \"work\"\nunless = \"gui\"\n",
-        );
+        let message = refused("git https://e.example/a.git when=work unless=gui");
         assert!(message.contains("remote `core`"), "{message}");
         assert!(
             message.contains("writes both `when` and `unless`"),
@@ -331,14 +325,9 @@ mod tests {
         };
         assert!(!allows(COMPLETE));
         assert!(allows(
-            "type = \"git\"\nurl = \"https://e.example/a.git\"\nallow-dynamic-vars = true\n"
+            "git https://e.example/a.git allow-dynamic-vars=true"
         ));
-        assert!(
-            parse(
-                "type = \"git\"\nurl = \"https://e.example/a.git\"\nallow-dynamic-vars = \"yes\"\n"
-            )
-            .is_err()
-        );
+        assert!(parse("git https://e.example/a.git allow-dynamic-vars=yes").is_err());
     }
 
     /// A valid SHA-256 digest for parsing tests.
@@ -346,24 +335,27 @@ mod tests {
 
     #[test]
     fn a_file_remote_takes_a_url_a_digest_and_one_condition() {
-        assert!(checked(&format!("type = \"file\"\nurl = \"https://e.example/a.vim\"\nsha256 = \"{SHA}\"\nwhen = \"work\"\n")).is_ok());
+        assert!(
+            checked(&format!(
+                "file url=https://e.example/a.vim sha256={SHA} when=work"
+            ))
+            .is_ok()
+        );
         // An absolute path on Windows starts with its drive.
         let local = if cfg!(windows) {
             "file:///C:/srv/a.vim"
         } else {
             "file:///srv/a.vim"
         };
-        assert!(checked(&format!("type = \"file\"\nurl = \"{local}\"\n")).is_ok());
-        let message = refused("type = \"file\"\nurl = \"e.example/a.vim\"\n");
+        assert!(checked(&format!("file url={local}")).is_ok());
+        let message = refused("file url=e.example/a.vim");
         assert!(
             message.contains("remote `core`: url `e.example/a.vim`"),
             "{message}"
         );
-        let message = refused("type = \"file\"\nurl = \"https://e.example/a\"\nsha256 = \"00\"\n");
+        let message = refused("file url=https://e.example/a sha256=00");
         assert!(message.contains("sha256 `00`"), "{message}");
-        let message = refused(
-            "type = \"file\"\nurl = \"https://e.example/a\"\nwhen = \"a\"\nunless = \"b\"\n",
-        );
+        let message = refused("file url=https://e.example/a when=a unless=b");
         assert!(
             message.contains("writes both `when` and `unless`"),
             "{message}"
@@ -374,14 +366,11 @@ mod tests {
     fn an_archive_remote_takes_what_a_fetch_archive_does() {
         assert!(
             checked(&format!(
-                "type = \"archive\"\nurl = \"https://e.example/a.tar.gz\"\nsha256 = \"{SHA}\"\n\
-                 archive-root = \"*\"\nunless = \"work\"\n"
+                "archive url=https://e.example/a.tar.gz sha256={SHA} archive-root=* unless=work"
             ))
             .is_ok()
         );
-        let message = refused(
-            "type = \"archive\"\nurl = \"https://e.example/a.tar.gz\"\narchive-root = \"../x\"\n",
-        );
+        let message = refused("archive url=https://e.example/a.tar.gz archive-root=../x");
         assert!(
             message.contains("remote `core`: archive-root `../x`"),
             "{message}"
@@ -391,30 +380,27 @@ mod tests {
     #[test]
     fn a_file_or_archive_remote_takes_its_bytes_from_a_url_or_a_release() {
         for kind in ["file", "archive"] {
-            assert!(checked(&format!("type = \"{kind}\"\nrelease = \"junegunn/fzf\"\n")).is_ok());
+            assert!(checked(&format!("{kind} release=junegunn/fzf")).is_ok());
             assert!(
                 checked(&format!(
-                    "type = \"{kind}\"\nsha256 = \"{SHA}\"\n\
-                     release = {{ repo = \"junegunn/fzf\", tag = \"v1\", asset = \"fzf-*\" }}\n"
+                    "{kind} sha256={SHA} release.repo=junegunn/fzf release.tag=v1 \
+                     release.asset=fzf-*"
                 ))
                 .is_ok()
             );
-            let message = refused(&format!(
-                "type = \"{kind}\"\nurl = \"https://e.example/a\"\nrelease = \"a/b\"\n"
-            ));
+            let message = refused(&format!("{kind} url=https://e.example/a release=a/b"));
             assert!(
                 message.contains("remote `core`: writes both `url` and `release`"),
                 "{message}"
             );
-            let message = refused(&format!("type = \"{kind}\"\n"));
+            let message = refused(kind);
             assert!(
                 message.contains("writes neither `url` nor `release`"),
                 "{message}"
             );
         }
         assert!(
-            parse("type = \"git\"\nurl = \"https://e.example/a.git\"\nrelease = \"a/b\"\n")
-                .is_err(),
+            parse("git https://e.example/a.git release=a/b").is_err(),
             "a git remote follows a ref, not a release"
         );
     }
@@ -422,55 +408,42 @@ mod tests {
     #[test]
     fn only_a_git_remote_may_run_an_included_manifests_commands() {
         for document in [
-            "type = \"file\"\nurl = \"https://e.example/a.vim\"\n",
-            "type = \"archive\"\nurl = \"https://e.example/a.tar.gz\"\n",
+            "file url=https://e.example/a.vim",
+            "archive url=https://e.example/a.tar.gz",
         ] {
             let remote = parse(document).unwrap_or_else(|error| panic!("{error}"));
             assert!(!remote.allows_dynamic_vars());
         }
         assert!(
-            parse("type = \"file\"\nurl = \"https://e.example/a\"\nallow-dynamic-vars = true\n")
-                .is_err(),
+            parse("file url=https://e.example/a allow-dynamic-vars=true").is_err(),
             "a file has no manifest to include"
         );
     }
 
     #[test]
     fn an_unknown_type_is_not_a_remote_at_all() {
-        let error = parse("type = \"rsync\"\nurl = \"e.example:/a\"\n")
-            .expect_err("an unknown type should not deserialize");
+        let error =
+            parse("rsync e.example:/a").expect_err("an unknown type should not deserialize");
         assert!(error.to_string().contains("rsync"), "{error}");
     }
 
     #[test]
     fn every_remote_is_closed_over_the_fields_it_accepts() {
         for (document, unknown) in [
+            ("git https://e.example/a.git branch=main", "branch"),
+            ("git https://e.example/a.git sha256=00", "sha256"),
             (
-                "type = \"git\"\nurl = \"https://e.example/a.git\"\nbranch = \"main\"\n",
-                "branch",
-            ),
-            (
-                "type = \"git\"\nurl = \"https://e.example/a.git\"\nsha256 = \"00\"\n",
-                "sha256",
-            ),
-            (
-                "type = \"file\"\nurl = \"https://e.example/a\"\narchive-root = \"*\"\n",
+                "file url=https://e.example/a archive-root=*",
                 "archive-root",
             ),
-            (
-                "type = \"file\"\nurl = \"https://e.example/a\"\ninclude = \"bin/*\"\n",
-                "include",
-            ),
-            (
-                "type = \"git\"\nurl = \"https://e.example/a.git\"\nexclude = \"*.md\"\n",
-                "exclude",
-            ),
+            ("file url=https://e.example/a include=bin/*", "include"),
+            ("git https://e.example/a.git exclude=*.md", "exclude"),
         ] {
             let error = parse(document).expect_err("a closed record should reject the field");
             assert!(
                 error
                     .to_string()
-                    .contains(&format!("unknown field `{unknown}`")),
+                    .contains(&format!("unknown attribute `{unknown}`")),
                 "{error}"
             );
         }

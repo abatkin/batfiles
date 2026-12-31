@@ -7,22 +7,17 @@ use serde::Deserialize;
 use toml_datetime::Datetime;
 
 use crate::depth;
-use crate::native;
+use crate::manifest;
 use crate::path::{FieldPath, Part, Step};
 use crate::read::{self, ReadError};
 use crate::syntax::SyntaxError;
 use crate::toml;
-use crate::write::Format;
 
-/// A manifest, a clone list, or a `data.toml` as written, valid or not. Every field may be edited but those of a
-/// manifest's `[data]`.
+/// A read-only manifest, clone list, or `data.toml` as parsed, before validation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
-    /// An entry for each section, whose key is the section's name, or for each top-level key of a
-    /// `data.toml`. A clone list has the one section [`ENTRIES`](crate::records::ENTRIES).
-    pub sections: Table,
-    /// The format it was read from: TOML for a `data.toml`, and native for a clone list.
-    pub(crate) format: Format,
+    pub(crate) sections: Table,
+    pub(crate) is_manifest: bool,
 }
 
 /// A value, with the comments that belong to the field, record, or list item it is the value of.
@@ -30,7 +25,7 @@ pub struct Document {
 pub struct Value {
     pub content: Content,
     pub comments: Comments,
-    /// Where it was read from: a record's header, or the value itself. Editing leaves it.
+    /// Where it was read from: a record's header, or the value itself.
     pub(crate) span: Option<Range<usize>>,
 }
 
@@ -48,7 +43,7 @@ pub enum Content {
     Data(Data),
 }
 
-/// Values with no keys: an array, or the records of a section such as `[[actions]]`.
+/// Values with no keys: an array, or the records of a section such as `[actions]`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct List {
     pub items: Vec<Value>,
@@ -57,12 +52,12 @@ pub struct List {
 }
 
 /// Keys and their values in the order they were written, each key once: the sections of a
-/// document, the fields of a record, or an inline table.
+/// document, the records of one such as `[vars]`, the fields of a record, or an inline table.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Table {
     pub entries: Vec<Entry>,
-    /// The lines after the last field: before the closing brace, or indented as part of a native
-    /// record. In a document's sections, the lines after the last record.
+    /// The lines after the last field: before the closing brace, or indented as part of a record.
+    /// In a document's sections, the lines after the last record.
     pub closing: Vec<Line>,
 }
 
@@ -74,7 +69,7 @@ pub struct Entry {
     pub(crate) key_span: Option<Range<usize>>,
 }
 
-/// The `[data]` section, which is read but never edited, so that its two forms always agree.
+/// The parsed fields and original text of a manifest's `[data]` section.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Data {
     pub(crate) table: Table,
@@ -82,9 +77,8 @@ pub struct Data {
 }
 
 impl Data {
-    /// Everything that declares data, exactly as written, comments and blank lines included:
-    /// a TOML document of its own, without the sections written between its parts. The comments
-    /// are only here, and not on the section's values.
+    /// The section exactly as written, with its headers and the comments above the first. The
+    /// comments are only here, and not on the section's values.
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -108,35 +102,30 @@ pub enum Line {
 }
 
 impl Document {
-    /// Read the text of a `batfiles.toml`.
-    pub fn from_toml(text: &str) -> Result<Self, SyntaxError> {
-        let document = toml::read(text)?;
-        depth::check(&document)?;
-        Ok(document)
-    }
-
     /// Read the text of a machine-local `data.toml`, whose every top-level key is data, one named
     /// `data` or `actions` included.
     pub fn from_data_toml(text: &str) -> Result<Self, SyntaxError> {
-        let document = toml::read_data(text)?;
-        depth::check_entries(&document.sections)?;
-        Ok(document)
+        let sections = toml::read(text)?;
+        depth::check_entries(&sections)?;
+        Ok(Self {
+            sections,
+            is_manifest: false,
+        })
     }
 
-    /// Read the text of a `batfiles.conf`. Values and records are the same as those of the
-    /// `batfiles.toml` that says the same thing: a literal `${` in a
-    /// [template](crate::records::Kind::Template) is escaped as it is there. Nothing is evaluated.
-    pub fn from_native(text: &str) -> Result<Self, SyntaxError> {
-        let document = native::read(text)?;
+    /// Read the text of a `batfiles.conf`. In a [template](crate::records::Kind::Template), a `${`
+    /// that single quotes make literal is escaped as `$${`. Nothing is evaluated.
+    pub fn from_manifest(text: &str) -> Result<Self, SyntaxError> {
+        let document = manifest::read(text)?;
         depth::check(&document)?;
         Ok(document)
     }
 
-    /// Read the text of a clone list: native records with no section header and no types, each
+    /// Read the text of a clone list: records with no section header and no types, each
     /// written with what [`ENTRY`](crate::records::ENTRY) says. IDs are not checked: `is_id` says
     /// which text an error may suggest as one.
     pub fn from_clone_list(text: &str, is_id: fn(&str) -> bool) -> Result<Self, SyntaxError> {
-        let document = native::read_clone_list(text, is_id)?;
+        let document = manifest::read_clone_list(text, is_id)?;
         depth::check(&document)?;
         Ok(document)
     }
@@ -147,22 +136,10 @@ impl Document {
         read::from_table(&self.sections)
     }
 
-    /// The value at `path`, to edit. None if nothing is there, or if it is in a
-    /// manifest's `[data]`.
-    pub fn get_mut(&mut self, path: &FieldPath) -> Option<&mut Value> {
-        let (first, rest) = path.steps().split_first()?;
-        let Step::Key(section) = first else {
-            return None;
-        };
-        let start = self.sections.get_mut(section)?;
-        let value =
-            rest.iter()
-                .try_fold(start, |value, step| match (&mut value.content, step) {
-                    (Content::Table(table), Step::Key(key)) => table.get_mut(key),
-                    (Content::List(list), Step::Index(index)) => list.items.get_mut(*index),
-                    _ => None,
-                })?;
-        (!matches!(value.content, Content::Data(_))).then_some(value)
+    /// The sections in source order, the single `entries` section of a clone list, or the
+    /// top-level keys of a `data.toml`.
+    pub fn sections(&self) -> &Table {
+        &self.sections
     }
 
     /// The value at `path`, or None if nothing is there.
@@ -234,13 +211,6 @@ impl Table {
 
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.entry(key).map(|entry| &entry.value)
-    }
-
-    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
-        self.entries
-            .iter_mut()
-            .find(|entry| entry.key == key)
-            .map(|entry| &mut entry.value)
     }
 }
 

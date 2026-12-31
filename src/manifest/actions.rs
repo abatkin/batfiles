@@ -1,4 +1,4 @@
-//! Ordered action declarations from `[[actions]]`.
+//! Ordered action declarations from `[actions]`.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -21,13 +21,13 @@ use crate::manifest::assignment::{Assignment, ConfigFormat};
 use crate::manifest::condition::{Condition, Gate};
 use crate::manifest::data::DataTable;
 use crate::manifest::entry_filter::GlobFilter;
-use crate::manifest::file::ManifestFormat;
+use crate::manifest::file::FILE_NAME;
 use crate::manifest::item::{ItemAddress, ItemId, ItemIdList};
 use crate::manifest::repo_path::RepoPath;
 use crate::manifest::template::TemplateString;
 use crate::vars::name::VarName;
 
-/// One entry of `[[actions]]`, whose `type` field the document's reader takes the variant from.
+/// One record of `[actions]`, whose `type` field the document's reader takes the variant from.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Action {
@@ -237,15 +237,9 @@ impl Action {
     /// The record's report heading: type, name, group, and, for a contributed record that its
     /// name does not place in an inclusion, its provenance.
     ///
-    /// `number` is the one-based position in the declaring manifest, whose format is
-    /// `declared_in`, and names a record without an `id`. `by` qualifies the names; see
-    /// [`Contributor`].
-    pub fn describe(
-        &self,
-        number: usize,
-        by: Contributor<'_>,
-        declared_in: ManifestFormat,
-    ) -> String {
+    /// `number` is the one-based position in the declaring manifest, and names a record without an
+    /// `id`. `by` qualifies the names; see [`Contributor`].
+    pub fn describe(&self, number: usize, by: Contributor<'_>) -> String {
         let ActionMetadata {
             kind, id, group, ..
         } = self.metadata();
@@ -258,7 +252,7 @@ impl Action {
         // Group and provenance share one parenthetical.
         let about = [
             group.map(|group| format!("group {}", ItemAddress::qualified(qualifier, group))),
-            by.provenance(id.is_none().then_some(declared_in)),
+            by.provenance(id.is_none()),
         ];
         let about: Vec<String> = about.into_iter().flatten().collect();
         match about.is_empty() {
@@ -294,17 +288,16 @@ impl<'a> Contributor<'a> {
     }
 
     /// The clause that says which inclusion a record came from, unless its qualified `id` does. A
-    /// record named by its position is `positioned` in a manifest of that format, whose file the
-    /// clause names too.
-    fn provenance(self, positioned: Option<ManifestFormat>) -> Option<String> {
+    /// record named by its position is `positioned` in a manifest, whose file the clause names too.
+    fn provenance(self, positioned: bool) -> Option<String> {
         let label = match (self, positioned) {
-            (Self::Leaf, _) | (Self::Inclusion(_), None) => return None,
-            (Self::Inclusion(id), Some(_)) => Cow::Owned(format!("include-remote `{id}`")),
+            (Self::Leaf, _) | (Self::Inclusion(_), false) => return None,
+            (Self::Inclusion(id), true) => Cow::Owned(format!("include-remote `{id}`")),
             (Self::UnnamedInclusion(label), _) => Cow::Borrowed(label),
         };
         Some(match positioned {
-            Some(format) => format!("from {} of {label}", format.file_name()),
-            None => format!("from {label}"),
+            true => format!("from {FILE_NAME} of {label}"),
+            false => format!("from {label}"),
         })
     }
 }
@@ -644,90 +637,52 @@ fn positive_timeout<'de, D: serde::Deserializer<'de>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::read_record;
+    use crate::manifest::read_action;
 
     fn described(record: &str, number: usize) -> String {
-        let action: Action = read_record(record).expect("the record should parse");
-        action.describe(number, Contributor::Leaf, ManifestFormat::Toml)
+        let action = read_action(record).expect("the record should parse");
+        action.describe(number, Contributor::Leaf)
     }
 
     /// The heading for a record contributed by the inclusion `inclusion`.
     fn described_under(record: &str, number: usize, inclusion: &str) -> String {
-        let action: Action = read_record(record).expect("the record should parse");
+        let action = read_action(record).expect("the record should parse");
         let inclusion = ItemId::try_from(inclusion.to_owned()).expect("valid ID");
-        action.describe(
-            number,
-            Contributor::Inclusion(&inclusion),
-            ManifestFormat::Native,
-        )
+        action.describe(number, Contributor::Inclusion(&inclusion))
     }
 
     /// The heading for a record contributed by an unnamed inclusion.
     fn described_from(record: &str, number: usize, label: &str) -> String {
-        let action: Action = read_record(record).expect("the record should parse");
-        action.describe(
-            number,
-            Contributor::UnnamedInclusion(label),
-            ManifestFormat::Native,
-        )
+        let action = read_action(record).expect("the record should parse");
+        action.describe(number, Contributor::UnnamedInclusion(label))
     }
 
     /// Check every action type against its expected manifest spelling.
     #[test]
     fn every_action_type_is_named_as_the_manifest_spells_it() {
-        for (record, kind) in [
-            (
-                "type = \"symlink\"\nsource = \"a\"\ndest = \"~/b\"\n",
-                "symlink",
-            ),
-            (
-                "type = \"symlink-dir\"\nsource-dir = \"a\"\ndest-dir = \"~/b\"\n",
-                "symlink-dir",
-            ),
-            ("type = \"create-dir\"\ndest = \"~/b\"\n", "create-dir"),
-            ("type = \"copy\"\nsource = \"a\"\ndest = \"~/b\"\n", "copy"),
-            (
-                "type = \"copy-dir\"\nsource-dir = \"a\"\ndest-dir = \"~/b\"\n",
-                "copy-dir",
-            ),
-            (
-                "type = \"template\"\nsource = \"a\"\ndest = \"~/b\"\n",
-                "template",
-            ),
-            (
-                "type = \"edit-config\"\ndest = \"~/b.json\"\nvalues = [{ path = [\"a\"], value = 1 }]\n",
-                "edit-config",
-            ),
-            (
-                "type = \"fetch-file\"\nsource = \"https://e.example/a\"\ndest = \"~/b\"\n",
-                "fetch-file",
-            ),
-            (
-                "type = \"fetch-archive\"\nsource = \"https://e.example/a.tar.gz\"\ndest = \"~/b\"\n",
-                "fetch-archive",
-            ),
-            (
-                "type = \"git-clone\"\nsource = \"https://e.example/a.git\"\ndest = \"~/b\"\n",
-                "git-clone",
-            ),
-            (
-                "type = \"git-clone-list\"\nsource = \"list.txt\"\ndest-dir = \"~/b\"\n",
-                "git-clone-list",
-            ),
-            (
-                "type = \"include-remote\"\nremote = \"core\"\n",
-                "include-remote",
-            ),
-            ("type = \"run\"\ncommand = \"true\"\n", "run"),
+        for record in [
+            "symlink a ~/b",
+            "symlink-dir a ~/b",
+            "create-dir ~/b",
+            "copy a ~/b",
+            "copy-dir a ~/b",
+            "template a ~/b",
+            "edit-config ~/b.json {\n  a = 1\n}",
+            "fetch-file https://e.example/a ~/b",
+            "fetch-archive https://e.example/a.tar.gz ~/b",
+            "git-clone https://e.example/a.git ~/b",
+            "git-clone-list list.txt ~/b",
+            "include-remote core",
+            "run true",
         ] {
+            let kind = record.split(' ').next().expect("a type");
             assert_eq!(described(record, 1), format!("{kind} action 1"));
         }
     }
 
     #[test]
     fn an_inclusions_overrides_are_read_as_names_and_string_values() {
-        let Action::IncludeRemote(inclusion) =
-            parse_inclusion("vars = { profile = \"work\", editor = \"vi\" }\n")
+        let Action::IncludeRemote(inclusion) = parse_inclusion("vars.profile=work vars.editor=vi")
         else {
             panic!("the record should be an inclusion");
         };
@@ -742,35 +697,36 @@ mod tests {
 
     #[test]
     fn an_inclusion_writing_no_overrides_overrides_nothing() {
-        for record in ["", "vars = {}\n"] {
-            let Action::IncludeRemote(inclusion) = parse_inclusion(record) else {
-                panic!("the record should be an inclusion");
-            };
-            assert!(inclusion.vars.is_empty(), "`{record}` declared a variable");
-        }
+        let Action::IncludeRemote(inclusion) = parse_inclusion("") else {
+            panic!("the record should be an inclusion");
+        };
+        assert!(inclusion.vars.is_empty());
     }
 
     #[test]
     fn an_override_follows_the_rules_a_manifests_own_vars_follow() {
         for (document, expected) in [
             (
-                "vars = { \"has space\" = \"1\" }\n",
+                "vars.'has space'=1",
                 "must start with a letter or underscore",
             ),
-            ("vars = { facts = \"1\" }\n", "reserved"),
-            ("vars = { rank = 9 }\n", "expected a string"),
+            ("vars.facts=1", "reserved"),
+            (
+                "vars.ranks=[9]",
+                "`vars.ranks` must be a string, not a list",
+            ),
         ] {
-            let record = format!("type = \"include-remote\"\nremote = \"core\"\n{document}");
-            let error = read_record::<Action>(&record).expect_err("the record should be refused");
+            let error = read_action(&format!("- include-remote core {document}"))
+                .expect_err("the record should be refused");
             assert!(error.to_string().contains(expected), "{error}");
         }
     }
 
     #[test]
     fn an_inclusions_filters_are_read_in_either_spelling() {
-        let Action::IncludeRemote(inclusion) = parse_inclusion(
-            "install-groups = \"shell\"\nexclude-actions = [\"p10k\", \"seeds\"]\n",
-        ) else {
+        let Action::IncludeRemote(inclusion) =
+            parse_inclusion("install-groups=shell exclude-actions=[p10k, seeds]")
+        else {
             panic!("the record should be an inclusion");
         };
         assert_eq!(
@@ -786,10 +742,8 @@ mod tests {
     }
 
     fn parse_inclusion(filters: &str) -> Action {
-        read_record(&format!(
-            "type = \"include-remote\"\nid = \"corp\"\nremote = \"core\"\n{filters}"
-        ))
-        .expect("the record should parse")
+        read_action(&format!("corp: include-remote core {filters}"))
+            .expect("the record should parse")
     }
 
     fn item(id: &str) -> ItemId {
@@ -802,37 +756,24 @@ mod tests {
 
     #[test]
     fn an_inclusion_names_the_remote_it_includes() {
-        let error = read_record::<Action>("type = \"include-remote\"\n")
+        let error = read_action("- include-remote")
             .expect_err("a record naming no remote should be refused");
-        assert!(
-            error.to_string().contains("missing field `remote`"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("`remote` is missing"), "{error}");
     }
 
     #[test]
     fn a_record_with_an_id_is_named_by_it() {
-        assert_eq!(
-            described(
-                "type = \"copy\"\nid = \"gitconfig\"\nsource = \"a\"\ndest = \"~/b\"\n",
-                3
-            ),
-            "copy gitconfig"
-        );
+        assert_eq!(described("gitconfig: copy a ~/b", 3), "copy gitconfig");
     }
 
     #[test]
     fn an_included_record_is_named_by_the_address_that_reaches_it() {
         assert_eq!(
-            described_under(
-                "type = \"symlink\"\nid = \"zshrc\"\ngroup = \"shell\"\nsource = \"a\"\ndest = \"~/b\"\n",
-                1,
-                "corp"
-            ),
+            described_under("zshrc: symlink a ~/b group=shell", 1, "corp"),
             "symlink corp.zshrc (group corp.shell)"
         );
         assert_eq!(
-            described_under("type = \"create-dir\"\ndest = \"~/b\"\n", 2, "corp"),
+            described_under("- create-dir ~/b", 2, "corp"),
             "create-dir action 2 (from batfiles.conf of include-remote `corp`)"
         );
     }
@@ -841,49 +782,32 @@ mod tests {
     fn a_record_of_an_unnamed_inclusion_says_which_one_contributed_it() {
         let label = "include-remote action 2 of remote `corporate`";
         assert_eq!(
-            described_from(
-                "type = \"symlink\"\nid = \"zshrc\"\nsource = \"a\"\ndest = \"~/b\"\n",
-                1,
-                label
-            ),
+            described_from("zshrc: symlink a ~/b", 1, label),
             "symlink zshrc (from include-remote action 2 of remote `corporate`)"
         );
         assert_eq!(
-            described_from(
-                "type = \"symlink\"\nid = \"zshrc\"\ngroup = \"shell\"\nsource = \"a\"\ndest = \"~/b\"\n",
-                1,
-                label
-            ),
+            described_from("zshrc: symlink a ~/b group=shell", 1, label),
             "symlink zshrc (group shell, from include-remote action 2 of remote `corporate`)"
         );
         assert_eq!(
-            described_from("type = \"create-dir\"\ndest = \"~/b\"\n", 3, label),
+            described_from("- create-dir ~/b", 3, label),
             "create-dir action 3 (from batfiles.conf of include-remote action 2 of remote `corporate`)"
         );
     }
 
     #[test]
     fn a_record_without_an_id_is_named_by_its_position() {
-        assert_eq!(
-            described("type = \"copy\"\nsource = \"a\"\ndest = \"~/b\"\n", 3),
-            "copy action 3"
-        );
+        assert_eq!(described("- copy a ~/b", 3), "copy action 3");
     }
 
     #[test]
     fn a_grouped_record_says_which_group() {
         assert_eq!(
-            described(
-                "type = \"create-dir\"\nid = \"cache\"\ngroup = \"shell\"\ndest = \"~/b\"\n",
-                1
-            ),
+            described("cache: create-dir ~/b group=shell", 1),
             "create-dir cache (group shell)"
         );
         assert_eq!(
-            described(
-                "type = \"create-dir\"\ngroup = \"shell\"\ndest = \"~/b\"\n",
-                2
-            ),
+            described("- create-dir ~/b group=shell", 2),
             "create-dir action 2 (group shell)"
         );
     }

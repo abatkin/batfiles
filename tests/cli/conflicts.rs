@@ -152,11 +152,9 @@ fn a_dry_run_says_what_it_would_back_up_and_changes_nothing() {
 fn no_overwrite_skips_the_node_and_the_run_goes_on() {
     let tree = occupied_link();
     tree.repo_file("shell/bashrc", "# bash\n");
-    tree.write_manifest(&format!(
-        "{}\n{}",
-        one_symlink("shell/zshrc", "~/.zshrc"),
-        one_symlink("shell/bashrc", "~/.bashrc")
-    ));
+    tree.write_manifest(
+        "[actions]\nsymlink shell/zshrc ~/.zshrc\nsymlink shell/bashrc ~/.bashrc\n",
+    );
 
     let assertion = tree
         .batfiles()
@@ -370,11 +368,7 @@ fn a_file_in_the_way_of_a_parent_is_backed_up() {
 fn one_clone(origin: &BareRepo) -> Tree {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "git-clone"
-source = "{}"
-dest = "~/.oh-my-zsh"
-"#,
+        "[actions]\ngit-clone {} ~/.oh-my-zsh\n",
         display(&origin.origin())
     ));
     tree
@@ -439,13 +433,7 @@ fn a_failed_clone_puts_what_was_there_back() {
 fn a_skipped_clone_list_entry_is_reported_as_a_skip() {
     let origin = BareRepo::new();
     let tree = Tree::new();
-    tree.write_manifest(
-        r#"[[actions]]
-type = "git-clone-list"
-source = "plugins.txt"
-dest-dir = "~/.plugins"
-"#,
-    );
+    tree.write_manifest("[actions]\ngit-clone-list plugins.txt ~/.plugins\n");
     tree.repo_file(
         "plugins.txt",
         &format!("{} dest-name=taken\n", display(&origin.origin())),
@@ -472,7 +460,7 @@ fn a_remote_materialization_in_the_way_is_refused_whatever_the_policy() {
     let origin = BareRepo::new();
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        "[remotes.core]\ntype = \"git\"\nurl = \"{}\"\n",
+        "[remotes]\ncore: git {}\n",
         display(&origin.origin())
     ));
     let dest = tree.path("repo/remotes/core");
@@ -557,13 +545,7 @@ fn a_seed_refresh_never_sets_aside_its_own_source() {
 fn a_clone_list_entry_that_fails_after_its_backup_costs_only_that_entry() {
     let origin = BareRepo::new();
     let tree = Tree::new();
-    tree.write_manifest(
-        r#"[[actions]]
-type = "git-clone-list"
-source = "plugins.txt"
-dest-dir = "~/.plugins"
-"#,
-    );
+    tree.write_manifest("[actions]\ngit-clone-list plugins.txt ~/.plugins\n");
     tree.repo_file(
         "plugins.txt",
         &format!(

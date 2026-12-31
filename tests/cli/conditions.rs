@@ -7,19 +7,10 @@ use crate::support::*;
 /// written in the given spelling.
 fn gated(tree: &Tree, spelling: &str, condition: &str, vars: &str) {
     tree.write_manifest(&format!(
-        r#"{vars}[[actions]]
-type = "create-dir"
-id = "gated"
-group = "shell"
-dest = "~/gated"
-{spelling} = "{condition}"
-
-[[actions]]
-type = "create-dir"
-id = "plain"
-group = "shell"
-dest = "~/plain"
-"#
+        "{vars}[actions]
+gated: create-dir ~/gated group=shell {spelling}=\"{condition}\"
+plain: create-dir ~/plain group=shell
+"
     ));
 }
 
@@ -32,29 +23,29 @@ fn installed(tree: &Tree, args: &[&str]) -> Vec<String> {
 #[test]
 fn a_true_when_runs_the_record_and_a_false_one_does_not() {
     let tree = Tree::new();
-    gated(&tree, "when", "work", "[vars]\nwork = \"true\"\n\n");
+    gated(&tree, "when", "work", "[vars]\nwork: true\n");
     assert_eq!(installed(&tree, &[]), ["gated", "plain"]);
 
     let tree = Tree::new();
-    gated(&tree, "when", "work", "[vars]\nwork = \"false\"\n\n");
+    gated(&tree, "when", "work", "[vars]\nwork: false\n");
     assert_eq!(installed(&tree, &[]), ["plain"]);
 }
 
 #[test]
 fn unless_is_the_other_way_round_rather_than_a_second_when() {
     let tree = Tree::new();
-    gated(&tree, "unless", "work", "[vars]\nwork = \"true\"\n\n");
+    gated(&tree, "unless", "work", "[vars]\nwork: true\n");
     assert_eq!(installed(&tree, &[]), ["plain"]);
 
     let tree = Tree::new();
-    gated(&tree, "unless", "work", "[vars]\nwork = \"false\"\n\n");
+    gated(&tree, "unless", "work", "[vars]\nwork: false\n");
     assert_eq!(installed(&tree, &[]), ["gated", "plain"]);
 }
 
 #[test]
 fn a_record_with_no_condition_is_reached_by_nothing_here() {
     let tree = Tree::new();
-    gated(&tree, "when", "work", "[vars]\nwork = \"false\"\n\n");
+    gated(&tree, "when", "work", "[vars]\nwork: false\n");
     assert_eq!(installed(&tree, &[]), ["plain"]);
 }
 
@@ -63,15 +54,15 @@ fn a_record_with_no_condition_is_reached_by_nothing_here() {
 #[cfg(unix)]
 fn every_variable_layer_reaches_a_condition() {
     let tree = Tree::new();
-    gated(&tree, "when", "work", "[vars]\nwork = \"false\"\n\n");
+    gated(&tree, "when", "work", "[vars]\nwork: false\n");
     assert_eq!(installed(&tree, &[]), ["plain"]);
 
     let tree = Tree::new();
-    gated(&tree, "when", "work", "[vars]\nwork = \"false\"\n\n");
+    gated(&tree, "when", "work", "[vars]\nwork: false\n");
     assert_eq!(installed(&tree, &["--var", "work=yes"]), ["gated", "plain"]);
 
     let tree = Tree::new();
-    gated(&tree, "when", "work", "[vars]\nwork = \"false\"\n\n");
+    gated(&tree, "when", "work", "[vars]\nwork: false\n");
     tree.batfiles()
         .arg("sync")
         .env("BATFILES_VAR_work", "on")
@@ -128,7 +119,7 @@ fn a_closed_record_is_reported_at_v_with_the_condition_as_written() {
         &tree,
         "when",
         "work && facts.os == 'plan9'",
-        "[vars]\nwork = \"true\"\n\n",
+        "[vars]\nwork: true\n",
     );
 
     let quiet = tree.batfiles().arg("sync").assert().success();
@@ -152,7 +143,7 @@ fn a_closed_record_is_reported_at_v_with_the_condition_as_written() {
 #[test]
 fn an_unless_says_it_is_true_rather_than_that_it_is_false() {
     let tree = Tree::new();
-    gated(&tree, "unless", "work", "[vars]\nwork = \"yes\"\n\n");
+    gated(&tree, "unless", "work", "[vars]\nwork: yes\n");
 
     let assertion = tree.batfiles().args(["sync", "-v"]).assert().success();
     assert!(
@@ -166,7 +157,7 @@ fn an_unless_says_it_is_true_rather_than_that_it_is_false() {
 #[test]
 fn a_disable_is_reported_ahead_of_the_condition_that_would_also_have_closed_it() {
     let tree = Tree::new();
-    gated(&tree, "when", "work", "[vars]\nwork = \"false\"\n\n");
+    gated(&tree, "when", "work", "[vars]\nwork: false\n");
     tree.batfiles()
         .args(["disable-action", "gated"])
         .assert()
@@ -184,7 +175,7 @@ fn a_disable_is_reported_ahead_of_the_condition_that_would_also_have_closed_it()
 #[test]
 fn apply_action_carries_out_the_record_it_names_whatever_its_condition_says() {
     let tree = Tree::new();
-    gated(&tree, "when", "work", "[vars]\nwork = \"false\"\n\n");
+    gated(&tree, "when", "work", "[vars]\nwork: false\n");
 
     tree.batfiles()
         .args(["apply-action", "--id", "gated"])
@@ -197,7 +188,7 @@ fn apply_action_carries_out_the_record_it_names_whatever_its_condition_says() {
 #[test]
 fn apply_group_honors_the_conditions_of_the_records_in_it() {
     let tree = Tree::new();
-    gated(&tree, "when", "work", "[vars]\nwork = \"false\"\n\n");
+    gated(&tree, "when", "work", "[vars]\nwork: false\n");
 
     tree.batfiles()
         .args(["apply-group", "--group", "shell"])
@@ -211,16 +202,12 @@ fn apply_group_honors_the_conditions_of_the_records_in_it() {
 fn a_group_every_condition_closes_says_there_was_nothing_to_apply() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[vars]
-work = "false"
+        "[vars]
+work: false
 
-[[actions]]
-type = "create-dir"
-id = "gated"
-group = "shell"
-dest = "~/gated"
-when = "work"
-"#,
+[actions]
+gated: create-dir ~/gated group=shell when=work
+",
     );
 
     let assertion = tree
@@ -239,14 +226,7 @@ when = "work"
 #[test]
 fn a_record_writes_one_condition_or_none() {
     let tree = Tree::new();
-    tree.write_manifest(
-        r#"[[actions]]
-type = "create-dir"
-dest = "~/x"
-when = "work"
-unless = "work"
-"#,
-    );
+    tree.write_manifest("[actions]\ncreate-dir ~/x when=work unless=work\n");
 
     let assertion = tree.batfiles().arg("sync").assert().failure().code(1);
     assert!(
@@ -260,15 +240,9 @@ unless = "work"
 fn a_malformed_condition_is_a_load_error_rather_than_a_surprise_partway_through() {
     let tree = Tree::new();
     tree.write_manifest(
-        r#"[[actions]]
-type = "create-dir"
-id = "first"
-dest = "~/first"
-
-[[actions]]
-type = "create-dir"
-dest = "~/second"
-when = "work &&"
+        r#"[actions]
+first: create-dir ~/first
+-      create-dir ~/second when="work &&"
 "#,
     );
 
@@ -290,21 +264,17 @@ when = "work &&"
 fn a_malformed_condition_names_the_record_and_spelling_that_hold_it() {
     for (manifest, expected) in [
         (
-            r#"[remotes.tools]
-type = "git"
-url = "https://git.example.com/tools.git"
-unless = "work ||"
+            r#"[remotes]
+tools: git https://git.example.com/tools.git unless="work ||"
 "#,
             "remote `tools`: unless \"work ||\" is not a valid condition",
         ),
         (
-            r#"[[default-disabled.groups]]
-id = "gui"
+            "[default-disabled]
+group gui
 
-[[default-disabled.groups]]
-id = "work"
-when = "(work"
-"#,
+group work when=(work
+",
             "default-disabled group `work`: when \"(work\" is not a valid condition",
         ),
     ] {
@@ -351,12 +321,7 @@ fn an_unless_that_cannot_be_decided_closes_rather_than_installing() {
 #[test]
 fn a_value_outside_the_truthiness_table_closes_without_repeating_the_value() {
     let tree = Tree::new();
-    gated(
-        &tree,
-        "when",
-        "token",
-        "[vars]\ntoken = \"s3cret-value\"\n\n",
-    );
+    gated(&tree, "when", "token", "[vars]\ntoken: s3cret-value\n");
 
     let assertion = tree.batfiles().arg("sync").assert().success();
     let stderr = stderr_of(&assertion);
@@ -378,7 +343,7 @@ fn a_lookup_that_fails_closes_without_showing_the_key() {
         &tree,
         "when",
         "{'home': true}[token]",
-        "[vars]\ntoken = \"s3cret-value\"\n\n",
+        "[vars]\ntoken: s3cret-value\n",
     );
 
     let assertion = tree.batfiles().arg("sync").assert().success();
@@ -430,7 +395,7 @@ fn apply_action_reaches_a_record_whose_condition_cannot_be_decided() {
 #[test]
 fn a_dry_run_reports_the_record_its_condition_closes() {
     let tree = Tree::new();
-    gated(&tree, "when", "work", "[vars]\nwork = \"false\"\n\n");
+    gated(&tree, "when", "work", "[vars]\nwork: false\n");
 
     let assertion = tree
         .batfiles()

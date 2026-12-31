@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use thiserror::Error;
+use batfiles_format::{Content, Document};
 
 /// The enum that decides which action types a manifest may declare.
 const ACTIONS: &str = "src/manifest/actions.rs";
@@ -19,20 +19,6 @@ const IMPLEMENTED: &str = "Supported actions:";
 
 /// Fixture repositories checked for complete action-type coverage.
 const FIXTURES: &str = "tests/fixtures";
-
-/// Where each fixture's manifest is written in the native format, under the same name.
-const NATIVE_FIXTURES: &str = "tests/fixtures-native";
-
-include!("common/fixture_names.rs");
-
-macro_rules! names {
-    ($($name:literal),+ $(,)?) => {
-        [$($name),+]
-    };
-}
-
-/// The fixtures whose two manifests `src/manifest/tests/native.rs` compares.
-const COMPARED: &[&str] = &every_fixture!(names);
 
 /// Declared filesystem role for review. The scanner does not verify the role.
 #[derive(Debug, Clone, Copy)]
@@ -333,44 +319,29 @@ fn documented_action_types(document: &str) -> Option<Vec<String>> {
     Some(types)
 }
 
-/// Parse the distinct action types in the top-level `actions` array, sorted by name. Missing
-/// actions yield an empty list; malformed TOML, non-array actions, and entries without string
-/// types fail.
-fn declared_action_types(manifest: &str) -> Result<Vec<String>, NotAnInventory> {
-    let document: toml::Value = toml::from_str(manifest)?;
-    let Some(actions) = document.get("actions") else {
-        return Ok(Vec::new());
-    };
-    let actions = actions.as_array().ok_or(NotAnInventory::NotAList)?;
-
-    let mut types: Vec<String> = Vec::new();
-    for (index, action) in actions.iter().enumerate() {
-        let position = index + 1;
-        let kind = action
-            .get("type")
-            .and_then(toml::Value::as_str)
-            .ok_or(NotAnInventory::Untyped { position })?;
-        types.push(kind.to_owned());
-    }
+/// The distinct action types a manifest declares, sorted by name.
+fn declared_action_types(manifest: &str) -> Vec<String> {
+    let document = Document::from_manifest(manifest)
+        .unwrap_or_else(|error| panic!("{error:?} in the manifest:\n{manifest}"));
+    let actions = document.sections().get("actions");
+    let actions = actions.and_then(|actions| actions.content.as_list());
+    let mut types: Vec<String> = actions
+        .into_iter()
+        .flat_map(|actions| &actions.items)
+        .map(|action| {
+            let kind = action
+                .content
+                .as_table()
+                .and_then(|action| action.get("type"));
+            match kind.map(|kind| &kind.content) {
+                Some(Content::String(kind)) => kind.clone(),
+                other => panic!("an action whose type is {other:?}"),
+            }
+        })
+        .collect();
     types.sort();
     types.dedup();
-    Ok(types)
-}
-
-/// Failures while reading a fixture's action-type inventory.
-#[derive(Debug, Error)]
-enum NotAnInventory {
-    /// Invalid TOML, with the parser's diagnostic.
-    #[error("is not TOML: {0}")]
-    Toml(#[from] toml::de::Error),
-
-    /// The `actions` value is not an array.
-    #[error("writes an `actions` that is not an array of actions")]
-    NotAList,
-
-    /// An action entry is not a table with a string `type` field.
-    #[error("writes an action at position {position} with no string `type`")]
-    Untyped { position: usize },
+    types
 }
 
 #[test]
@@ -676,13 +647,7 @@ fn the_fixture_repositories_declare_every_action_type_that_exists() {
         let document = fs::read_to_string(&manifest).unwrap_or_else(|error| {
             panic!("{} is a fixture manifest: {error}", display(&manifest))
         });
-        let types = declared_action_types(&document).unwrap_or_else(|error| {
-            panic!(
-                "{} is a fixture manifest this check reads: it {error}",
-                display(&manifest)
-            )
-        });
-        declared.extend(types);
+        declared.extend(declared_action_types(&document));
     }
     declared.sort();
     declared.dedup();
@@ -695,35 +660,11 @@ fn the_fixture_repositories_declare_every_action_type_that_exists() {
     );
 }
 
-#[test]
-fn every_fixture_manifest_is_compared_with_its_native_twin() {
-    let names_in = |directory: &str, file: &str| -> Vec<String> {
-        let entries = fs::read_dir(crate_dir().join(directory)).expect("a fixture directory");
-        let mut names: Vec<String> = entries
-            .map(|entry| entry.expect("a fixture entry").path())
-            .filter(|fixture| fixture.join(file).is_file())
-            .filter_map(|fixture| Some(fixture.file_name()?.to_str()?.to_owned()))
-            .collect();
-        names.sort();
-        names
-    };
-    for (directory, file) in [
-        (FIXTURES, "batfiles.toml"),
-        (NATIVE_FIXTURES, "batfiles.conf"),
-    ] {
-        assert_eq!(
-            names_in(directory, file),
-            COMPARED,
-            "tests/common/fixture_names.rs does not list the manifests of {directory}"
-        );
-    }
-}
-
 /// Every fixture repository's manifest, sorted.
 fn fixture_manifests() -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = fs::read_dir(crate_dir().join(FIXTURES))
         .expect("the fixture directory")
-        .map(|entry| entry.expect("a fixture entry").path().join("batfiles.toml"))
+        .map(|entry| entry.expect("a fixture entry").path().join("batfiles.conf"))
         .filter(|manifest| manifest.is_file())
         .collect();
     assert!(
@@ -734,100 +675,21 @@ fn fixture_manifests() -> Vec<PathBuf> {
     found
 }
 
-/// The inventory of a manifest this check expects to be able to read.
-fn inventory(manifest: &str) -> Vec<String> {
-    declared_action_types(manifest).expect("a manifest whose action types are readable")
-}
-
-/// Why a manifest has no inventory, for a case asserting that it has none.
-fn not_an_inventory(manifest: &str) -> String {
-    match declared_action_types(manifest) {
-        Ok(types) => panic!("this manifest was read as declaring {types:?}"),
-        Err(error) => error.to_string(),
-    }
-}
-
 #[test]
 fn a_manifests_action_types_are_read_once_each() {
-    let manifest = r#"[[actions]]
-type = "symlink"
-source = "shell/zshrc"
+    let manifest = "[remotes]
+corporate: git https://example.invalid/corp.git
 
-[[actions]]
-type = "copy"
-
-[[actions]]
-type = "symlink"
-"#;
-    assert_eq!(inventory(manifest), ["copy", "symlink"]);
-}
-
-#[test]
-fn one_action_list_reads_the_same_however_its_toml_is_written() {
-    for spelling in [
-        "[[actions]]\ntype = \"symlink\"\n\n[[actions]]\ntype = \"copy\"\n",
-        "[[actions]]\ntype = 'symlink'\n\n[[actions]]\ntype = 'copy'\n",
-        "[[actions]]\ntype='symlink'\n\n[[actions]]\ntype    =   \"copy\"\n",
-        "# what this repository installs\n\
-         [[actions]]\n\
-         type = \"symlink\" # the shell\n\n\
-         [[actions]]\n\
-         type = \"copy\"\n",
-        "actions = [{ type = \"symlink\" }, { type = \"copy\" }]\n",
-    ] {
-        assert_eq!(
-            inventory(spelling),
-            ["copy", "symlink"],
-            "this spelling was read as a different list:\n{spelling}"
-        );
-    }
-}
-
-#[test]
-fn a_type_outside_the_action_list_is_not_an_action_type() {
-    let manifest = r#"[remotes.corporate]
-type = "git"
-url = "https://example.invalid/corp.git"
-
-[[actions]]
-type = "include-remote"
-remote = "corporate"
-vars = { type = "not-an-action" }
-
-[[actions]]
-type = "symlink"
-
-[actions.source]
-type = "still-not-an-action"
-"#;
-    assert_eq!(inventory(manifest), ["include-remote", "symlink"]);
-}
-
-#[test]
-fn a_manifest_declaring_no_actions_declares_no_action_types() {
-    assert!(inventory("[vars]\nwork = \"false\"\n").is_empty());
-    assert!(inventory("").is_empty());
-    assert!(inventory("actions = []\n").is_empty());
-}
-
-#[test]
-fn a_manifest_this_check_cannot_read_fails_rather_than_reading_nothing() {
-    for (manifest, expected) in [
-        ("[[actions]\ntype = \"symlink\"\n", "is not TOML"),
-        ("actions = \"symlink\"\n", "not an array"),
-        ("[[actions]]\nid = \"zshrc\"\n", "position 1"),
-        (
-            "[[actions]]\ntype = \"symlink\"\n\n[[actions]]\ntype = 7\n",
-            "position 2",
-        ),
-        ("actions = [\"symlink\"]\n", "position 1"),
-    ] {
-        let reason = not_an_inventory(manifest);
-        assert!(
-            reason.contains(expected),
-            "`{expected}` is not why this manifest has no inventory: {reason}"
-        );
-    }
+[actions]
+include-remote corporate vars.type=not-an-action
+symlink a ~/a
+symlink b ~/b
+";
+    assert_eq!(
+        declared_action_types(manifest),
+        ["include-remote", "symlink"]
+    );
+    assert!(declared_action_types("[vars]\nwork: false\n").is_empty());
 }
 
 /// Return a sample action enum with comments and attributes for scanner tests.

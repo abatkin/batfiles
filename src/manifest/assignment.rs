@@ -8,10 +8,8 @@ use batfiles_format::dotted_key;
 use serde::Deserialize;
 
 use crate::manifest::data::DataValue;
-use crate::manifest::file::ManifestFormat;
 use crate::manifest::template::TemplateString;
 use crate::manifest::template::typed::TypedExpression;
-use crate::output::quoted_value;
 
 /// A structured file format whose values can be assigned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -50,54 +48,53 @@ impl fmt::Display for ConfigFormat {
     }
 }
 
-/// One entry of `[[actions.values]]`. A validated one has a nonempty path and writes exactly one
-/// of `value`, `expression`, and `template`.
+/// One assignment of an `edit-config` block.
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(try_from = "AssignmentFields")]
 pub(crate) struct Assignment {
-    /// The object keys that lead from the top of the file to the value, each one literal.
     pub path: ConfigPath,
-    /// The value itself. `${...}` in a string is not a template.
-    pub value: Option<DataValue>,
-    /// An expression for the value, evaluated only when the value is needed.
-    pub expression: Option<TypedExpression>,
-    /// A template for the value, which is then a string, evaluated only when the value is needed.
-    pub template: Option<TemplateString>,
+    pub source: AssignmentSource,
 }
 
 /// Where an assignment's value comes from.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum AssignmentSource<'a> {
-    Value(&'a DataValue),
-    Expression(&'a TypedExpression),
-    Template(&'a TemplateString),
+#[derive(Debug)]
+pub(crate) enum AssignmentSource {
+    /// The value itself. `${...}` in a string is not a template.
+    Value(DataValue),
+    /// An expression for the value, evaluated only when the value is needed.
+    Expression(TypedExpression),
+    /// A template for the value, which is then a string, evaluated only when the value is needed.
+    Template(TemplateString),
 }
 
-impl Assignment {
-    /// The one source the assignment writes, or `None` if it writes none or several.
-    pub fn source(&self) -> Option<AssignmentSource<'_>> {
-        match (&self.value, &self.expression, &self.template) {
-            (Some(value), None, None) => Some(AssignmentSource::Value(value)),
-            (None, Some(expression), None) => Some(AssignmentSource::Expression(expression)),
-            (None, None, Some(template)) => Some(AssignmentSource::Template(template)),
-            _ => None,
-        }
-    }
+/// An [`Assignment`] as the document holds it, with its source in the field of that name.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct AssignmentFields {
+    path: ConfigPath,
+    value: Option<DataValue>,
+    expression: Option<TypedExpression>,
+    template: Option<TemplateString>,
+}
 
-    /// The fields the assignment writes a source in, in the order documented.
-    pub fn sources_written(&self) -> Vec<&'static str> {
-        [
-            ("value", self.value.is_some()),
-            ("expression", self.expression.is_some()),
-            ("template", self.template.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(field, written)| written.then_some(field))
-        .collect()
+impl TryFrom<AssignmentFields> for Assignment {
+    type Error = &'static str;
+
+    fn try_from(fields: AssignmentFields) -> Result<Self, Self::Error> {
+        let source = match (fields.value, fields.expression, fields.template) {
+            (Some(value), None, None) => AssignmentSource::Value(value),
+            (None, Some(expression), None) => AssignmentSource::Expression(expression),
+            (None, None, Some(template)) => AssignmentSource::Template(template),
+            _ => return Err("an assignment has one value, expression, or template"),
+        };
+        Ok(Self {
+            path: fields.path,
+            source,
+        })
     }
 }
 
-/// Object keys leading to a value.
+/// The object keys that lead from the top of a file to a value, each one literal.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct ConfigPath(Vec<String>);
@@ -107,21 +104,16 @@ impl ConfigPath {
         &self.0
     }
 
-    /// The path as a manifest in `format` writes it: the dotted key of a native assignment, or the
-    /// array of a TOML one. Either way, a key holding a `.` is not mistaken for two.
-    pub fn written_in(&self, format: ManifestFormat) -> String {
-        match format {
-            ManifestFormat::Native => dotted_key(&self.0),
-            ManifestFormat::Toml => {
-                let keys: Vec<String> = self.0.iter().map(|key| quoted_value(key)).collect();
-                format!("[{}]", keys.join(", "))
-            }
-        }
-    }
-
     /// Whether this path names `other`'s value or an object that holds it.
     pub fn leads_to(&self, other: &Self) -> bool {
         other.0.starts_with(&self.0)
+    }
+}
+
+/// The path as a manifest writes it, as one dotted key. A key holding a `.` has quotes there.
+impl fmt::Display for ConfigPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&dotted_key(&self.0))
     }
 }
 

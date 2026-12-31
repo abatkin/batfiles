@@ -12,11 +12,7 @@ const BODY: &[u8] = b"fetched over TLS\n";
 fn fetching(server: &HttpsServer) -> Tree {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "fetch-file"
-source = "{}/tool.conf"
-dest = "~/tool.conf"
-"#,
+        "[actions]\nfetch-file {}/tool.conf ~/tool.conf\n",
         server.address()
     ));
     tree

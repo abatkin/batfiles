@@ -62,7 +62,9 @@ instead of leaving a pointer heading behind, and do not maintain a second copy
 of the moved rules.
 
 Use fenced code blocks with a language, such as `sh`, `powershell`, `toml`, or
-`text`. Shell examples intended for copying omit prompt characters. Show
+`text`. Mark a whole `batfiles.conf` as `conf`, section headers included: a test
+reads and rewrites every such block. Use `text` for part of a manifest and for a
+clone list, and `toml` for machine-local files and TOML that an action edits. Shell examples intended for copying omit prompt characters. Show
 expected output separately, and explain quiet success where appropriate.
 Use reserved example domains for illustrative network sources. Executable
 examples and tests use isolated homes, state, and local repositories or servers;

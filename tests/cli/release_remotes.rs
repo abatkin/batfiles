@@ -31,28 +31,24 @@ const SECOND: &str = "#!/bin/sh\necho second\n";
 fn manifest(forge: &ForgeServer, credentials: &str, remote: &str) -> String {
     format!(
         r#"{}
-[remotes.tool]
-{remote}
+[remotes]
+tool: {remote}
 
-[[actions]]
-type = "run"
-id = "installed"
-command = "echo ran >> ran.log"
-trigger = {{ after = "@tool" }}
+[actions]
+installed: run "echo ran >> ran.log" trigger.after=@tool
 "#,
         forge.declaration(credentials)
     )
 }
 
 /// An archive remote unpacking the release's tarball.
-const ARCHIVE_REMOTE: &str = r#"type = "archive"
-archive-root = "*"
-release = { forge = "corp", repo = "owner/tool", tag = "v1.0", asset = "tool-*.tar.gz" }"#;
+const ARCHIVE_REMOTE: &str = "archive archive-root=*
+  release.forge=corp release.repo=owner/tool release.tag=v1.0 release.asset=tool-*.tar.gz";
 
 /// A file remote taking the release's executable, checked against `SHA256SUMS` too.
-const FILE_REMOTE: &str = r#"type = "file"
-executable = true
-release = { forge = "corp", repo = "owner/tool", tag = "v1.0", asset = "tool-linux", checksums = "SHA256SUMS" }"#;
+const FILE_REMOTE: &str = "file executable=true
+  release.forge=corp release.repo=owner/tool release.tag=v1.0 release.asset=tool-linux
+  release.checksums=SHA256SUMS";
 
 fn materialization(tree: &Tree) -> PathBuf {
     tree.path("repo/remotes/tool")
@@ -452,7 +448,7 @@ fn a_new_pin_or_selector_rechecks_the_same_payload() {
     tree.write_manifest(&manifest(&forge, "none", ARCHIVE_REMOTE));
     sync(&tree).assert().success();
 
-    let pinned = format!("{ARCHIVE_REMOTE}\nsha256 = \"{}\"", sha256(&bytes));
+    let pinned = format!("{ARCHIVE_REMOTE} sha256={}", sha256(&bytes));
     let exact = pinned.replace("tool-*.tar.gz", ARCHIVE);
     for remote in [pinned, exact] {
         forge.forget();
@@ -475,11 +471,7 @@ fn a_preview_with_a_new_pin_cannot_fall_back_on_the_old_installation() {
     // The pin changes the required installation without changing the lookup fingerprint.
     let replacement = archive(SECOND);
     forge.update(|assets| assets[0] = ForgeAsset::new(101, ARCHIVE, &replacement));
-    let pinned = format!(
-        r#"{ARCHIVE_REMOTE}
-sha256 = "{}""#,
-        sha256(&replacement)
-    );
+    let pinned = format!("{ARCHIVE_REMOTE} sha256={}", sha256(&replacement));
     tree.write_manifest(&manifest(&forge, "none", &pinned));
     sync(&tree).arg("--dry-run").assert().success();
     forge.stop();
@@ -500,7 +492,7 @@ fn a_failed_archive_update_preserves_the_file_update_and_its_trigger_for_retry()
     };
     let forge = ForgeServer::http(assets(100, FIRST));
     let tree = Tree::new();
-    let remotes = format!("{FILE_REMOTE}\n\n[remotes.tools]\n{ARCHIVE_REMOTE}");
+    let remotes = format!("{FILE_REMOTE}\ntools: {ARCHIVE_REMOTE}");
     tree.write_manifest(&manifest(&forge, "none", &remotes));
     let cache = || {
         let text = fs::read_to_string(tree.path("cache/releases.toml")).expect("release cache");
@@ -743,7 +735,7 @@ fn unsupported_verification_is_rejected_before_resolving_an_installed_release() 
         checksums(201, bytes, FILE),
     ]);
     let tree = Tree::new();
-    let pinned = format!("{FILE_REMOTE}\nsha256 = \"{}\"", sha256(bytes));
+    let pinned = format!("{FILE_REMOTE} sha256={}", sha256(bytes));
     tree.write_manifest(&manifest(&forge, "none", &pinned));
     sync(&tree).assert().success();
     assert!(forge.downloaded(101) && forge.downloaded(201));
@@ -754,10 +746,10 @@ fn unsupported_verification_is_rejected_before_resolving_an_installed_release() 
     forge.forget();
 
     for (setting, error) in [
-        (r#"verify = "unsupported""#, "unknown variant `unsupported`"),
-        ("unsupported = {}", "unknown field `unsupported`"),
+        ("verify=unsupported", "`release.verify` must be `digest`"),
+        ("unsupported=x", "unknown attribute `release.unsupported`"),
     ] {
-        let invalid = pinned.replace("release = {", &format!("release = {{ {setting},"));
+        let invalid = format!("{pinned} release.{setting}");
         tree.write_manifest(&manifest(&forge, "none", &invalid));
         let stderr = stderr_of(&sync(&tree).arg("--refresh-remotes").assert().failure());
         assert!(stderr.contains(error), "{stderr}");
@@ -967,8 +959,7 @@ fn incompatible_builds_require_explicit_selection_before_download() {
         ForgeAsset::new(102, "tool-linux-mips64", SECOND.as_bytes()),
     ]);
     let tree = Tree::new();
-    let remote = r#"type = "file"
-release = { forge = "corp", repo = "owner/tool", tag = "v1.0" }"#;
+    let remote = "file release.forge=corp release.repo=owner/tool release.tag=v1.0";
     tree.write_manifest(&manifest(&forge, "none", remote));
     let stderr = stderr_of(&sync(&tree).assert().failure());
     for expected in [
@@ -981,7 +972,7 @@ release = { forge = "corp", repo = "owner/tool", tag = "v1.0" }"#;
     assert!(!forge.downloaded(101) && !forge.downloaded(102));
     assert!(!materialization(&tree).exists());
 
-    let explicit = remote.replace(" }", r#", asset = "tool-*-mips64" }"#);
+    let explicit = format!("{remote} release.asset=tool-*-mips64");
     tree.write_manifest(&manifest(&forge, "none", &explicit));
     sync(&tree).assert().success();
     assert!(forge.downloaded(102));

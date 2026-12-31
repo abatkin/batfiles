@@ -77,11 +77,6 @@ fetch() {
     fi
 }
 
-# Whether anything is at $1, a broken symlink included.
-present() {
-    [ -e "$1" ] || [ -L "$1" ]
-}
-
 # Stop, saying how to set up a machine from no checkout.
 no_checkout() {
     say "this runs from a checkout of a batfiles repository; to set up a machine without one, run:"
@@ -97,10 +92,7 @@ main() {
     esac
     [ -f "$0" ] || no_checkout
     dir=$(CDPATH='' cd "$dir" && pwd) || fail "cannot enter $dir"
-    if present "$dir/batfiles.conf" && present "$dir/batfiles.toml"; then
-        fail "$dir has both batfiles.conf and batfiles.toml; a repository has one manifest, so remove or rename one of them"
-    fi
-    [ -f "$dir/batfiles.conf" ] || [ -f "$dir/batfiles.toml" ] || no_checkout
+    [ -f "$dir/batfiles.conf" ] || no_checkout
 
     version=${BATFILES_VERSION#v}
     [ "$version" != latest ] || version=

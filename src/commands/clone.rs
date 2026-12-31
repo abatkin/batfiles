@@ -6,7 +6,7 @@ use crate::commands::Session;
 use crate::error::Error;
 use crate::filesystem::mode::RunMode;
 use crate::filesystem::paths;
-use crate::manifest::file::ManifestFile;
+use crate::manifest::file;
 use crate::output::{Verb, escape_controls, shown_path};
 use crate::run;
 use crate::run::bootstrap::BootstrapDecisions;
@@ -44,7 +44,7 @@ pub(crate) fn run(args: &CloneArgs, session: &Session<'_>) -> Result<(), Error> 
     ));
 
     // Report a missing manifest as a clone error before entering synchronization.
-    if ManifestFile::find(dest)?.is_none() {
+    if file::find(dest)?.is_none() {
         return Err(Error::ClonedWithoutManifest { path: dest.clone() });
     }
 

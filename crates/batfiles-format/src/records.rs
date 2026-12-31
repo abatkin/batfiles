@@ -1,4 +1,4 @@
-//! What each record of a native manifest or a clone list is written with: its required fields in
+//! What each record of a manifest or a clone list is written with: its required fields in
 //! the order they are written, and how the value of each field is read.
 //!
 //! The types of the `batfiles` package decide which records are valid. Tests there hold these
@@ -10,15 +10,34 @@ use crate::path::{FieldPath, Step};
 /// The section that holds plain TOML, which a document keeps as text.
 pub(crate) const DATA: &str = "data";
 
-/// Every section of a manifest.
-pub const SECTIONS: [&str; 6] = [
-    "remotes",
-    "forges",
-    "actions",
-    "vars",
-    DATA,
-    "default-disabled",
+/// The records a manifest section holds, or its plain TOML data.
+#[derive(Clone, Copy)]
+pub(crate) enum Section {
+    Named(&'static [RecordType]),
+    List(&'static [RecordType]),
+    Data,
+}
+
+const SECTIONS: &[(&str, Section)] = &[
+    ("remotes", Section::Named(REMOTES)),
+    ("forges", Section::Named(&[FORGE])),
+    ("actions", Section::List(ACTIONS)),
+    ("vars", Section::Named(&[VARIABLE])),
+    (DATA, Section::Data),
+    ("default-disabled", Section::List(CANDIDATES)),
 ];
+
+/// The section names in the order used in diagnostics.
+pub fn section_names() -> impl Iterator<Item = &'static str> {
+    SECTIONS.iter().map(|&(name, _)| name)
+}
+
+pub(crate) fn section(name: &str) -> Option<Section> {
+    SECTIONS
+        .iter()
+        .find(|(key, _)| *key == name)
+        .map(|&(_, section)| section)
+}
 
 /// The section that holds the entries of a clone list, which writes no header for it.
 pub const ENTRIES: &str = "entries";
@@ -37,18 +56,15 @@ pub struct RecordType {
     pub block: Option<&'static str>,
 }
 
-/// What a record is. The first two start with their type, after any label, and any other with its
+/// What a record is. A typed one starts with its type, after any label, and any other with its
 /// first value, since where it is says what it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordKind {
-    /// An action or a remote.
+    /// An action, a remote, or a bootstrap candidate.
     Typed,
-    /// One that `[default-disabled]` lists.
-    Candidate,
     Forge,
+    /// A variable, or one of its cases.
     Variable,
-    /// One of the cases of a variable.
-    Case,
     /// An entry of a clone list.
     CloneList,
 }
@@ -62,27 +78,12 @@ impl RecordType {
     /// Whether a record like this writes `name` as its type. For any other, `name` is only what an
     /// error calls it.
     pub fn writes_type(&self) -> bool {
-        matches!(self.kind, RecordKind::Typed | RecordKind::Candidate)
+        self.kind == RecordKind::Typed
     }
 
-    /// Whether this is what `[default-disabled]` lists. One with only an `id` is that string.
-    pub(crate) fn is_candidate(&self) -> bool {
-        self.kind == RecordKind::Candidate
-    }
-
-    /// Whether this is a variable. One with only a value is that string, and not a table.
-    pub fn is_variable(&self) -> bool {
-        self.kind == RecordKind::Variable
-    }
-
-    /// Whether this is one of the cases of a variable.
-    pub(crate) fn is_case(&self) -> bool {
-        self.kind == RecordKind::Case
-    }
-
-    /// Whether a record like this can have a `command` in place of its value.
+    /// Whether this is a variable or a case, which can have a `command` in place of its value.
     pub fn takes_command(&self) -> bool {
-        self.is_variable() || self.is_case()
+        self.kind == RecordKind::Variable
     }
 
     /// The fields written as `key=value`, in any order.
@@ -97,8 +98,16 @@ impl RecordType {
     }
 }
 
-/// Which of `types` describes `record`, going by its `type`.
-pub(crate) fn typed(types: &'static [RecordType], record: &Value) -> Option<&'static RecordType> {
+/// Which of `types` describes `record`: the one that is its `type`, or the only one there is.
+pub(crate) fn shape_of(
+    types: &'static [RecordType],
+    record: &Value,
+) -> Option<&'static RecordType> {
+    if let [only] = types
+        && !only.writes_type()
+    {
+        return Some(only);
+    }
     match &record.content.as_table()?.get("type")?.content {
         Content::String(name) => types.iter().find(|shape| shape.name == name),
         _ => None,
@@ -106,34 +115,27 @@ pub(crate) fn typed(types: &'static [RecordType], record: &Value) -> Option<&'st
 }
 
 /// The record of `document` that `path` is in or leads to, as the number of its steps that lead
-/// there, and what the record is written with. None outside any record, in `[data]`, and in a
-/// record whose type is missing or unknown.
+/// there, and what the record is written with. None outside any record and in `[data]`.
 pub fn record_at(document: &Document, path: &FieldPath) -> Option<(usize, &'static RecordType)> {
     let steps = path.steps();
-    let typed = |types| {
-        let record = FieldPath::from(steps.get(..2)?.to_vec());
-        typed(types, document.get(&record)?)
-    };
-    let (Step::Key(section), Some(second)) = (steps.first()?, steps.get(1)) else {
+    let [Step::Key(section), _, inside @ ..] = steps else {
         return None;
     };
-    match (section.as_str(), second) {
-        ("actions", _) => Some((2, typed(ACTIONS)?)),
-        ("remotes", _) => Some((2, typed(REMOTES)?)),
-        ("forges", _) => Some((2, &FORGE)),
-        (ENTRIES, _) => Some((2, &ENTRY)),
-        ("vars", _) => match steps.get(2..4) {
-            Some([Step::Key(cases), Step::Index(_)]) if VARIABLE.block == Some(cases) => {
-                Some((4, &CASE))
-            }
-            _ => Some((2, &VARIABLE)),
+    let types = match section.as_str() {
+        ENTRIES => std::slice::from_ref(&ENTRY),
+        name => match self::section(name)? {
+            Section::Named(types) | Section::List(types) => types,
+            Section::Data => return None,
         },
-        ("default-disabled", Step::Key(list)) if steps.len() > 2 => {
-            let (_, shape) = CANDIDATES.iter().find(|(name, _)| name == list)?;
-            Some((3, shape))
-        }
-        _ => None,
+    };
+    if let [Step::Key(cases), Step::Index(_), ..] = inside
+        && section == "vars"
+        && VARIABLE.block == Some(cases)
+    {
+        return Some((4, &CASE));
     }
+    let record = document.get(&FieldPath::from(steps[..2].to_vec()))?;
+    Some((2, shape_of(types, record)?))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -151,7 +153,6 @@ pub enum Kind {
     /// Text in which `${...}` means nothing.
     Literal,
     /// Literal text that names a file or directory of a repository, as `path` or `@remote/path`.
-    /// TOML can also write one in a remote as a table with `remote` and `path`.
     RepositoryPath,
     /// Text that batfiles evaluates the `${...}` in.
     Template,
@@ -221,7 +222,6 @@ const CAPTURE: &[Field] = &[
     literal("cache"),
 ];
 
-const ADDRESS: &[Field] = &[literal("id")];
 const FROM_REPOSITORY: &[Field] = &[repository_path("source"), template("dest")];
 const CHILDREN: &[Field] = &[repository_path("source-dir"), template("dest-dir")];
 const FROM_ELSEWHERE: &[Field] = &[template("source"), template("dest")];
@@ -413,7 +413,7 @@ pub const FORGE: RecordType = RecordType {
     block: None,
 };
 
-/// A `[vars]` record. One with only a value is that string, and not a table.
+/// A `[vars]` record, which has a value, a `command`, or a block of cases.
 pub const VARIABLE: RecordType = RecordType {
     kind: RecordKind::Variable,
     name: "a variable",
@@ -424,7 +424,7 @@ pub const VARIABLE: RecordType = RecordType {
 
 /// One line of a variable's block.
 pub const CASE: RecordType = RecordType {
-    kind: RecordKind::Case,
+    kind: RecordKind::Variable,
     name: "a case",
     positional: &[template("value")],
     attributes: &[&[literal("when")], CAPTURE],
@@ -440,16 +440,14 @@ pub const ENTRY: RecordType = RecordType {
     block: None,
 };
 
-/// The types of `[default-disabled]` record, and the list each goes in. One with only an `id` is
-/// that string, and not a table.
-pub const CANDIDATES: &[(&str, RecordType)] = &[
-    ("actions", candidate("action")),
-    ("groups", candidate("group")),
-];
+/// Every type of `[default-disabled]` record.
+pub const CANDIDATES: &[RecordType] = &[candidate("action"), candidate("group")];
+
+const ADDRESS: &[Field] = &[literal("id")];
 
 const fn candidate(name: &'static str) -> RecordType {
     RecordType {
-        kind: RecordKind::Candidate,
+        kind: RecordKind::Typed,
         name,
         positional: ADDRESS,
         attributes: &[GATE],

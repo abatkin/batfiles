@@ -6,24 +6,19 @@ a declared *remote* supplies additional content.
 
 ## Use a remote's files
 
-Add a Git remote near the top of `batfiles.toml`, before `[[actions]]`:
+Add a Git remote to `batfiles.conf`:
 
-```toml
-[remotes.shared]
-type = "git"
-url = "https://git.example.com/team/dotfiles.git"
-ref = "main"
+```conf
+[remotes]
+shared: git https://git.example.com/team/dotfiles.git ref=main
 ```
 
 Replace the URL with your shared repository. Its ordinary files can be used
 without a manifest:
 
-```toml
-[[actions]]
-type = "copy"
-id = "shared-editor"
-source = "@shared/files/editor.toml"
-dest = "~/.config/my-editor/settings.toml"
+```conf
+[actions]
+shared-editor: copy @shared/files/editor.toml ~/.config/my-editor/settings.toml
 ```
 
 `sync` fetches the remote into `remotes/shared/` before applying actions.
@@ -33,15 +28,12 @@ refresh it deliberately when you want updated starting content.
 
 ## Include the remote's actions
 
-If the shared repository has its own `batfiles.toml`, you can include its actions
+If the shared repository has its own `batfiles.conf`, you can include its actions
 instead of declaring copies yourself:
 
-```toml
-[[actions]]
-type = "include-remote"
-id = "team"
-remote = "shared"
-install-groups = ["editor"]
+```conf
+[actions]
+team: include-remote shared install-groups=[editor]
 ```
 
 This includes actions in the shared manifest's `editor` group, at this position
@@ -58,7 +50,7 @@ the included manifest's own remotes are ignored. See
 
 ## Address included actions
 
-If the shared manifest has an action with `id = "settings"`, the inclusion
+If the shared manifest has an action with the ID `settings`, the inclusion
 above exposes it as `team.settings`:
 
 ```sh
@@ -76,29 +68,24 @@ See [addresses](../cmdline.md#addresses).
 
 Gate both the remote and its inclusion:
 
-```toml
+```conf
 [vars]
-work = "false"
+work: false
 
-[remotes.shared]
-type = "git"
-url = "https://git.example.com/team/dotfiles.git"
-when = "work"
+[remotes]
+shared: git https://git.example.com/team/dotfiles.git when=work
 
-[[actions]]
-type = "include-remote"
-id = "team"
-remote = "shared"
-when = "work"
+[actions]
+team: include-remote shared when=work
 ```
 
 Set `batfiles vars set work true` on a work machine. Disabling only the inclusion
 does not prevent `sync` from contacting an otherwise eligible remote; the
 remote's own condition controls that.
 
-An inclusion can pass static values through `vars = { profile = "work" }`.
+An inclusion can pass static values through `vars.profile=work`.
 Included dynamic commands are disabled unless the leaf explicitly sets
-`allow-dynamic-vars = true` on the Git remote. See
+`allow-dynamic-vars=true` on the Git remote. See
 [inclusion variables](../actions/include-remote.md#variables-for-one-inclusion).
 
 The [shared-dotfiles sample](https://github.com/batfiles-samples/shared-dotfiles#included-from-another-repository)
@@ -113,20 +100,15 @@ An included manifest uses its own [`[data]`](../variables.md#data), as it does
 when it is synced alone. Replace whole top-level keys of it with values written
 in the inclusion, under `data`, or with your leaf's own, named in `pass-data`:
 
-```toml
+```conf
 [data]
 models = { best = ["model-a"], worst = ["model-d"] }
 
-[remotes.shared]
-type = "git"
-url = "https://git.example.com/team/dotfiles.git"
+[remotes]
+shared: git https://git.example.com/team/dotfiles.git
 
-[[actions]]
-type = "include-remote"
-id = "team"
-remote = "shared"
-pass-data = ["models"]
-data = { packages = ["git", "curl"] }
+[actions]
+team: include-remote shared pass-data=[models] data.packages=["git", "curl"]
 ```
 
 A passed key has the value your leaf reads, so a machine that replaces `models`
@@ -137,7 +119,7 @@ so is one named in both fields. See
 
 **Your leaf's variables are not held back like this.** Every inclusion can read
 all of them. A variable built from something private, such as
-`token = "${env.API_TOKEN}"` or `path = "${data.private['path']}"`, gives that
+`token: ${env.API_TOKEN}` or `path: ${data.private['path']}`, gives that
 text to each repository you include, which can
 [send it elsewhere](../actions/include-remote.md#templates-and-the-host-environment).
 
@@ -149,17 +131,12 @@ data, so you can compare the results.
 
 A `template` action in your leaf can render a file from a remote:
 
-```toml
-[remotes.shared]
-type = "git"
-url = "https://git.example.com/team/dotfiles.git"
-ref = "main"
+```conf
+[remotes]
+shared: git https://git.example.com/team/dotfiles.git ref=main
 
-[[actions]]
-type = "template"
-id = "team-shell"
-source = "@shared/templates/shell.tmpl"
-dest = "~/.config/team/shell.conf"
+[actions]
+team-shell: template @shared/templates/shell.tmpl ~/.config/team/shell.conf
 ```
 
 What the template can read depends on which manifest declares the *action*, not
@@ -168,7 +145,7 @@ on where the file is from:
 | Action declared in | The template reads |
 | --- | --- |
 | Your leaf, as here | Everything your leaf can: its variables, all its data with this machine's `data.toml`, and the environment |
-| The included manifest | The inclusion's variables, your leaf's among them, and the inclusion's data. The environment only if you set `allow-env-templates = true` on the remote. |
+| The included manifest | The inclusion's variables, your leaf's among them, and the inclusion's data. The environment only if you set `allow-env-templates=true` on the remote. |
 
 So use a remote's file this way only if you trust the repository. A later update
 of the remote can change what the template reads and writes into the file; set

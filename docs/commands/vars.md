@@ -53,12 +53,10 @@ output. Resolve `[vars]`, `vars.toml`, and `BATFILES_VAR_*` using
 accepted. Host `facts`/`env` and inclusion-local scopes are not listed.
 
 ```text
-editor  = "nvim" (vars.toml; over batfiles.toml)
-profile = "work" (vars.toml; over batfiles.toml)
-rank    = "9" (BATFILES_VAR_*; over batfiles.toml)
+editor  = "nvim" (vars.toml; over batfiles.conf)
+profile = "work" (vars.toml; over batfiles.conf)
+rank    = "9" (BATFILES_VAR_*; over batfiles.conf)
 ```
-
-A manifest is named by its own file, `batfiles.conf` or `batfiles.toml`.
 
 | Option | Effect |
 | --- | --- |
@@ -80,10 +78,10 @@ block naming only variables declared by their overrides or included manifest:
 
 ```text
 variables:
-  profile = "personal" (batfiles.toml)
+  profile = "personal" (batfiles.conf)
 include-remote `corp` variables:
-  editor  = "vim" (batfiles.toml of include-remote `corp`)
-  profile = "work" (include-remote `corp`; over batfiles.toml)
+  editor  = "vim" (batfiles.conf of include-remote `corp`)
+  profile = "work" (include-remote `corp`; over batfiles.conf)
 ```
 
 Blocks appear during assembly, before action output. An unopened inclusion or
@@ -92,17 +90,17 @@ one declaring no variables has no block. An unnamed inclusion uses its
 layer still appear with the winning origin:
 
 ```text
-profile = "lab" (vars.toml; over include-remote `corp`, batfiles.toml)
+profile = "lab" (vars.toml; over include-remote `corp`, batfiles.conf)
 ```
 
 A winning dynamic declaration includes its capture state:
 
 ```text
-email  = "me@corp.example" (batfiles.toml, command)
-has_op = "false" (batfiles.toml, command could not start)
-shell  = "zsh" (batfiles.toml, cached 3h ago)
-team   = "platform" (batfiles.toml, command failed, cached 2d ago)
-token  = no value (batfiles.toml, command exited with status 127)
+email  = "me@corp.example" (batfiles.conf, command)
+has_op = "false" (batfiles.conf, command could not start)
+shell  = "zsh" (batfiles.conf, cached 3h ago)
+team   = "platform" (batfiles.conf, command failed, cached 2d ago)
+token  = no value (batfiles.conf, command exited with status 127)
 ```
 
 A declaration left with no value shows why its capture failed, such as
@@ -113,8 +111,8 @@ to find it: batfiles prints no warning when a capture leaves
 the field and why, never the field's template or values:
 
 ```text
-has_vault = no value (batfiles.toml, command reads `vault`: not cached)
-mistyped  = no value (batfiles.toml, command cannot be evaluated at character 10: cannot use string as number (reads `secret`))
+has_vault = no value (batfiles.conf, command reads `vault`: not cached)
+mistyped  = no value (batfiles.conf, command cannot be evaluated at character 10: cannot use string as number (reads `secret`))
 ```
 
 A winning [template](../variables.md#variables) shows its value, then the
@@ -123,10 +121,10 @@ shows `no value` with the reason, which names variables but never values. A
 value with no `${` shows as it is:
 
 ```text
-email    = "me@personal.example.com" (batfiles.toml, template "me@${profile}.example.com")
-greeting = no value (batfiles.toml, template "hello ${team}", reads `team`: not cached)
-profile  = "personal" (batfiles.toml)
-work     = no value (batfiles.toml, template "${nope}", `nope` is not declared)
+email    = "me@personal.example.com" (batfiles.conf, template "me@${profile}.example.com")
+greeting = no value (batfiles.conf, template "hello ${team}", reads `team`: not cached)
+profile  = "personal" (batfiles.conf)
+work     = no value (batfiles.conf, template "${nope}", `nope` is not declared)
 ```
 
 A variable [chosen by case](../variables.md#variables-chosen-by-case) names
@@ -134,12 +132,12 @@ the chosen case by its position, then describes that case as a template or
 dynamic declaration in its place is described. One that chose no case says why:
 
 ```text
-editor     = "gvim" (batfiles.toml, case 2)
-email      = "me@corp.example" (batfiles.toml, case 1, cached 3h ago)
-pager      = "less -R" (batfiles.toml, case 3, template "less ${less_flags}")
-shell      = no value (batfiles.toml, case 1, command exited with status 127)
-team       = no value (batfiles.toml, no case matched)
-work_email = no value (batfiles.toml, case 1 when cannot be evaluated: `work` is not declared)
+editor     = "gvim" (batfiles.conf, case 2)
+email      = "me@corp.example" (batfiles.conf, case 1, cached 3h ago)
+pager      = "less -R" (batfiles.conf, case 3, template "less ${less_flags}")
+shell      = no value (batfiles.conf, case 1, command exited with status 127)
+team       = no value (batfiles.conf, no case matched)
+work_email = no value (batfiles.conf, case 1 when cannot be evaluated: `work` is not declared)
 ```
 
 An inclusion's override shows the same way under its block. A listing or `-vv`,
@@ -150,9 +148,9 @@ even when nothing reads them, and prints none of that scope's variables.
 `command` means captured now; cache ages use the largest
 whole unit. Under `--no-refresh`, stale entries say `stale, cached 2d ago`,
 entries [`vars refresh`](#vars-refresh) marked say
-`marked stale, cached 2d ago` whatever their age, missing entries say `no value (batfiles.toml, not cached)`, and a key
+`marked stale, cached 2d ago` whatever their age, missing entries say `no value (batfiles.conf, not cached)`, and a key
 whose entries were all captured by other resolutions says
-`no value (batfiles.toml, cached for a different declaration)`; see
+`no value (batfiles.conf, cached for a different declaration)`; see
 [cache provenance](../state.md#freshness-and-refresh-behavior). A template or a
 declaration's field reading such a variable has no value, and lists as
 `greeting` or `has_vault` does above. A declaration's fields are still evaluated

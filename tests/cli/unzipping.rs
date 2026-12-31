@@ -16,15 +16,12 @@ const TOOL: &[Member] = &[
     Member::File("tool-1.0/README.md", 0o644, "# tool\n"),
 ];
 
-/// A tree whose manifest declares one `fetch-archive` of `/tool.zip`, with `extra` added.
-fn one_zip(server: &Server, extra: &str) -> Tree {
+/// A tree whose manifest declares one `fetch-archive` of `/tool.zip`, with `attributes`
+/// added.
+fn one_zip(server: &Server, attributes: &str) -> Tree {
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[[actions]]
-type = "fetch-archive"
-source = "{}/tool.zip"
-dest = "~/.local/tool"
-{extra}"#,
+        "[actions]\nfetch-archive {}/tool.zip ~/.local/tool {attributes}\n",
         server.address()
     ));
     tree
@@ -50,7 +47,7 @@ fn a_zip_is_unpacked_whichever_way_its_entries_are_compressed() {
         CompressionMethod::Bzip2,
     ] {
         let server = serving(zip_archive(TOOL, method));
-        let tree = one_zip(&server, "archive-root = \"*\"\n");
+        let tree = one_zip(&server, "archive-root=*");
 
         let assertion = tree.batfiles().arg("sync").assert().success();
 
@@ -76,7 +73,7 @@ fn a_zip_made_on_unix_keeps_the_modes_and_links_it_records() {
     let mut members = TOOL.to_vec();
     members.push(Member::Symlink("tool-1.0/bin/alias", "tool"));
     let server = serving(zip_archive(&members, CompressionMethod::Deflated));
-    let tree = one_zip(&server, "archive-root = \"*\"\n");
+    let tree = one_zip(&server, "archive-root=*");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -100,7 +97,7 @@ fn a_zip_made_on_unix_keeps_the_modes_and_links_it_records() {
 fn a_zip_made_on_windows_takes_the_modes_an_unstated_one_defaults_to() {
     let zip = as_if_made_on_windows(zip_archive(TOOL, CompressionMethod::Deflated));
     let server = serving(zip);
-    let tree = one_zip(&server, "archive-root = \"*\"\n");
+    let tree = one_zip(&server, "archive-root=*");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -130,7 +127,7 @@ fn executable_marks_what_a_zip_made_on_windows_could_not() {
 
     let zip = as_if_made_on_windows(zip_archive(TOOL, CompressionMethod::Deflated));
     let server = serving(zip);
-    let tree = one_zip(&server, "archive-root = \"*\"\nexecutable = \"bin/*\"\n");
+    let tree = one_zip(&server, "archive-root=* executable=bin/*");
 
     tree.batfiles().arg("sync").assert().success();
 
@@ -148,7 +145,7 @@ fn executable_marks_what_a_zip_made_on_windows_could_not() {
 #[test]
 fn filters_choose_what_a_zip_installs() {
     let server = serving(zip_archive(TOOL, CompressionMethod::Deflated));
-    let tree = one_zip(&server, "archive-root = \"*\"\ninclude = \"bin\"\n");
+    let tree = one_zip(&server, "archive-root=* include=bin");
 
     tree.batfiles().arg("sync").assert().success();
 

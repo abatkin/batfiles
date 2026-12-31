@@ -2,27 +2,24 @@
 
 Runs a command, as often as its trigger says.
 
-```toml
-[[actions]]
-type = "run"
-id = "mise-install"
-command = ["~/.local/bin/mise", "install"]
-trigger = { after = "mise" }
+```conf
+[actions]
+mise-install: run [~/.local/bin/mise, install] trigger.after=mise
 ```
 
 | Field | Type | Required | Description |
 | --- | --- | :---: | --- |
 | `command` | [template string](../variables.md#templates), or non-empty list of template strings | yes | A shell command line, or a program and its arguments run without a shell. |
-| `trigger` | [trigger](../triggers.md#triggers) | no | When the command runs. Defaults to `"always"`. |
+| `trigger` | [trigger](../triggers.md#triggers) | no | When the command runs. Defaults to `always`. |
 | `cwd` | [template string](../variables.md#templates) | no | Where the command runs. Never empty; `~` is the home, and a relative path starts from the declaring repository's root, which is the default. |
-| `env` | map of name to template string | no | Variables set for the command, on top of the environment it inherits. |
-| `command-timeout` | [duration](../variables.md#duration-values) | no | How long the command may run before it is killed. Greater than zero. Defaults to `"1m"`. |
+| `env` | template string for each name | no | `env.NAME=value`: variables set for the command, on top of the environment it inherits. |
+| `command-timeout` | [duration](../variables.md#duration-values) | no | How long the command may run before it is killed. Greater than zero. Defaults to `1m`. |
 | `allow-failure` | boolean | no | Whether a failed command warns instead of failing the run. Defaults to `false`. |
 
 A `run` action installs nothing. It is [selected](../cmdline.md#selecting-what-a-run-does)
 like any other action, and then its trigger decides whether the command runs.
 
-The [trigger](../triggers.md#triggers) may be any but `"missing"`, which is a
+The [trigger](../triggers.md#triggers) may be any but `missing`, which is a
 load error: a command has no destination that could be missing. A success is
 exit status 0. [`apply-action`](../commands/apply-action.md#apply-action) runs
 the command whatever its trigger says.
@@ -72,13 +69,9 @@ creates it.
 holds neither `=` nor NUL. A value is a template, so it can extend what the
 command inherits:
 
-```toml
-[[actions]]
-type = "run"
-id = "tools"
-command = "make install"
-cwd = "~/src/tools"
-env = { PREFIX = "${env.HOME}/.local", PATH = "${env.HOME}/.local/bin:${env.PATH}" }
+```conf
+[actions]
+tools: run "make install" cwd=~/src/tools env.PREFIX=${env.HOME}/.local env.PATH=${env.HOME}/.local/bin:${env.PATH}
 ```
 
 `~` is not expanded in an `env` value; write `${env.HOME}`. In an included
@@ -104,7 +97,7 @@ does:
 error: run mise-install: the command exited with status 1
 ```
 
-With `allow-failure = true` it is a warning instead, and the run continues with
+With `allow-failure=true` it is a warning instead, and the run continues with
 its exit status unaffected. Either way it is not a
 [success](../triggers.md#success), so the trigger stays due.
 
@@ -119,18 +112,16 @@ that is not due reports as [any triggered action](../triggers.md#dry-runs) does.
 A `run` action an [inclusion](include-remote.md#include-remote) contributes runs
 only if the leaf sets [`allow-commands`](../remotes.md#git) on the remote:
 
-```toml
-[remotes.corporate]
-type = "git"
-url = "git@git.example.com:it/dotfiles.git"
-allow-commands = true
+```conf
+[remotes]
+corporate: git git@git.example.com:it/dotfiles.git allow-commands=true
 ```
 
 Without it, the action is excluded with a warning naming the remote and the
 field, and the run continues:
 
 ```text
-warning: run corp.setup - skipped: remote `corporate` does not set `allow-commands = true`, so the `run` actions it contributes do not run
+warning: run corp.setup - skipped: remote `corporate` does not set `allow-commands=true`, so the `run` actions it contributes do not run
 ```
 
 `apply-action` naming it fails with that reason; the permission is not waived.

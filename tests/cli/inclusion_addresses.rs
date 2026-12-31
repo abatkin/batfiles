@@ -301,11 +301,7 @@ fn a_skip_qualified_by_an_inclusion_with_nothing_to_read_is_treated_the_same_way
         }),
         (vec!["sync", "--var", "work=false"], {
             let (_, tree) = synchronized();
-            let manifest = std::fs::read_to_string(tree.manifest()).expect("the fixture manifest");
-            tree.write_manifest(&manifest.replace(
-                "[remotes.corporate]\ntype = \"git\"",
-                "[remotes.corporate]\nwhen = \"work\"\ntype = \"git\"",
-            ));
+            tree.extend_record("corporate: git ", "when=work");
             tree
         }),
     ] {
@@ -331,7 +327,7 @@ fn a_skip_qualified_by_an_inclusion_with_nothing_to_read_is_treated_the_same_way
 #[test]
 fn a_skip_qualified_by_an_inclusion_that_was_read_and_holds_nothing_is_reported() {
     let origin = BareRepo::new();
-    origin.publish("batfiles.toml", "", "a remote with no actions");
+    origin.publish("batfiles.conf", "", "a remote with no actions");
     let tree = Tree::fixture("inclusion");
     tree.point_at_origin(&origin);
 
@@ -425,14 +421,6 @@ fn a_qualified_address_that_names_nothing_is_a_failure_like_any_other() {
 }
 
 #[cfg(unix)]
-/// Rewrite the leaf manifest, replacing `from` with `to` once.
-fn edit_manifest(tree: &Tree, from: &str, to: &str) {
-    let manifest = std::fs::read_to_string(tree.manifest()).expect("the leaf manifest");
-    assert!(manifest.contains(from), "the manifest has no `{from}`");
-    tree.write_manifest(&manifest.replacen(from, to, 1));
-}
-
-#[cfg(unix)]
 /// One way to exclude `corp` on this machine.
 struct Excluding {
     case: &'static str,
@@ -468,11 +456,7 @@ const EXCLUDING_CORP: [Excluding; 4] = [
     Excluding {
         case: "condition",
         exclude: |tree| {
-            edit_manifest(
-                tree,
-                "remote = \"corporate\"\n",
-                "remote = \"corporate\"\nwhen = \"work\"\n",
-            );
+            tree.extend_record("corp: include-remote ", "when=work");
             tree.batfiles()
                 .args(["vars", "set", "work", "false"])
                 .assert()
@@ -483,11 +467,7 @@ const EXCLUDING_CORP: [Excluding; 4] = [
     Excluding {
         case: "remote's condition",
         exclude: |tree| {
-            edit_manifest(
-                tree,
-                "[remotes.corporate]\n",
-                "[remotes.corporate]\nwhen = \"work\"\n",
-            );
+            tree.extend_record("corporate: git ", "when=work");
             tree.batfiles()
                 .args(["vars", "set", "work", "false"])
                 .assert()
@@ -601,20 +581,13 @@ fn two_inclusions_of_one_remote_are_two_sets_of_records() {
     let origin = BareRepo::from_fixture("corporate");
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.corporate]
-type = "git"
-url = "{}"
+        "[remotes]
+corporate: git {}
 
-[[actions]]
-type = "include-remote"
-id = "first"
-remote = "corporate"
-
-[[actions]]
-type = "include-remote"
-id = "second"
-remote = "corporate"
-"#,
+[actions]
+first:  include-remote corporate
+second: include-remote corporate
+",
         display(&origin.origin())
     ));
 
@@ -652,14 +625,12 @@ fn an_inclusion_written_without_an_id_runs_and_answers_to_nothing() {
     let origin = BareRepo::from_fixture("corporate");
     let tree = Tree::new();
     tree.write_manifest(&format!(
-        r#"[remotes.corporate]
-type = "git"
-url = "{}"
+        "[remotes]
+corporate: git {}
 
-[[actions]]
-type = "include-remote"
-remote = "corporate"
-"#,
+[actions]
+include-remote corporate
+",
         display(&origin.origin())
     ));
 

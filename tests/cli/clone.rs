@@ -13,7 +13,7 @@ const GITCONFIG: &str = "[user]\n\tname = cloned\n";
 fn origin_with(manifest: &str) -> BareRepo {
     let origin = BareRepo::new();
     origin.publish("files/gitconfig", GITCONFIG, "a file to install");
-    origin.publish("batfiles.toml", manifest, "declare what to install");
+    origin.publish("batfiles.conf", manifest, "declare what to install");
     origin
 }
 
@@ -47,7 +47,7 @@ fn a_repository_is_cloned_and_installed_in_one_command() {
     let repo = tree.path("repo");
     assert!(repo.join(".git").is_dir(), "the clone has no git directory");
     assert_eq!(
-        fs::read_to_string(repo.join("batfiles.toml")).expect("the cloned manifest"),
+        fs::read_to_string(repo.join("batfiles.conf")).expect("the cloned manifest"),
         one_copy("files/gitconfig", "~/.gitconfig")
     );
     assert_eq!(
@@ -87,7 +87,7 @@ fn control_characters_in_the_source_and_destination_are_escaped_in_messages() {
     };
 
     let (first, again, dest) = cloned(&origin(), "leaf");
-    assert!(dest.join("batfiles.toml").is_file(), "{first}");
+    assert!(dest.join("batfiles.conf").is_file(), "{first}");
     assert!(tree.home(".gitconfig").is_file(), "{first}");
     let said = first.lines().next().expect("a message");
     assert!(said.starts_with("cloned "), "{first}");
@@ -107,7 +107,7 @@ fn the_default_destination_is_dotfiles_under_the_selected_home() {
     cloning_unselected(&tree, &origin).assert().success();
 
     assert!(
-        tree.home("dotfiles").join("batfiles.toml").is_file(),
+        tree.home("dotfiles").join("batfiles.conf").is_file(),
         "the clone did not land in the default repository directory"
     );
     assert!(tree.home(".gitconfig").is_file(), "nothing was installed");
@@ -125,12 +125,12 @@ fn a_manifest_in_the_working_directory_selects_nothing() {
         .success();
 
     assert!(
-        tree.home("dotfiles").join("batfiles.toml").is_file(),
+        tree.home("dotfiles").join("batfiles.conf").is_file(),
         "the clone did not land in the default repository directory"
     );
     assert_eq!(
         entries(&working),
-        ["batfiles.toml"],
+        ["batfiles.conf"],
         "the working directory was written to"
     );
 }
@@ -199,7 +199,7 @@ fn a_git_repository_that_is_not_a_batfiles_one_is_named_as_such() {
     let assertion = cloning(&tree, &origin).assert().failure().code(1);
 
     let stderr = stderr_of(&assertion);
-    for expected in ["batfiles.toml", "not a batfiles one"] {
+    for expected in ["batfiles.conf", "not a batfiles one"] {
         assert!(stderr.contains(expected), "no `{expected}` in:\n{stderr}");
     }
     assert!(
@@ -221,7 +221,7 @@ fn a_synchronization_that_fails_keeps_the_clone() {
         "unexpected stderr:\n{stderr}"
     );
     assert!(
-        tree.path("repo").join("batfiles.toml").is_file(),
+        tree.path("repo").join("batfiles.conf").is_file(),
         "the clone was removed, so the manifest cannot be fixed and synchronized"
     );
     assert!(
@@ -238,25 +238,11 @@ fn the_selection_and_variable_options_reach_the_synchronization() {
         origin.publish(&format!("files/{name}"), name, "a file to install");
     }
     origin.publish(
-        "batfiles.toml",
-        r#"[[actions]]
-type = "copy"
-id = "always"
-source = "files/always"
-dest = "~/always"
-
-[[actions]]
-type = "copy"
-id = "skipped"
-source = "files/skipped"
-dest = "~/skipped"
-
-[[actions]]
-type = "copy"
-id = "gated"
-source = "files/gated"
-dest = "~/gated"
-when = "profile == 'work'"
+        "batfiles.conf",
+        r#"[actions]
+always:  copy files/always  ~/always
+skipped: copy files/skipped ~/skipped
+gated:   copy files/gated   ~/gated when="profile == 'work'"
 "#,
         "three actions, two of them conditional on the invocation",
     );
@@ -285,21 +271,19 @@ fn a_cloned_leaf_materializes_the_remotes_it_composes() {
     let tree = Tree::roots();
     let core = BareRepo::new();
     core.publish(
-        "batfiles.toml",
+        "batfiles.conf",
         &one_copy("files/corerc", "~/.corerc"),
         "what the remote installs",
     );
     core.publish("files/corerc", "# core\n", "the file it installs");
 
     let origin = origin_with(&format!(
-        r#"[remotes.core]
-type = "git"
-url = "{}"
+        "[remotes]
+core: git {}
 
-[[actions]]
-type = "include-remote"
-remote = "core"
-"#,
+[actions]
+include-remote core
+",
         display(&core.origin())
     ));
 
@@ -309,7 +293,7 @@ remote = "core"
         tree.path("repo")
             .join("remotes")
             .join("core")
-            .join("batfiles.toml")
+            .join("batfiles.conf")
             .is_file(),
         "the remote was not materialized"
     );
@@ -334,7 +318,7 @@ fn a_ref_names_the_branch_the_leaf_is_cloned_on() {
     origin.publish_on("laptop", "files/gitconfig", GITCONFIG, "a file to install");
     origin.publish_on(
         "laptop",
-        "batfiles.toml",
+        "batfiles.conf",
         &one_copy("files/gitconfig", "~/.gitconfig"),
         "declare what to install",
     );

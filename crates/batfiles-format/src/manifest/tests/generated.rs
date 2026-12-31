@@ -3,8 +3,8 @@
 
 use super::fields;
 use crate::document::{Comments, Content, Document, Entry, List, Table, Value};
-use crate::native::quoted::Quoted;
-use crate::native::{check_characters, read, read_clone_list};
+use crate::manifest::quoted::Quoted;
+use crate::manifest::{check_characters, read, read_clone_list};
 use crate::records::{ACTIONS, CANDIDATES, CASE, FORGE, Field, Kind, REMOTES, RecordType};
 use crate::syntax::SyntaxError;
 
@@ -35,7 +35,7 @@ impl Random {
     }
 }
 
-/// What text is made of: all that means something in one format or the other.
+/// What text is made of: all that means something in a manifest or in TOML.
 pub(crate) const PIECES: &[&str] = &[
     "a", "é", "1", "\"", "'", "\"\"\"", "'''", "[", "]", "{", "}", "\n", "\r\n", " ", "\t", "#",
     "$", "${", "$${", "${x}", ",", "=", "\\", "\\n", "\\u0041", ":", ".", "-", "//", "/*", "\u{1}",
@@ -106,7 +106,7 @@ fn plain(parts: &[Part]) -> Option<String> {
 }
 
 /// `text` as a TOML string with escapes.
-pub(crate) fn double_quoted(random: &mut Random, text: &str) -> String {
+fn double_quoted(random: &mut Random, text: &str) -> String {
     let is_multiline = random.chance(30);
     let delimiter = if is_multiline { "\"\"\"" } else { "\"" };
     let mut written = delimiter.to_owned();
@@ -133,7 +133,7 @@ pub(crate) fn double_quoted(random: &mut Random, text: &str) -> String {
 }
 
 /// `text` as a TOML string without escapes, if there is one.
-pub(crate) fn single_quoted(random: &mut Random, text: &str) -> Option<String> {
+fn single_quoted(random: &mut Random, text: &str) -> Option<String> {
     let has_control = |but: &[char]| {
         text.chars()
             .any(|c| c.is_ascii_control() && !but.contains(&c))
@@ -186,7 +186,7 @@ fn word(random: &mut Random, parts: &[Part], place: Place) -> String {
     }
 }
 
-pub(crate) fn of(content: Content) -> Value {
+fn of(content: Content) -> Value {
     Value {
         content,
         comments: Comments::default(),
@@ -194,7 +194,7 @@ pub(crate) fn of(content: Content) -> Value {
     }
 }
 
-pub(crate) fn put(table: &mut Table, key: &str, content: Content) {
+fn put(table: &mut Table, key: &str, content: Content) {
     table.entries.push(Entry {
         key: key.to_owned(),
         value: of(content),
@@ -202,7 +202,7 @@ pub(crate) fn put(table: &mut Table, key: &str, content: Content) {
     });
 }
 
-pub(crate) fn list(items: impl IntoIterator<Item = Content>) -> Content {
+fn list(items: impl IntoIterator<Item = Content>) -> Content {
     Content::List(List {
         items: items.into_iter().map(of).collect(),
         closing: Vec::new(),
@@ -514,8 +514,7 @@ impl Writer {
         match self.random.below(3) {
             0 => {
                 let value = self.value(Kind::Template, Place::Position, "  ");
-                self.end();
-                return value;
+                put(&mut table, "value", value);
             }
             1 => {
                 self.text.push_str("command=");
@@ -549,23 +548,22 @@ impl Writer {
                 }
             }
             "default-disabled" => {
-                for (list_name, shape) in CANDIDATES {
-                    let mut items = Vec::new();
-                    for id in ids.clone() {
-                        self.text.push_str(&format!("{} {id}", shape.name));
-                        let mut candidate = Table::default();
-                        put(&mut candidate, "id", Content::String(id.clone()));
-                        self.attributes(&mut candidate, shape, "  ");
-                        self.end();
-                        items.push(match candidate.entries.len() {
-                            1 => Content::String(id),
-                            _ => Content::Table(candidate),
-                        });
-                    }
-                    if !items.is_empty() {
-                        put(&mut table, list_name, list(items));
-                    }
+                let mut candidates = Vec::new();
+                for id in ids {
+                    let shape = &CANDIDATES[self.random.below(CANDIDATES.len())];
+                    let mut candidate = Table::default();
+                    self.text.push_str(&format!("{} {id}", shape.name));
+                    put(
+                        &mut candidate,
+                        "type",
+                        Content::String(shape.name.to_owned()),
+                    );
+                    put(&mut candidate, "id", Content::String(id));
+                    self.attributes(&mut candidate, shape, "  ");
+                    self.end();
+                    candidates.push(Content::Table(candidate));
                 }
+                return list(candidates);
             }
             _ => {
                 for id in ids {
@@ -598,7 +596,7 @@ pub(crate) fn manifest(seed: u64) -> (Writer, Table) {
         comments: 0,
     };
     let mut expected = Table::default();
-    for name in crate::records::SECTIONS {
+    for name in crate::records::section_names() {
         if writer.random.chance(60) {
             let section = writer.section(name);
             put(&mut expected, name, section);
@@ -641,7 +639,7 @@ fn quotes_hold_what_they_do_in_toml() {
         let mut random = Random(seed);
         let quote = random.pick(&["\"", "'", "\"\"\"", "'''"]);
         let written = format!("{quote}{}{quote}", random.pieces(6));
-        let toml = Document::from_toml(&format!("vars = {{ a = {written} }}")).ok();
+        let toml = Document::from_data_toml(&format!("vars = {{ a = {written} }}")).ok();
         let toml = toml.and_then(|toml| match &toml.sections.entries[0].value.content {
             Content::Table(table) => match &table.get("a")?.content {
                 Content::String(text) => Some(text.clone()),
@@ -741,49 +739,19 @@ fn nested(parts: usize, tables: usize) -> String {
 
 /// Every way to write data or an assignment that holds `value`, what each is, and what it gives.
 fn holding(value: &str) -> Vec<(&'static str, String, Result<Document, SyntaxError>)> {
-    let native = |name, text: String| (name, text.clone(), Document::from_native(&text));
-    let toml = |name, text: String| (name, text.clone(), Document::from_toml(&text));
-    let include = "type = \"include-remote\", remote = \"r\"";
-    let edit = "type = \"edit-config\", dest = \"~/x.json\"";
-    let assign = format!("{{ path = [\"a\"], value = {value} }}");
-    let lines = |fields: &str| format!("[[actions]]\n{}\n", fields.replace(", ", "\n"));
+    let manifest = |name, text: String| (name, text.clone(), Document::from_manifest(&text));
+    let data = |name, text: String| (name, text.clone(), Document::from_data_toml(&text));
     vec![
-        native("native data", format!("[data]\na = {value}\n")),
-        toml("data", format!("[data]\na = {value}\n")),
-        toml("data at the root", format!("data.a = {value}\n")),
-        toml("inline data", format!("data = {{ a = {value} }}\n")),
-        native(
-            "native inclusion",
+        manifest("data", format!("[data]\na = {value}\n")),
+        manifest(
+            "inclusion data",
             format!("[actions]\ninclude-remote r data.a={value}\n"),
         ),
-        toml("inclusion", format!("{}data.a = {value}\n", lines(include))),
-        toml(
-            "inclusion with a header",
-            format!("{}[actions.data]\na = {value}\n", lines(include)),
-        ),
-        toml(
-            "inline inclusion",
-            format!("actions = [{{ {include}, data = {{ a = {value} }} }}]\n"),
-        ),
-        native(
-            "native assignment",
+        manifest(
+            "an assignment",
             format!("[actions]\nedit-config ~/x.json {{\n  a.b.c = {value}\n}}\n"),
         ),
-        toml(
-            "assignment",
-            format!(
-                "{}[[actions.values]]\npath = [\"a\"]\nvalue = {value}\n",
-                lines(edit)
-            ),
-        ),
-        toml(
-            "assignment in a list",
-            format!("{}values = [{assign}]\n", lines(edit)),
-        ),
-        toml(
-            "inline assignment",
-            format!("actions = [{{ {edit}, values = [{assign}] }}]\n"),
-        ),
+        data("a key of data.toml", format!("a = {value}\n")),
     ]
 }
 
@@ -840,7 +808,7 @@ fn dotted_keys_within_nested_brackets_are_refused_before_they_are_built() {
             format!("[data]\na = {value} oops\n"),
             format!("[data]\na = {}", value.trim_end_matches('}')),
         ] {
-            assert_too_deep(&text, &text, Document::from_toml(&text));
+            assert_too_deep(&text, &text, Document::from_data_toml(&text));
         }
     }
 }
@@ -854,13 +822,19 @@ fn arrays_of_tables(count: usize) -> String {
 
 #[test]
 fn an_array_of_tables_counts_as_both() {
-    let both = |text: &str| [Document::from_toml(text), Document::from_native(text)];
-    for read in both(&arrays_of_tables(64)) {
+    let both = |text: &str| {
+        let data = text.replace("[[data.", "[[");
+        let read = Document::from_data_toml(&data);
+        [
+            (data, read),
+            (text.to_owned(), Document::from_manifest(text)),
+        ]
+    };
+    for (_, read) in both(&arrays_of_tables(64)) {
         assert!(read.is_ok());
     }
-    let text = arrays_of_tables(65);
-    let last = text.trim_end().rfind('\n').expect("a line before it");
-    for read in both(&text) {
+    for (text, read) in both(&arrays_of_tables(65)) {
+        let last = text.trim_end().rfind('\n').expect("a line before it");
         assert!(read.as_ref().is_err_and(|error| error.span.start > last));
         assert_too_deep("65 headers", &text, read);
     }
@@ -871,11 +845,11 @@ fn an_array_of_tables_counts_as_both() {
         let inner = vec!["x"; inner].join(".");
         format!("{siblings}a = {{{outer}={{{inner}=1}}}}\n")
     };
-    for read in both(&more(62)) {
+    for (_, read) in both(&more(62)) {
         assert!(read.is_ok());
     }
-    for read in both(&more(63)) {
-        assert_too_deep("a sibling", &more(63), read);
+    for (text, read) in both(&more(63)) {
+        assert_too_deep("a sibling", &text, read);
     }
 }
 
@@ -887,8 +861,8 @@ fn the_deepest_document_that_is_built_fits_a_small_stack() {
     let text = format!("{headers}{} = {{{} = 1}}\n", key(30), key(23));
     let small = std::thread::Builder::new().stack_size(1024 * 1024);
     let read = small.spawn(move || {
-        assert_too_deep("TOML", &text, Document::from_toml(&text));
-        assert_too_deep("native", &text, Document::from_native(&text));
+        assert_too_deep("data", &text, Document::from_data_toml(&text));
+        assert_too_deep("a manifest", &text, Document::from_manifest(&text));
     });
     read.expect("a thread").join().expect("no overflow");
 }
@@ -909,8 +883,8 @@ fn depth_is_that_of_each_value_alone() {
         headers,
         format!("[[data.{long}]]\na = 1\n[[data.{long}]]\na = 1\n"),
     ] {
-        let toml = Document::from_toml(&text);
+        let toml = Document::from_data_toml(&text);
         assert!(toml.is_ok(), "{text}: {:?}", toml.map(|_| ()));
-        assert!(Document::from_native(&text).is_ok(), "{text}");
+        assert!(Document::from_manifest(&text).is_ok(), "{text}");
     }
 }

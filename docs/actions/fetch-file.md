@@ -2,12 +2,10 @@
 
 Declares one file downloaded to a destination where nothing is, or kept current there.
 
-```toml
-[[actions]]
-type = "fetch-file"
-id = "pathogen"
-source = "https://raw.githubusercontent.com/tpope/vim-pathogen/master/autoload/pathogen.vim"
-dest = "~/.vim/autoload/pathogen.vim"
+```conf
+[actions]
+pathogen: fetch-file https://raw.githubusercontent.com/tpope/vim-pathogen/master/autoload/pathogen.vim
+  ~/.vim/autoload/pathogen.vim
 ```
 
 | Field    | Type   | Required | Description                                                          |
@@ -17,7 +15,7 @@ dest = "~/.vim/autoload/pathogen.vim"
 | `sha256` | [template string](../variables.md#templates) |    no    | 64 hexadecimal digits: the digest the fetched bytes must have.       |
 | `executable` | boolean | no  | Whether the file lands executable. Defaults to `false`.              |
 | `decompress` | boolean | no  | Whether the download is a gzip, bzip2, xz, or zstd stream holding the file. Defaults to `false`. |
-| `trigger` | [trigger](../triggers.md#triggers) | no | When the destination is checked. Defaults to `"missing"`, which seeds only a vacant one. |
+| `trigger` | [trigger](../triggers.md#triggers) | no | When the destination is checked. Defaults to `missing`, which seeds only a vacant one. |
 
 The shared [transfer](../repoformat.md#the-transfer-both-fetching-actions-share),
 [seed](../safety.md#seeds-do-not-replace-and-so-do-not-refuse),
@@ -35,13 +33,9 @@ zstd stream must begin with a data frame. Concatenated streams are read as one,
 and the decompressed file is installed, as a release publishing `tool-linux.gz`
 intends:
 
-```toml
-[[actions]]
-type = "fetch-file"
-source = "https://example.com/tool-linux.gz"
-dest = "~/.local/bin/tool"
-decompress = true
-executable = true
+```conf
+[actions]
+fetch-file https://example.com/tool-linux.gz ~/.local/bin/tool decompress=true executable=true
 ```
 
 Uncompressed data, a zip, or content that decompresses to a tar fails; use
@@ -51,13 +45,11 @@ decompression.
 With [templates](../variables.md#templates), one record can fetch each
 machine's build:
 
-```toml
-[[actions]]
-type = "fetch-file"
-source = "https://example.com/releases/tool-${facts.os}-${facts.arch}.gz"
-dest = "~/.local/bin/tool"
-decompress = true
-executable = true
+```conf
+[actions]
+fetch-file https://example.com/releases/tool-${facts.os}-${facts.arch}.gz ~/.local/bin/tool
+  decompress=true
+  executable=true
 ```
 
 See [common action fields](../repoformat.md#actions) for `id`, `group`, and
