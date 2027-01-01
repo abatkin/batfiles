@@ -158,9 +158,18 @@ fn assert_describes(text: &str, section: &str, record: &RecordType) {
         ["1st value", "2nd value"][..values.len()],
         "the values in {name}'s table"
     );
-    for (parameter, _) in ordered {
-        assert!(parameter.ends_with(", required"), "{name}: {parameter}");
-    }
+    // Such as: Source (`source`), required
+    let described: Vec<&str> = ordered
+        .iter()
+        .map(|(parameter, _)| {
+            parameter
+                .strip_suffix("`), required")
+                .and_then(|parameter| parameter.split_once(" (`"))
+                .unwrap_or_else(|| panic!("{name}'s table has the parameter {parameter}"))
+                .1
+        })
+        .collect();
+    assert_eq!(described, positional, "the values {name}'s table describes");
     // The first code span says how a parameter is written; any other is an alternative to it.
     let listed: Vec<&str> = keyed
         .iter()

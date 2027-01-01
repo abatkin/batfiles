@@ -9,8 +9,8 @@ nothing is, or keeps it current there.
 
 | Parameter | How to write it | Description |
 | --- | --- | --- |
-| Source, required | 1st value | The template file: a [repository path](../repoformat.md#sources-and-destinations). |
-| Destination, required | 2nd value | Where the file goes, exactly. A [template](../variables.md#templates); `~` is the home. |
+| Source (`source`), required | 1st value | The template file: a [repository path](../repoformat.md#sources-and-destinations). |
+| Destination (`dest`), required | 2nd value | Where the file goes, exactly. A [template](../variables.md#templates); `~` is the home. |
 | Mode | `mode=` | The file's permissions: four octal digits, from `0000` through `0777`. See [permissions](#permissions). |
 | Trigger | `trigger=` | When the destination is checked; see [triggers](../triggers.md#triggers). Defaults to `missing`, which seeds only a vacant one. |
 

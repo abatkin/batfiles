@@ -9,9 +9,12 @@ the list.
   [data.<key>=<value>] [pass-data=[<key>]]
 ```
 
+Only certain [combinations of selection filters](#selecting-part-of-a-remote) are
+allowed.
+
 | Parameter | How to write it | Description |
 | --- | --- | --- |
-| Remote, required | 1st value | The ID of a [`git` remote](../remotes.md#git) this same manifest declares. |
+| Remote (`remote`), required | 1st value | The ID of a [`git` remote](../remotes.md#git) this same manifest declares. |
 | Install actions | `install-actions=` | An ID or list: take only the actions named. |
 | Install groups | `install-groups=` | An ID or list: take only the actions in these groups. |
 | Exclude actions | `exclude-actions=` | An ID or list: leave out the actions named. |

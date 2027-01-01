@@ -42,8 +42,10 @@ these parts in order:
    every parameter but the shared ones, and indent lines that continue it.
 3. **Parameters.** A table of `Parameter`, `How to write it`, and `Description`,
    in the order of the syntax. Write a value without a key as `1st value` or
-   `2nd value`, and any other as its key with the `=`. Mark what is required in
-   the first column. Say what kind of value it takes and its default in the last.
+   `2nd value`, with its schema name in the first column, as in
+   ``Source (`source`), required``. Write any other as its key with the `=`. Mark
+   what is required in the first column. Say what kind of value it takes and its
+   default in the last.
 4. **Example.** A whole manifest that declares whatever it refers to, such as the
    remote an action names.
 5. **Behavior**, or links to the references that own it.

@@ -8,8 +8,8 @@ Clones one Git repository at a destination, and keeps it up to date there.
 
 | Parameter | How to write it | Description |
 | --- | --- | --- |
-| Source, required | 1st value | The repository for Git to clone, not a repository path. A [template](../variables.md#templates). |
-| Destination, required | 2nd value | The clone directory, exactly. A [template](../variables.md#templates); `~` is the home. |
+| Source (`source`), required | 1st value | The repository for Git to clone, not a repository path. A [template](../variables.md#templates). |
+| Destination (`dest`), required | 2nd value | The clone directory, exactly. A [template](../variables.md#templates); `~` is the home. |
 | Ref | `ref=` | The [branch, tag, or commit](#ref-following-one-branch-tag-or-commit) to follow. A [template](../variables.md#templates), never empty. |
 
 Any action also takes an ID, a group, and a condition: see

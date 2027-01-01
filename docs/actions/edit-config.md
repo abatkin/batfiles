@@ -12,7 +12,7 @@ leaves the rest of the file to you and the programs that write it.
 
 | Parameter | How to write it | Description |
 | --- | --- | --- |
-| Destination, required | 1st value | The file to edit, or to create where nothing is. A [template](../variables.md#templates); `~` is the home. |
+| Destination (`dest`), required | 1st value | The file to edit, or to create where nothing is. A [template](../variables.md#templates); `~` is the home. |
 | Format | `format=` | `json`, `jsonc`, `toml`, or `yaml`. Without it, the [file's name](#formats) decides. |
 | Trigger | `trigger=` | When the values are checked; see [triggers](../triggers.md#triggers). Defaults to `always`. |
 | Assignments, required | `<path> = <value>`, one to a line in the [block](../format.md#blocks) | The settings to assign, and their values. See [assignments](#assignments). |

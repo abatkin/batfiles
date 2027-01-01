@@ -8,7 +8,7 @@ Creates one directory where nothing is.
 
 | Parameter | How to write it | Description |
 | --- | --- | --- |
-| Destination, required | 1st value | The directory to create. A [template](../variables.md#templates); `~` is the home. |
+| Destination (`dest`), required | 1st value | The directory to create. A [template](../variables.md#templates); `~` is the home. |
 
 Any action also takes an ID, a group, and a condition: see
 [common action fields](../repoformat.md#actions).

@@ -9,7 +9,7 @@ Runs a command, as often as its trigger says.
 
 | Parameter | How to write it | Description |
 | --- | --- | --- |
-| Command, required | 1st value | A shell command line, or a non-empty list of a program and its arguments, run without a shell. Each is a [template](../variables.md#templates). |
+| Command (`command`), required | 1st value | A shell command line, or a non-empty list of a program and its arguments, run without a shell. Each is a [template](../variables.md#templates). |
 | Working directory | `cwd=` | Where the command runs. A [template](../variables.md#templates); `~` is the home, and a relative path starts from the declaring repository's root, which is the default. Never empty. |
 | Environment | `env.<name>=` | A variable set for the command, on top of the environment it inherits. A [template](../variables.md#templates). |
 | Timeout | `command-timeout=` | How long the command may run before it is killed: a [duration](../variables.md#duration-values) greater than zero. Defaults to `1m`. |

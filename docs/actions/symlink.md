@@ -8,8 +8,8 @@ Links a destination to one file or directory of the repository.
 
 | Parameter | How to write it | Description |
 | --- | --- | --- |
-| Source, required | 1st value | What the link leads to: a [repository path](../repoformat.md#sources-and-destinations). |
-| Destination, required | 2nd value | Where the link goes, exactly. A [template](../variables.md#templates); `~` is the home. |
+| Source (`source`), required | 1st value | What the link leads to: a [repository path](../repoformat.md#sources-and-destinations). |
+| Destination (`dest`), required | 2nd value | Where the link goes, exactly. A [template](../variables.md#templates); `~` is the home. |
 
 Any action also takes an ID, a group, and a condition: see
 [common action fields](../repoformat.md#actions).

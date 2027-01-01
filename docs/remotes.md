@@ -39,7 +39,7 @@ Clones a Git repository, and keeps it up to date.
 
 | Parameter | How to write it | Description |
 | --- | --- | --- |
-| URL, required | 1st value | The repository for Git to clone. A [template](variables.md#templates), never empty. |
+| URL (`url`), required | 1st value | The repository for Git to clone. A [template](variables.md#templates), never empty. |
 | Ref | `ref=` | The branch, tag, or commit to follow. A [template](variables.md#templates), never empty. |
 | Allow dynamic variables | `allow-dynamic-vars=` | `true` lets an included manifest's [dynamic-variable](variables.md#dynamic-variables) commands run. Defaults to `false`. |
 | Allow environment templates | `allow-env-templates=` | `true` lets an included manifest's templates read `env`; see [templates and the host environment](actions/include-remote.md#templates-and-the-host-environment). Defaults to `false`. |

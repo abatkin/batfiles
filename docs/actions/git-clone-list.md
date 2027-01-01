@@ -8,8 +8,8 @@ Clones every repository that a list names, under one directory.
 
 | Parameter | How to write it | Description |
 | --- | --- | --- |
-| Source, required | 1st value | The list: a [repository path](../repoformat.md#sources-and-destinations) to a file in the [clone list format](../repoformat.md#the-clone-list-format). |
-| Destination directory, required | 2nd value | The directory the clones are made in. A [template](../variables.md#templates); `~` is the home. |
+| Source (`source`), required | 1st value | The list: a [repository path](../repoformat.md#sources-and-destinations) to a file in the [clone list format](../repoformat.md#the-clone-list-format). |
+| Destination directory (`dest-dir`), required | 2nd value | The directory the clones are made in. A [template](../variables.md#templates); `~` is the home. |
 
 Any action also takes an ID, a group, and a condition: see
 [common action fields](../repoformat.md#actions).

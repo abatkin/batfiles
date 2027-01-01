@@ -10,8 +10,8 @@ it current there.
 
 | Parameter | How to write it | Description |
 | --- | --- | --- |
-| Source, required | 1st value | An `http://`, `https://`, or [`file://`](../repoformat.md#file-urls) URL, not a repository path. A [template](../variables.md#templates). |
-| Destination, required | 2nd value | Where the unpacked directory goes, exactly. A [template](../variables.md#templates); `~` is the home. |
+| Source (`source`), required | 1st value | An `http://`, `https://`, or [`file://`](../repoformat.md#file-urls) URL, not a repository path. A [template](../variables.md#templates). |
+| Destination (`dest`), required | 2nd value | Where the unpacked directory goes, exactly. A [template](../variables.md#templates); `~` is the home. |
 | SHA-256 | `sha256=` | The digest the fetched archive must have: 64 hexadecimal digits. A [template](../variables.md#templates). |
 | Archive root | `archive-root=` | A prefix every entry is written without, spelled as an entry path is, or `*` for the archive's single top-level directory. |
 | Include | `include=` | A glob or list: the entries to unpack, by their path once the root is stripped. Without it, every entry. See [entry filters](../repoformat.md#entry-filters). |

@@ -9,8 +9,8 @@ copy there current.
 
 | Parameter | How to write it | Description |
 | --- | --- | --- |
-| Source, required | 1st value | The file or directory to copy: a [repository path](../repoformat.md#sources-and-destinations). |
-| Destination, required | 2nd value | Where the copy goes, exactly. A [template](../variables.md#templates); `~` is the home. |
+| Source (`source`), required | 1st value | The file or directory to copy: a [repository path](../repoformat.md#sources-and-destinations). |
+| Destination (`dest`), required | 2nd value | Where the copy goes, exactly. A [template](../variables.md#templates); `~` is the home. |
 | Include | `include=` | A glob or list: the entries of a directory source to copy. Without it, every entry. See [entry filters](../repoformat.md#entry-filters). |
 | Exclude | `exclude=` | A glob or list: the entries of a directory source not to copy. |
 | Trigger | `trigger=` | When the destination is checked; see [triggers](../triggers.md#triggers). Defaults to `missing`, which seeds only a vacant one. |

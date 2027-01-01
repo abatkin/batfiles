@@ -9,8 +9,8 @@ Copies each direct child of a directory into one destination directory.
 
 | Parameter | How to write it | Description |
 | --- | --- | --- |
-| Source directory, required | 1st value | The directory whose direct children are copied: a [repository path](../repoformat.md#sources-and-destinations). |
-| Destination directory, required | 2nd value | The directory the copies are made in, created if it is missing. A [template](../variables.md#templates); `~` is the home. |
+| Source directory (`source-dir`), required | 1st value | The directory whose direct children are copied: a [repository path](../repoformat.md#sources-and-destinations). |
+| Destination directory (`dest-dir`), required | 2nd value | The directory the copies are made in, created if it is missing. A [template](../variables.md#templates); `~` is the home. |
 | Dot prefix | `dot-prefix=` | `true` adds a leading `.` to each installed name. Defaults to `false`. |
 | Include | `include=` | A glob or list: the entries under the source directory to copy, at any depth. Without it, every entry. See [entry filters](../repoformat.md#entry-filters). |
 | Exclude | `exclude=` | A glob or list: the entries under the source directory not to copy, at any depth. |

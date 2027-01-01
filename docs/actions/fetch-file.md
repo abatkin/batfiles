@@ -9,8 +9,8 @@ Downloads one file to a destination where nothing is, or keeps it current there.
 
 | Parameter | How to write it | Description |
 | --- | --- | --- |
-| Source, required | 1st value | An `http://`, `https://`, or [`file://`](../repoformat.md#file-urls) URL, not a repository path. A [template](../variables.md#templates). |
-| Destination, required | 2nd value | Where the file goes, exactly. A [template](../variables.md#templates); `~` is the home. |
+| Source (`source`), required | 1st value | An `http://`, `https://`, or [`file://`](../repoformat.md#file-urls) URL, not a repository path. A [template](../variables.md#templates). |
+| Destination (`dest`), required | 2nd value | Where the file goes, exactly. A [template](../variables.md#templates); `~` is the home. |
 | SHA-256 | `sha256=` | The digest the fetched bytes must have: 64 hexadecimal digits. A [template](../variables.md#templates). |
 | Executable | `executable=` | `true` makes the file executable. Defaults to `false`. |
 | Decompress | `decompress=` | `true` if the download is a gzip, bzip2, xz, or zstd stream holding the file. Defaults to `false`. |
