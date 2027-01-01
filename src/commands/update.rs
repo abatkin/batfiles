@@ -13,7 +13,7 @@ use crate::commands::Session;
 use crate::env::Environment;
 use crate::error::Error;
 use crate::filesystem::paths;
-use crate::output::Reporter;
+use crate::output::{Reporter, shown_path};
 use crate::release::{self, ReleaseBase};
 use crate::source::fetch;
 use crate::version::{VERSION, Version, Wanted};
@@ -386,8 +386,8 @@ pub(crate) enum UpdateError {
 
     #[error(
         "cannot replace {}: could not create a file in {}: {source}",
-        .exe.display(),
-        .dir.display()
+        shown_path(.exe),
+        shown_path(.dir)
     )]
     Unwritable {
         exe: PathBuf,
@@ -439,8 +439,8 @@ pub(crate) enum UpdateError {
     #[error(
         "cannot set {} aside as {} to replace it: {source}; if a batfiles from that file is \
          still running, let it finish and run `update` again",
-        .exe.display(),
-        .aside.display()
+        shown_path(.exe),
+        shown_path(.aside)
     )]
     SetAside {
         exe: PathBuf,

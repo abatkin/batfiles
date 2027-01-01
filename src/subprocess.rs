@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::manifest::vars::CommandSpec;
+use crate::output::shown_path;
 
 /// Initial interval between checks for command completion.
 const FIRST_POLL_INTERVAL: Duration = Duration::from_millis(1);
@@ -132,7 +133,7 @@ impl fmt::Display for LaunchFailure {
             Self::NoDirectory(path) => write!(
                 f,
                 "could not be started: its working directory {} is not a directory",
-                path.display()
+                shown_path(path)
             ),
             Self::NotWaited(error) => write!(f, "could not be checked for completion: {error}"),
             Self::NotStopped(error) => {

@@ -16,7 +16,7 @@ use crate::manifest::diagnostic::LoadError;
 use crate::manifest::file::FILE_NAME;
 use crate::manifest::item::{ItemAddress, ItemAddressError, ItemId, ItemKind};
 use crate::manifest::template::TemplateError;
-use crate::output::{quoted_value, shown_path};
+use crate::output::{escape_controls, quoted_value, shown_path};
 use crate::release;
 use crate::source::archive;
 use crate::source::fetch;
@@ -497,7 +497,7 @@ pub(crate) enum Error {
     Git(#[from] git::GitError),
 
     /// An archive could not be unpacked.
-    #[error("the archive from {url} {source}")]
+    #[error("the archive from {url} {}", escape_controls(&.source.to_string()))]
     Archive {
         url: String,
         source: archive::ArchiveError,

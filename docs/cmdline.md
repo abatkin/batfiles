@@ -97,7 +97,8 @@ use `error:` and `warning:` labels, colored bold red and bold yellow when
 [color](environment.md#color) is enabled. Verbose detail is unlabeled.
 
 Errors show each control character in a path as an escape, such as `\n`, and
-messages about a clone do so in its repository, ref, and destination. Text that Git printed is shown as it is.
+messages about a clone do so in its repository, ref, and destination. Text that
+Git printed is shown as it is.
 
 Dynamic commands inherit standard error unless `--quiet` disconnects it; their
 output is otherwise captured or discarded. See
