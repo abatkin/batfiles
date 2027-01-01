@@ -31,7 +31,8 @@ specification before changing behavior and update it in the same change.
 | Command syntax and command-specific behavior | `docs/commands/` |
 | Shared options, output, selection, dry-run, exit statuses | `docs/cmdline.md` |
 | Environment parsing, location/color precedence, dynamic-command execution | `docs/environment.md` |
-| Manifest schema, shared action fields, clone-list syntax | `docs/repoformat.md` |
+| Manifest syntax: records, quoting, `${...}` in manifest text, canonical layout | `docs/format.md` |
+| Manifest schema, shared action fields, clone-list entries | `docs/repoformat.md` |
 | Triggers: when each fires, success, change, overrides | `docs/triggers.md` |
 | Remote types, release sources, materialization, forges | `docs/remotes.md` |
 | Variable declarations, conditions, expressions, templates | `docs/variables.md` |

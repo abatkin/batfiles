@@ -66,6 +66,9 @@ zshrc: symlink shell/zshrc ~/.zshrc group=shell
 nvim:  symlink editor/nvim ~/.config/nvim group=editor
 ```
 
+Each record names an action, its ID and type first. See
+[the `batfiles.conf` format](docs/format.md).
+
 From the repository root:
 
 ```sh

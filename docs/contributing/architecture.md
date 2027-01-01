@@ -438,7 +438,12 @@ The Markdown book and its link check run under `task docs:check`, part of
 `tests/dist` suite exercises the checks' failure cases with small fixtures. The
 CLI documentation tests read examples directly from the guides, failing
 when a guide's examples are added or removed, and run them through the binary
-on isolated roots. The Pages assembler's tests use generated page fixtures, not
+on isolated roots. `tests/cli/reference_pages.rs` loads every documented
+`batfiles.conf` on its own and checks its layout, compares the syntax and the
+parameter table of each action and remote type with the record types in
+`crates/batfiles-format/src/records.rs`, and runs the
+[interpolation](../format.md#interpolation) tables. `manifest_writing.rs` checks
+that writing those manifests again keeps their meaning and comments. The Pages assembler's tests use generated page fixtures, not
 a real book; they cover complete publication, invalid links, project prefixes,
 the 404 page, and preserving the release installers. See
 [the publishing contract](distribution.md#the-site) and

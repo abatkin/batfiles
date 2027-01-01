@@ -1,21 +1,29 @@
 # `fetch-file`
 
-Declares one file downloaded to a destination where nothing is, or kept current there.
+Downloads one file to a destination where nothing is, or keeps it current there.
+
+```text
+[<id>:] fetch-file <source> <dest> [sha256=<digest>] [executable=true]
+  [decompress=true] [trigger=<trigger>]
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| Source (`source`), required | 1st value | An `http://`, `https://`, or [`file://`](../repoformat.md#file-urls) URL, not a repository path. A [template](../variables.md#templates). |
+| Destination (`dest`), required | 2nd value | Where the file goes, exactly. A [template](../variables.md#templates); `~` is the home. |
+| SHA-256 | `sha256=` | The digest the fetched bytes must have: 64 hexadecimal digits. A [template](../variables.md#templates). |
+| Executable | `executable=` | `true` makes the file executable. Defaults to `false`. |
+| Decompress | `decompress=` | `true` if the download is a gzip, bzip2, xz, or zstd stream holding the file. Defaults to `false`. |
+| Trigger | `trigger=` | When the destination is checked; see [triggers](../triggers.md#triggers). Defaults to `missing`, which seeds only a vacant one. |
+
+Any action also takes an ID, a group, and a condition: see
+[common action fields](../repoformat.md#actions).
 
 ```conf
 [actions]
 pathogen: fetch-file https://raw.githubusercontent.com/tpope/vim-pathogen/master/autoload/pathogen.vim
   ~/.vim/autoload/pathogen.vim
 ```
-
-| Field    | Type   | Required | Description                                                          |
-|----------|--------|:--------:|----------------------------------------------------------------------|
-| `source` | [template string](../variables.md#templates) |   yes    | An `http://`, `https://`, or [`file://`](../repoformat.md#file-urls) URL. Not a repository path. |
-| `dest`   | [template string](../variables.md#templates) |   yes    | Where the file goes, exactly. Never empty; `~` is the home.          |
-| `sha256` | [template string](../variables.md#templates) |    no    | 64 hexadecimal digits: the digest the fetched bytes must have.       |
-| `executable` | boolean | no  | Whether the file lands executable. Defaults to `false`.              |
-| `decompress` | boolean | no  | Whether the download is a gzip, bzip2, xz, or zstd stream holding the file. Defaults to `false`. |
-| `trigger` | [trigger](../triggers.md#triggers) | no | When the destination is checked. Defaults to `missing`, which seeds only a vacant one. |
 
 The shared [transfer](../repoformat.md#the-transfer-both-fetching-actions-share),
 [seed](../safety.md#seeds-do-not-replace-and-so-do-not-refuse),
@@ -51,6 +59,3 @@ fetch-file https://example.com/releases/tool-${facts.os}-${facts.arch}.gz ~/.loc
   decompress=true
   executable=true
 ```
-
-See [common action fields](../repoformat.md#actions) for `id`, `group`, and
-conditions.

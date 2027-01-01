@@ -28,9 +28,32 @@ hide these in expandable sections. Longer explanations belong in the reference.
 
 ## References
 
-Lead command and action pages with their purpose and a minimal example. Follow
-with complete syntax or field tables, behavior, and related rules. Keep shared
-policies in their owner and link to them from individual entries.
+Lead command pages with their complete syntax and purpose, then options, behavior,
+and related rules. Keep shared policies in their owner and link to them from
+individual entries.
+
+An action's page, and a remote type's section in [remotes](../remotes.md), has
+these parts in order:
+
+1. **Description.** A sentence or two on what it does.
+2. **Syntax.** One `text` block holding the record as it is written, such as
+   `[<id>:] copy <source> <dest> [trigger=<trigger>]`. Name the values without a
+   key as the schema and its errors do, so `<dest-dir>` is not `<dest>`. Include
+   every parameter but the shared ones, and indent lines that continue it.
+3. **Parameters.** A table of `Parameter`, `How to write it`, and `Description`,
+   in the order of the syntax. Write a value without a key as `1st value` or
+   `2nd value`, with its schema name in the first column, as in
+   ``Source (`source`), required``. Write any other as its key with the `=`. Mark
+   what is required in the first column. Say what kind of value it takes and its
+   default in the last.
+4. **Example.** A whole manifest that declares whatever it refers to, such as the
+   remote an action names.
+5. **Behavior**, or links to the references that own it.
+
+Parameters that every action or every remote takes are in the one table that
+[actions](../repoformat.md#actions) or [remotes](../remotes.md#remotes) has. A page
+links to it instead of repeating them. Tests compare each syntax block and table
+with the record descriptions in `batfiles-format`, and load each example.
 
 Detailed guarantees are useful even when most readers rarely need them. Move
 them to the appropriate reference rather than deleting them to shorten a guide.
@@ -46,6 +69,7 @@ moved document, including examples and edge cases, and update its owner in
 | Material | Reader's question | Reference |
 | --- | --- | --- |
 | Commands, selection, output, dry-run, failure handling | What does this invocation do? | [Shared command rules](../cmdline.md), [command pages](../commands/sync.md) |
+| Manifest syntax, quoting, interpolation, layout | How do I write it? | [The `batfiles.conf` format](../format.md) |
 | Manifest schema, actions, clone lists | How do I declare it? | [Manifest and actions](../repoformat.md), [action pages](../actions/copy.md) |
 | Remotes, releases, forges | How do I bring external content into the repository? | [Remotes and forges](../remotes.md) |
 | Variables, conditions, expressions, templates | How do I vary a manifest by machine? | [Variables, conditions and templates](../variables.md) |
@@ -62,9 +86,11 @@ instead of leaving a pointer heading behind, and do not maintain a second copy
 of the moved rules.
 
 Use fenced code blocks with a language, such as `sh`, `powershell`, `toml`, or
-`text`. Mark a whole `batfiles.conf` as `conf`, section headers included: a test
-reads and rewrites every such block. Use `text` for part of a manifest and for a
-clone list, and `toml` for machine-local files and TOML that an action edits. Shell examples intended for copying omit prompt characters. Show
+`text`. Mark a whole `batfiles.conf` as `conf`, section headers included. A test
+loads every such block on its own, as a leaf's manifest, and requires the
+[layout](../format.md#layout) `fmt` gives it, so declare the remotes, forges, and
+actions it refers to. Use `text` for syntax, part of a manifest, and a clone list,
+and `toml` for machine-local files and TOML that an action edits. Shell examples intended for copying omit prompt characters. Show
 expected output separately, and explain quiet success where appropriate.
 Use reserved example domains for illustrative network sources. Executable
 examples and tests use isolated homes, state, and local repositories or servers;

@@ -1,20 +1,27 @@
 # `copy`
 
-Declares one file or one directory, copied to a destination where nothing is, or
-kept current there.
+Copies one file or directory to a destination where nothing is, or keeps the
+copy there current.
+
+```text
+[<id>:] copy <source> <dest> [include=<glob>] [exclude=<glob>] [trigger=<trigger>]
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| Source (`source`), required | 1st value | The file or directory to copy: a [repository path](../repoformat.md#sources-and-destinations). |
+| Destination (`dest`), required | 2nd value | Where the copy goes, exactly. A [template](../variables.md#templates); `~` is the home. |
+| Include | `include=` | A glob or list: the entries of a directory source to copy. Without it, every entry. See [entry filters](../repoformat.md#entry-filters). |
+| Exclude | `exclude=` | A glob or list: the entries of a directory source not to copy. |
+| Trigger | `trigger=` | When the destination is checked; see [triggers](../triggers.md#triggers). Defaults to `missing`, which seeds only a vacant one. |
+
+Any action also takes an ID, a group, and a condition: see
+[common action fields](../repoformat.md#actions).
 
 ```conf
 [actions]
 gitconfig-local: copy seed/gitconfig.local ~/.gitconfig.local
 ```
-
-| Field    | Type   | Required | Description                                                     |
-|----------|--------|:--------:|-------------------------------------------------------------------|
-| `source` | repository path |   yes    | The file or directory to copy, within this repository or a remote it names. |
-| `dest`   | [template string](../variables.md#templates) |   yes    | Where the copy goes, exactly. Never empty; `~` is the home.     |
-| `include` | glob or list | no | Entries of a directory source to copy; absent, every entry. See [entry filters](../repoformat.md#entry-filters). |
-| `exclude` | glob or list | no | Entries of a directory source not to copy.                     |
-| `trigger` | [trigger](../triggers.md#triggers) | no | When the destination is checked. Defaults to `missing`, which seeds only a vacant one. |
 
 Installs an editable copy of a file or directory, under the
 [seed policy](../safety.md#seeds-do-not-replace-and-so-do-not-refuse): editing it
@@ -36,6 +43,3 @@ Selecting nothing seeds an empty directory. Filters on a file source fail,
 regardless of the destination. Selection reads the source of a due action in
 both modes before considering the destination; refresh compares against the
 filtered tree.
-
-See [common action fields](../repoformat.md#actions) for `id`, `group`, and
-conditions.

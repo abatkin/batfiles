@@ -25,8 +25,20 @@ fn pages(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// Every page that may show a manifest, with its text.
+pub(crate) fn documentation() -> Vec<(PathBuf, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut found = vec![root.join("README.md")];
+    pages(&root.join("docs"), &mut found);
+    let read = |page: PathBuf| {
+        let text = fs::read_to_string(&page).expect("a page");
+        (page, text)
+    };
+    found.into_iter().map(read).collect()
+}
+
 /// The text of every block of `page` that is marked as a manifest, without its indentation.
-fn manifests(page: &str) -> Vec<String> {
+pub(crate) fn manifests(page: &str) -> Vec<String> {
     let mut manifests = Vec::new();
     let mut lines = page.lines();
     while let Some(line) = lines.next() {
@@ -54,12 +66,9 @@ fn assert_the_same_once_written(text: &str) {
 
 #[test]
 fn every_documented_manifest_says_the_same_once_written() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut found = vec![root.join("README.md")];
-    pages(&root.join("docs"), &mut found);
     let mut checked = 0;
-    for page in found {
-        for text in manifests(&fs::read_to_string(page).expect("a page")) {
+    for (_, page) in documentation() {
+        for text in manifests(&page) {
             assert_the_same_once_written(&text);
             checked += 1;
         }

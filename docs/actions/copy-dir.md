@@ -1,21 +1,28 @@
 # `copy-dir`
 
-Declares one copy per direct child of a directory, all of them in one
-destination directory.
+Copies each direct child of a directory into one destination directory.
+
+```text
+[<id>:] copy-dir <source-dir> <dest-dir> [dot-prefix=true] [include=<glob>]
+  [exclude=<glob>] [trigger=<trigger>]
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| Source directory (`source-dir`), required | 1st value | The directory whose direct children are copied: a [repository path](../repoformat.md#sources-and-destinations). |
+| Destination directory (`dest-dir`), required | 2nd value | The directory the copies are made in, created if it is missing. A [template](../variables.md#templates); `~` is the home. |
+| Dot prefix | `dot-prefix=` | `true` adds a leading `.` to each installed name. Defaults to `false`. |
+| Include | `include=` | A glob or list: the entries under the source directory to copy, at any depth. Without it, every entry. See [entry filters](../repoformat.md#entry-filters). |
+| Exclude | `exclude=` | A glob or list: the entries under the source directory not to copy, at any depth. |
+| Trigger | `trigger=` | When each child's destination is checked; see [triggers](../triggers.md#triggers). Defaults to `missing`, which seeds only vacant ones. |
+
+Any action also takes an ID, a group, and a condition: see
+[common action fields](../repoformat.md#actions).
 
 ```conf
 [actions]
 seeds: copy-dir seed ~ dot-prefix=true
 ```
-
-| Field        | Type    | Required | Description                                                          |
-|--------------|---------|:--------:|------------------------------------------------------------------------|
-| `source-dir` | repository path  |   yes    | The directory whose direct children are copied. |
-| `dest-dir`   | [template string](../variables.md#templates)  |   yes    | The directory the copies are made in. Created if it is missing.       |
-| `dot-prefix` | boolean |    no    | Prefix each installed name with `.`. Defaults to `false`.             |
-| `include`    | glob or list | no  | Entries under `source-dir` to copy, at any depth; absent, every entry. See [entry filters](../repoformat.md#entry-filters). |
-| `exclude`    | glob or list | no  | Entries under `source-dir` not to copy, at any depth.                 |
-| `trigger` | [trigger](../triggers.md#triggers) | no | When each child's destination is checked. Defaults to `missing`, which seeds only vacant ones. |
 
 Each direct child is seeded separately. With the default `missing` trigger, an
 occupied child destination is kept, and its siblings are still seeded. Under any
@@ -35,6 +42,3 @@ types follow [`copy`](copy.md#copy).
 before `dot-prefix`. A child is seeded if it or something beneath it is
 selected, and contains only selected entries. A wholly unselected child's
 destination is not inspected. Other filter rules are `copy`'s.
-
-See [common action fields](../repoformat.md#actions) for `id`, `group`, and
-conditions.

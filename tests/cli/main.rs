@@ -34,6 +34,7 @@ mod manifest;
 mod manifest_errors;
 mod manifest_file;
 mod manifest_writing;
+mod reference_pages;
 mod refresh_content;
 mod run_launch;
 mod run_lock;

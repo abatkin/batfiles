@@ -1,7 +1,24 @@
 # `edit-config`
 
-Declares the values of chosen settings in one JSON, JSONC, TOML, or YAML file,
-and leaves the rest of the file to you and the programs that write it.
+Assigns the values of chosen settings in one JSON, JSONC, TOML, or YAML file, and
+leaves the rest of the file to you and the programs that write it.
+
+```text
+[<id>:] edit-config <dest> [format=<format>] [trigger=<trigger>] {
+  <path> = <value>
+  ...
+}
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| Destination (`dest`), required | 1st value | The file to edit, or to create where nothing is. A [template](../variables.md#templates); `~` is the home. |
+| Format | `format=` | `json`, `jsonc`, `toml`, or `yaml`. Without it, the [file's name](#formats) decides. |
+| Trigger | `trigger=` | When the values are checked; see [triggers](../triggers.md#triggers). Defaults to `always`. |
+| Assignments, required | `<path> = <value>`, one to a line in the [block](../format.md#blocks) | The settings to assign, and their values. See [assignments](#assignments). |
+
+Any action also takes an ID, a group, and a condition: see
+[common action fields](../repoformat.md#actions).
 
 ```conf
 [data]
@@ -32,17 +49,9 @@ text is replaced:
  }
 ```
 
-| Field    | Type   | Required | Description                                                     |
-|----------|--------|:--------:|-------------------------------------------------------------------|
-| `dest`   | [template string](../variables.md#templates) |   yes    | The file to edit, or to create where nothing is. `~` is the home. |
-| `format` | string | no | `json`, `jsonc`, `toml`, or `yaml`. See [formats](#formats). |
-| `trigger` | [trigger](../triggers.md#triggers) | no | When the values are checked. Defaults to `always`. |
-
 ## Assignments
 
-The record ends its first lines with `{`. Each line after that assigns one value,
-as `<path> = <value>`, up to a line holding only `}`. There is at least one
-assignment.
+The [block](../format.md#blocks) holds at least one assignment.
 
 | Value written as | Assigns |
 | --- | --- |
@@ -181,6 +190,3 @@ may be refused.
 
 TOML dates, JSON and YAML nulls, and numbers outside the range batfiles handles
 are preserved where they are, but cannot be assigned.
-
-See [common action fields](../repoformat.md#actions) for `id`, `group`, and
-conditions.
