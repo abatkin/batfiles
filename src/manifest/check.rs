@@ -400,10 +400,11 @@ pub(crate) enum ManifestErrorKind {
         case: usize,
     },
 
-    /// A case with a value and a field of a dynamic declaration.
+    /// A variable or case with a value and a field of a dynamic declaration.
     #[error(
-        "{record}: `{field}` cannot be written beside a value: a case is a value or runs a \
-         `command`, and each takes only its own attributes"
+        "{record}: `{field}` cannot be written beside a value: {} is a value or runs a \
+         `command`, and each takes only its own attributes",
+        if let DeclarationName::VarCase { .. } = .record { "a case" } else { "a variable" }
     )]
     FieldBesideValue {
         record: DeclarationName,

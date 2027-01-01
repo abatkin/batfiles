@@ -786,19 +786,6 @@ impl Reader<'_> {
                 ),
             ));
         }
-        let other = record.table.entries.iter().find(|entry| entry.key != VALUE);
-        if let Some(other) = other
-            && record.table.entry(VALUE).is_some()
-        {
-            let span = other.key_span.as_ref().or(other.value.span.as_ref());
-            return Err(SyntaxError::new(
-                span.cloned().unwrap_or_default(),
-                format!(
-                    "`{name}` already has a value, so it takes nothing else: write a command as \
-                     `command=<command>`, or a choice as a block with one case to a line"
-                ),
-            ));
-        }
         Ok(record)
     }
 

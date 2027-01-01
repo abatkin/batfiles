@@ -107,7 +107,8 @@ impl VarFields {
                 .map(VarSpec::Single);
         };
         let path = record.path();
-        if let Some(field) = dynamic.first_present() {
+        let value = self.value.map(|_| "value");
+        if let Some(field) = value.or(dynamic.first_present()) {
             return Err(ManifestErrorKind::FieldBesideCases { record, field }
                 .between_fields(["cases", field].map(|field| path.clone().key(field))));
         }
