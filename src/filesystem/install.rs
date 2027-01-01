@@ -204,12 +204,20 @@ pub(crate) fn seed_text(
         None if directory::create_parents(dest, resolver)? => None,
         None => return Ok(SeedOutcome::Kept),
     };
+    let replaces_file = replaced.is_some();
     let permissions = match (permissions.and_then(permissions_of), replaced) {
         (Some(permissions), _) => TextPermissions::Exactly(permissions),
         (None, Some(_)) => TextPermissions::Inherited,
         (None, None) => TextPermissions::NewFile,
     };
-    if !install_text(dest, &text, permissions, replacing, resolver, || Ok(()))? {
+    // Replacing a file was settled, and anything else there by now was not.
+    let ready = || match replaces_file {
+        true => paths::still_a_file(dest)
+            .map(drop)
+            .map_err(Error::writing(dest)),
+        false => Ok(()),
+    };
+    if !install_text(dest, &text, permissions, replacing, resolver, ready)? {
         return Ok(SeedOutcome::Kept);
     }
     reporter.info(&format!(

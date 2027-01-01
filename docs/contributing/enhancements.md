@@ -25,6 +25,15 @@ not disable its remote's materialization; the remote's own condition controls it
 Destination conflicts already continue under `--no-overwrite`; see the current
 [execution failure policy](../cmdline.md#execution-failures).
 
+## Replacing only what the user was asked about
+
+Check that a destination is still what its [conflict](../safety.md#conflicts-and-backups)
+question described before setting it aside. `template` and `edit-config` do for
+a regular file. Other actions replace whatever is there by then, so answering
+`o` about a file can delete a directory that took its place while the question
+waited. One check where a conflict is carried out could cover every action.
+Decide whether the same type is enough or it must be the same node.
+
 ## Fully qualified Windows host name
 
 Consider exposing the DNS-qualified Windows host name. The current

@@ -212,6 +212,44 @@ impl Tree {
         self.selecting_roots(super::batfiles_at(std::path::Path::new(program)))
     }
 
+    /// Run `sync --interactive` with one conflict, and give `answer` once `meanwhile` has run with
+    /// the question asked. Returns the exit status and standard error.
+    pub(crate) fn sync_answering(
+        &self,
+        answer: &str,
+        meanwhile: impl FnOnce(),
+    ) -> (Option<i32>, String) {
+        use std::io::{Read as _, Write as _};
+        use std::process::Stdio;
+
+        let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("batfiles"))
+            .args(["sync", "--interactive"])
+            .env("BATFILES_HOME", self.path("home"))
+            .env("BATFILES_DIR", self.path("repo"))
+            .env("BATFILES_CONFIG_DIR", self.path("config"))
+            .env("BATFILES_CACHE_DIR", self.path("cache"))
+            .env("BATFILES_STATE_DIR", self.path("state"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("batfiles starts");
+        let mut stderr = child.stderr.take().expect("a piped standard error");
+        let mut said = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !said.ends_with(b"skip (s)? [b]") {
+            let read = stderr.read(&mut byte).expect("standard error");
+            assert_ne!(read, 0, "no prompt: {}", String::from_utf8_lossy(&said));
+            said.push(byte[0]);
+        }
+        meanwhile();
+        let mut stdin = child.stdin.take().expect("a piped standard input");
+        writeln!(stdin, "{answer}").expect("the answer");
+        stderr.read_to_end(&mut said).expect("the rest");
+        let status = child.wait().expect("batfiles exits");
+        (status.code(), String::from_utf8_lossy(&said).into_owned())
+    }
+
     /// `command` with all five roots selected inside this tree.
     fn selecting_roots(&self, mut command: Command) -> Command {
         command

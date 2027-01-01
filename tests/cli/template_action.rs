@@ -248,39 +248,12 @@ fn no_output_shows_what_a_body_rendered() {
 /// Rendered text may be private, so none is on disk before the user agrees to install it.
 #[test]
 fn nothing_is_staged_while_the_prompt_waits() {
-    use std::io::{Read as _, Write as _};
-    use std::process::{Command, Stdio};
-
-    let tree = leaf(&template("trigger=always"), "${env.TOKEN}");
+    let tree = leaf(&template("trigger=always"), "x");
     fs::write(tree.home("out"), "mine").expect("a destination");
-    let mut child = Command::new(assert_cmd::cargo::cargo_bin("batfiles"))
-        .args(["sync", "--interactive"])
-        .env("TOKEN", SECRET)
-        .env("BATFILES_HOME", tree.path("home"))
-        .env("BATFILES_DIR", tree.path("repo"))
-        .env("BATFILES_CONFIG_DIR", tree.path("config"))
-        .env("BATFILES_CACHE_DIR", tree.path("cache"))
-        .env("BATFILES_STATE_DIR", tree.path("state"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("batfiles starts");
-    let mut stderr = child.stderr.take().expect("a piped standard error");
-    let mut said = Vec::new();
-    let mut byte = [0_u8; 1];
-    while !said.ends_with(b"skip (s)? [b]") {
-        let read = stderr.read(&mut byte).expect("standard error");
-        assert_ne!(read, 0, "no prompt: {}", String::from_utf8_lossy(&said));
-        said.push(byte[0]);
-    }
-    let waiting = entries(&tree.path("home"));
-
-    let mut stdin = child.stdin.take().expect("a piped standard input");
-    stdin.write_all(b"s\n").expect("the answer");
-    stderr.read_to_end(&mut said).expect("the rest");
-    assert!(child.wait().expect("batfiles exits").success());
-    assert_eq!(waiting, ["out"], "something was staged");
+    let (code, _) = tree.sync_answering("s", || {
+        assert_eq!(entries(&tree.path("home")), ["out"], "something was staged");
+    });
+    assert_eq!(code, Some(0));
     assert_eq!(entries(&tree.path("home")), ["out"]);
     assert_eq!(read(&tree, "out"), "mine");
 }
@@ -726,6 +699,32 @@ mod unix {
         chmod(&seeded.home("out"), 0o644);
         ok(&seeded, &["sync"]);
         assert_eq!(mode(&seeded.home("out")), 0o644);
+    }
+
+    /// The user agreed to lose a file, not what has taken its place since.
+    #[test]
+    fn what_replaces_the_file_while_the_prompt_waits_is_left_alone() {
+        for mode in ["", "mode=0600"] {
+            for is_directory in [true, false] {
+                let tree = leaf(&template(&format!("trigger=always {mode}")), "x");
+                let (out, moved) = (tree.home("out"), tree.home("moved"));
+                fs::write(&out, "mine").expect("a destination");
+                let mut before = Vec::new();
+                let (code, said) = tree.sync_answering("o", || {
+                    fs::rename(&out, &moved).expect("moved away");
+                    if is_directory {
+                        fs::create_dir(&out).expect("a directory");
+                        fs::write(out.join("theirs"), "precious").expect("a file in it");
+                    } else {
+                        symlink(&moved, &out).expect("a symlink");
+                    }
+                    before = snapshot(&tree.path("home"));
+                });
+                assert_eq!(code, Some(1), "{said}");
+                assert!(said.contains("it is no longer a regular file"), "{said}");
+                assert_eq!(snapshot(&tree.path("home")), before, "{mode}");
+            }
+        }
     }
 
     #[test]
