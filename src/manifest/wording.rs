@@ -163,12 +163,9 @@ fn unknown_attribute(shape: &RecordType, keys: &[&str]) -> String {
         .iter()
         .map(|field| format!("`{prefix}{}`", field.name))
         .collect();
-    let taker = match shape.writes_type() {
-        true => format!("`{}`", shape.name),
-        false => shape.name.to_owned(),
-    };
     format!(
-        "unknown attribute `{written}`: {taker} takes {}",
+        "unknown attribute `{written}`: {} takes {}",
+        shape.shown(),
         names.join(", ")
     )
 }
