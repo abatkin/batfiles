@@ -950,6 +950,53 @@ mod unix {
         assert_eq!(mode(&backup_of(&tree.home("f.json"))), 0o4640);
     }
 
+    /// A library that, loaded before the C library, refuses every change to an open file's
+    /// permissions.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    const REFUSING_FCHMOD: &str = r#"
+        unsafe extern "C" { fn __errno_location() -> *mut i32; }
+        #[unsafe(no_mangle)]
+        extern "C" fn fchmod(_file: i32, _mode: u32) -> i32 {
+            unsafe { *__errno_location() = 1 };
+            -1
+        }
+    "#;
+
+    /// The same for both actions that install text.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_file_whose_permissions_cannot_be_set_is_not_installed() {
+        let library = tempfile::NamedTempFile::new().expect("a file for the library");
+        assert_cmd::Command::new("rustc")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["--edition=2024", "--crate-type=cdylib", "-", "-o"])
+            .arg(library.path())
+            .write_stdin(REFUSING_FCHMOD)
+            .assert()
+            .success();
+        for action in [
+            edit("f.json", "", &ONE),
+            "[actions]\ntemplate f ~/f.json trigger=always\n".to_owned(),
+        ] {
+            let tree = leaf(&action);
+            tree.repo_file("f", "new\n");
+            write(&tree, "f.json", "{}");
+            let before = (snapshot(&tree.path("home")), mode(&tree.home("f.json")));
+            let assertion = tree
+                .batfiles()
+                .arg("sync")
+                .env("LD_PRELOAD", library.path())
+                .assert()
+                .code(1);
+            let stderr = stderr_of(&assertion);
+            assert!(stderr.contains("Operation not permitted"), "{stderr}");
+            let after = (snapshot(&tree.path("home")), mode(&tree.home("f.json")));
+            assert_eq!(after, before, "{action}");
+            ok(&tree, &["sync"]);
+            assert_ne!(read(&tree, "f.json"), "{}", "{action}");
+        }
+    }
+
     #[test]
     fn a_destination_symlink_is_refused_wherever_it_leads() {
         let tree = leaf(&edit("f.json", "", &ONE));

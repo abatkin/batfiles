@@ -181,7 +181,9 @@ pub(crate) fn seed_text(
         }
         _ => None,
     };
+    // What is no longer a file is left for the installation to refuse: opening a FIFO would wait.
     if let Some(replaced) = &replaced
+        && replaced.is_file()
         && permissions.is_none_or(|bits| has_permissions(replaced, bits))
         && replaced.len() == text.len() as u64
         && fs::read(dest).map_err(Error::reading(dest))? == text.as_bytes()
@@ -207,7 +209,7 @@ pub(crate) fn seed_text(
         (None, Some(_)) => TextPermissions::Inherited,
         (None, None) => TextPermissions::NewFile,
     };
-    if !install_text(dest, &text, &permissions, replacing, resolver, || Ok(()))? {
+    if !install_text(dest, &text, permissions, replacing, resolver, || Ok(()))? {
         return Ok(SeedOutcome::Kept);
     }
     reporter.info(&format!(
@@ -273,11 +275,18 @@ pub(crate) fn edit_text(
         true => TextPermissions::Inherited,
         false => TextPermissions::NewFile,
     };
-    let unchanged = || match original {
-        Some(original) if read()? != original => Err(Error::ChangedWhileEditing { path }),
-        _ => Ok(()),
+    let unchanged = || {
+        let Some(original) = original else {
+            return Ok(());
+        };
+        // Opening a FIFO would wait for a writer.
+        let node = paths::symlink_metadata_if_present(dest)?;
+        if node.is_some_and(|node| node.is_file()) && read()? == original {
+            return Ok(());
+        }
+        Err(Error::ChangedWhileEditing { path })
     };
-    if !install_text(dest, &text, &permissions, replacing, resolver, unchanged)? {
+    if !install_text(dest, &text, permissions, replacing, resolver, unchanged)? {
         return Ok(SeedOutcome::Kept);
     }
     let verb = match replacing {
@@ -305,7 +314,7 @@ enum TextPermissions {
 fn install_text(
     dest: &Path,
     text: &str,
-    permissions: &TextPermissions,
+    permissions: TextPermissions,
     replacing: Option<ExistingContent>,
     resolver: &ConflictResolver<'_>,
     ready: impl FnOnce() -> Result<(), Error>,
@@ -317,10 +326,11 @@ fn install_text(
         }
         return Ok(true);
     }
+    let is_new = matches!(permissions, TextPermissions::NewFile);
     let make = |staging: &Path| {
-        let new_file = match permissions {
-            TextPermissions::NewFile => new_file_permissions(staging)?,
-            _ => None,
+        let new_file = match is_new {
+            true => new_file_permissions(staging)?,
+            false => None,
         };
         Ok((create_private_file(staging)?, new_file))
     };
@@ -334,7 +344,7 @@ fn install_text(
                 .map_err(Error::writing(staging))?;
             ready()?;
             let permissions = match permissions {
-                TextPermissions::Exactly(permissions) => Some(permissions.clone()),
+                TextPermissions::Exactly(permissions) => Some(permissions),
                 TextPermissions::Inherited => {
                     Some(paths::inherited_permissions(dest).map_err(Error::writing(dest))?)
                 }
@@ -979,7 +989,7 @@ mod tests {
         /// staged file, which must still be private.
         fn replace(
             dest: &Path,
-            permissions: &TextPermissions,
+            permissions: TextPermissions,
             meanwhile: impl FnOnce(),
         ) -> Result<bool, Error> {
             fs::write(dest, "old").expect("a destination");
@@ -1001,7 +1011,7 @@ mod tests {
             let dir = tempfile::tempdir().expect("temp dir");
             let dest = dir.path().join("settings.json");
             let tighten = || chmod(&dest, 0o600);
-            replace(&dest, &TextPermissions::Inherited, tighten).expect("a replacement");
+            replace(&dest, TextPermissions::Inherited, tighten).expect("a replacement");
             assert_eq!(fs::read_to_string(&dest).expect("read"), "new");
             assert_eq!(mode_of(&dest), 0o600);
         }
@@ -1011,7 +1021,7 @@ mod tests {
             let dir = tempfile::tempdir().expect("temp dir");
             let dest = dir.path().join("settings.json");
             let explicit = TextPermissions::Exactly(fs::Permissions::from_mode(0o640));
-            replace(&dest, &explicit, || chmod(&dest, 0o600)).expect("a replacement");
+            replace(&dest, explicit, || chmod(&dest, 0o600)).expect("a replacement");
             assert_eq!(mode_of(&dest), 0o640);
         }
 
@@ -1020,7 +1030,7 @@ mod tests {
             let dir = tempfile::tempdir().expect("temp dir");
             let dest = dir.path().join("settings.json");
             let target = dir.path().join("shared.json");
-            let error = replace(&dest, &TextPermissions::Inherited, || {
+            let error = replace(&dest, TextPermissions::Inherited, || {
                 fs::rename(&dest, &target).expect("moved away");
                 symlink(&target, &dest).expect("a symlink");
             })
@@ -1038,12 +1048,64 @@ mod tests {
             let dir = tempfile::tempdir().expect("temp dir");
             let dest = dir.path().join("settings.json");
             let moved = dir.path().join("moved.json");
-            replace(&dest, &TextPermissions::Inherited, || {
+            replace(&dest, TextPermissions::Inherited, || {
                 fs::rename(&dest, &moved).expect("moved away");
             })
             .expect_err("nothing to inherit from");
             assert_eq!(fs::read_to_string(&moved).expect("the original"), "old");
             assert_eq!(fs::read_dir(dir.path()).expect("read dir").count(), 1);
+        }
+
+        /// Through each action's own entry point, putting a symlink to a FIFO in the file's place as
+        /// its new text is made. Opening one waits for a writer, and none comes.
+        #[test]
+        fn a_fifo_put_in_place_is_refused_without_opening_it() {
+            use std::os::unix::fs::FileTypeExt as _;
+            use std::time::Duration;
+
+            for template in [true, false] {
+                let dir = tempfile::tempdir().expect("temp dir");
+                let dest = dir.path().join("settings.json");
+                let fifo = dir.path().join("fifo");
+                let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+                assert!(made.expect("mkfifo(1) is POSIX").success());
+                fs::write(&dest, "old").expect("a destination");
+
+                let (send, receive) = std::sync::mpsc::channel();
+                let (root, link, target) = (dir.path().to_owned(), dest.clone(), fifo.clone());
+                std::thread::spawn(move || {
+                    let swap = || {
+                        fs::remove_file(&link).expect("the file");
+                        symlink(&target, &link).expect("a symlink");
+                        // As long as the link, whose length is that of its target.
+                        Ok("x".repeat(target.as_os_str().len()))
+                    };
+                    let seed = SeedDescription {
+                        verb: Verb::Render,
+                        origin: "a template".to_owned(),
+                        source: None,
+                    };
+                    let outcome = with_seeding(&root, |seeding| match template {
+                        true => seed_text(seed, &link, None, seeding, swap),
+                        false => edit_text(&link, seeding, |_| swap().map(Some)),
+                    });
+                    send.send(outcome.map_err(|error| error.to_string()))
+                });
+                let error = receive
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("an answer without a writer")
+                    .expect_err("no longer a file");
+
+                let expected = match template {
+                    true => "no longer a regular file",
+                    false => "it changed after batfiles read it",
+                };
+                assert!(error.contains(expected), "{error}");
+                assert_eq!(fs::read_link(&dest).expect("the symlink"), fifo);
+                let node = fs::symlink_metadata(&fifo).expect("the FIFO");
+                assert!(node.file_type().is_fifo());
+                assert_eq!(fs::read_dir(dir.path()).expect("read dir").count(), 2);
+            }
         }
 
         /// Through each action's own entry point, tightening the file as its new text is made.
