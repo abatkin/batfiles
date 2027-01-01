@@ -421,6 +421,16 @@ fn a_conflict_points_to_both_declarations() {
             "[actions]\nrun a group=b group=c\n",
             "at line 2, column 15 (first at line 2, column 7)",
         ),
+        (
+            "[vars]\na: x cache=1h\n",
+            "a variable is a value or runs a `command`, and each takes only its own attributes\n\
+             at line 2, column 6 (first at line 2, column 4)",
+        ),
+        (
+            "[vars]\na: x {\n  y\n}\n",
+            "a variable either has cases, each with its own attributes, or is one declaration\n\
+             at line 2, column 6 (first at line 2, column 4)",
+        ),
     ] {
         let error = error_for(manifest);
         assert!(error.contains(place), "no `{place}` in:\n{error}");
