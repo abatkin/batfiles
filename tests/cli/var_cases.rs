@@ -49,20 +49,6 @@ fn line<'a>(listing: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no `{name}` in:\n{listing}"))
 }
 
-/// [`line`] with the age of a value cached during the test left out, since a slow run can make it
-/// more than `just now`.
-fn cached_line(listing: &str, name: &str) -> String {
-    let line = line(listing, name);
-    let (before, age) = line
-        .rsplit_once("cached ")
-        .unwrap_or_else(|| panic!("not cached: {line}"));
-    assert!(
-        age == "just now)" || age.ends_with(" ago)"),
-        "no age: {line}"
-    );
-    format!("{before}cached)")
-}
-
 /// A command list that appends `tag` to `runs`, a path from the declaring repository's root,
 /// then prints `output`.
 fn logged(runs: &str, tag: &str, output: &str) -> String {
@@ -522,11 +508,11 @@ fn switching_cases_never_serves_another_cases_entry() {
         "email = \"me@home.example\" (batfiles.conf, case 2, command)"
     );
     assert_eq!(
-        cached_line(&list_with(&tree, &["--no-refresh"], &work), "email"),
+        without_age(line(&list_with(&tree, &["--no-refresh"], &work), "email")),
         "email = \"me@corp.example\" (batfiles.conf, case 1, cached)"
     );
     assert_eq!(
-        cached_line(&list_with(&tree, &[], &home), "email"),
+        without_age(line(&list_with(&tree, &[], &home), "email")),
         "email = \"me@home.example\" (batfiles.conf, case 2, cached)"
     );
     assert_eq!(runs(&tree), ["corp", "home"]);
@@ -552,7 +538,7 @@ probe: {{
         "probe = \"false\" (batfiles.conf, case 2, command)"
     );
     assert_eq!(
-        cached_line(&list(&tree, &[]), "probe"),
+        without_age(line(&list(&tree, &[]), "probe")),
         "probe = \"false\" (batfiles.conf, case 2, cached)"
     );
     assert_eq!(runs(&tree), ["fast", "fast", "status"]);
@@ -655,7 +641,7 @@ fn a_stale_entry_of_the_chosen_case_is_reported_and_refreshing_marks_every_cases
         .assert()
         .success();
     assert_eq!(
-        cached_line(&list(&tree, &["--no-refresh"]), "email"),
+        without_age(line(&list(&tree, &["--no-refresh"]), "email")),
         "email = \"me@corp.example\" (batfiles.conf, case 1, marked stale, cached)"
     );
     assert_eq!(runs(&tree), ["corp"]);

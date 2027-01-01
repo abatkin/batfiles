@@ -460,11 +460,9 @@ fn a_listing_shows_how_each_dynamic_value_arrived() {
         list(&tree, &[]),
         "profile = \"work\" (batfiles.conf, command)\n"
     );
-    // How long ago depends on how fast the test runs.
-    let cached = list(&tree, &[]);
-    assert!(
-        cached.starts_with("profile = \"work\" (batfiles.conf, cached "),
-        "{cached}"
+    assert_eq!(
+        without_age(&list(&tree, &[])),
+        "profile = \"work\" (batfiles.conf, cached)\n"
     );
     assert_eq!(runs(&tree), 1);
 }
