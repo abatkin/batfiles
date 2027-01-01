@@ -13,6 +13,9 @@
 # Prints `version=<version>` on standard output.
 set -eu
 
+# Otherwise `cd` may print where it went, or go elsewhere.
+unset CDPATH
+
 die() {
     echo "dist:pages: $*" >&2
     exit 1

@@ -20,6 +20,9 @@
 # local files, and contact no other site. <site-url> starts and ends with `/`.
 set -eu
 
+# Otherwise `cd` may print where it went, or go elsewhere.
+unset CDPATH
+
 die() {
     echo "docs: $*" >&2
     exit 1
