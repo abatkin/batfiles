@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 use crate::filesystem::mode::RunMode;
-use crate::filesystem::paths::{ExistingNode, reaches_nothing};
+use crate::filesystem::paths::{self, ExistingNode, reaches_nothing};
 use crate::filesystem::replace::{ConflictDecision, ConflictResolver};
 use crate::output::{Reporter, Verb, shown_path};
 
@@ -78,9 +78,10 @@ pub(crate) fn ensure_directory(
     dir: &Path,
     resolver: &ConflictResolver<'_>,
 ) -> Result<DirectoryOutcome, Error> {
+    let was = paths::node_type(dir)?;
     match fs::metadata(dir) {
         Ok(existing) if existing.is_dir() => Ok(DirectoryOutcome::AlreadyThere),
-        Ok(existing) => replace_with_directory(dir, ExistingNode::of(&existing), resolver),
+        Ok(existing) => replace_with_directory(dir, ExistingNode::of(&existing), was, resolver),
         Err(error) if reaches_nothing(&error) => make_directory(dir, resolver),
         Err(error) => Err(Error::Read {
             path: dir.to_path_buf(),
@@ -94,6 +95,7 @@ pub(crate) fn ensure_directory(
 fn replace_with_directory(
     dir: &Path,
     found: ExistingNode,
+    was: Option<fs::FileType>,
     resolver: &ConflictResolver<'_>,
 ) -> Result<DirectoryOutcome, Error> {
     match resolver.resolve(dir, &found)? {
@@ -103,7 +105,7 @@ fn replace_with_directory(
         }),
         ConflictDecision::Skip => Ok(DirectoryOutcome::Skipped),
         ConflictDecision::Replace(keep) => {
-            resolver.replace(dir, keep, || create(dir, resolver.mode()))?;
+            resolver.replace(dir, was, keep, || create(dir, resolver.mode()))?;
             Ok(DirectoryOutcome::Created {
                 removed_links: Vec::new(),
             })

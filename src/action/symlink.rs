@@ -94,6 +94,7 @@ fn link_one(target: &Path, dest: &Path, context: &RunContext) -> Result<bool, Er
     let reporter = context.reporter();
     let mode = context.mode();
     let resolver = context.conflict_resolver();
+    let was = paths::node_type(dest)?;
     match Occupancy::at(dest, context.repository())? {
         Occupancy::Replaceable { points_at, .. }
             if points_at == paths::canonicalize_or_normalize(target) =>
@@ -139,7 +140,7 @@ fn link_one(target: &Path, dest: &Path, context: &RunContext) -> Result<bool, Er
                 }),
                 ConflictDecision::Skip => Ok(false),
                 ConflictDecision::Replace(keep) => {
-                    resolver.replace(dest, keep, || {
+                    resolver.replace(dest, was, keep, || {
                         if mode.writes() {
                             create(target, dest)?;
                         }

@@ -105,6 +105,7 @@ fn seed_content<T>(
 ) -> Result<SeedOutcome, Error> {
     let resolver = &seeding.resolver;
     let (mode, reporter) = (resolver.mode(), resolver.reporter());
+    let was = paths::node_type(dest)?;
     let found = match eligible(dest, seeding)? {
         Eligible::Kept => return Ok(SeedOutcome::Kept),
         Eligible::Vacant => None,
@@ -118,7 +119,7 @@ fn seed_content<T>(
             if let Some(source) = seed.source {
                 paths::refuse_setting_aside_a_source(source, dest)?;
             }
-            let outcome = refresh_seed(kind, dest, existing, resolver, make, fill)?;
+            let outcome = refresh_seed(kind, dest, existing, was, resolver, make, fill)?;
             if outcome != SeedOutcome::Installed {
                 return Ok(outcome);
             }
@@ -161,6 +162,7 @@ pub(crate) fn seed_text(
 ) -> Result<SeedOutcome, Error> {
     let resolver = &seeding.resolver;
     let (mode, reporter) = (resolver.mode(), resolver.reporter());
+    let was = paths::node_type(dest)?;
     let existing = match eligible(dest, seeding)? {
         Eligible::Kept => return Ok(SeedOutcome::Kept),
         Eligible::Vacant => None,
@@ -204,20 +206,20 @@ pub(crate) fn seed_text(
         None if directory::create_parents(dest, resolver)? => None,
         None => return Ok(SeedOutcome::Kept),
     };
-    let replaces_file = replaced.is_some();
     let permissions = match (permissions.and_then(permissions_of), replaced) {
         (Some(permissions), _) => TextPermissions::Exactly(permissions),
         (None, Some(_)) => TextPermissions::Inherited,
         (None, None) => TextPermissions::NewFile,
     };
-    // Replacing a file was settled, and anything else there by now was not.
-    let ready = || match replaces_file {
-        true => paths::still_a_file(dest)
-            .map(drop)
-            .map_err(Error::writing(dest)),
-        false => Ok(()),
-    };
-    if !install_text(dest, &text, permissions, replacing, resolver, ready)? {
+    if !install_text(
+        dest,
+        &text,
+        permissions,
+        replacing,
+        was,
+        resolver,
+        || Ok(()),
+    )? {
         return Ok(SeedOutcome::Kept);
     }
     reporter.info(&format!(
@@ -244,6 +246,7 @@ pub(crate) fn edit_text(
 ) -> Result<SeedOutcome, Error> {
     let resolver = &seeding.resolver;
     let (mode, reporter) = (resolver.mode(), resolver.reporter());
+    let was = paths::node_type(dest)?;
     let occupancy = Occupancy::at(dest, seeding.repository)?;
     if !matches!(occupancy, Occupancy::Vacant) && resolver.conflicts().skips() {
         report_kept(dest, mode, reporter);
@@ -294,7 +297,15 @@ pub(crate) fn edit_text(
         }
         Err(Error::ChangedWhileEditing { path })
     };
-    if !install_text(dest, &text, permissions, replacing, resolver, unchanged)? {
+    if !install_text(
+        dest,
+        &text,
+        permissions,
+        replacing,
+        was,
+        resolver,
+        unchanged,
+    )? {
         return Ok(SeedOutcome::Kept);
     }
     let verb = match replacing {
@@ -315,22 +326,23 @@ enum TextPermissions {
 }
 
 /// Stage `text` privately and publish it at `dest`, in place of what is there where the conflict
-/// policy settled on `replacing` it. `ready` runs once the file is staged, and only then does the
-/// file get its `permissions`. If either fails, `dest` is left alone. Returns false, already
-/// reported, if a node appeared at a vacant `dest`. A dry run writes nothing and reports the
-/// replacement.
+/// policy settled on `replacing` it, if that is still the kind of node it `was`. `ready` runs once
+/// the file is staged, and only then does the file get its `permissions`. If any of these fails,
+/// `dest` is left alone. Returns false, already reported, if a node appeared at a vacant `dest`. A
+/// dry run writes nothing and reports the replacement.
 fn install_text(
     dest: &Path,
     text: &str,
     permissions: TextPermissions,
     replacing: Option<ExistingContent>,
+    was: Option<fs::FileType>,
     resolver: &ConflictResolver<'_>,
     ready: impl FnOnce() -> Result<(), Error>,
 ) -> Result<bool, Error> {
     let (mode, reporter) = (resolver.mode(), resolver.reporter());
     if !mode.writes() {
         if let Some(keep) = replacing {
-            resolver.replace(dest, keep, || Ok(()))?;
+            resolver.replace(dest, was, keep, || Ok(()))?;
         }
         return Ok(true);
     }
@@ -365,7 +377,7 @@ fn install_text(
             drop(file);
             match replacing {
                 Some(keep) => resolver
-                    .replace(dest, keep, || {
+                    .replace(dest, was, keep, || {
                         publish_vacated(staging, ContentKind::File, dest)
                     })
                     .map(|()| true),
@@ -475,6 +487,7 @@ fn refresh_seed<T>(
     kind: ContentKind,
     dest: &Path,
     existing: OccupiedDestination,
+    was: Option<fs::FileType>,
     resolver: &ConflictResolver<'_>,
     make: impl FnOnce(&Path) -> io::Result<T>,
     fill: impl FnOnce(T, &Path) -> Result<(), Error>,
@@ -485,7 +498,7 @@ fn refresh_seed<T>(
         false => SeedOutcome::Kept,
     };
     if !mode.writes() {
-        return settle(dest, existing, resolver, || Ok(())).map(settled);
+        return settle(dest, existing, was, resolver, || Ok(())).map(settled);
     }
     with_staging(dest, kind, reporter, make, |node, staging| {
         fill(node, staging)?;
@@ -495,7 +508,7 @@ fn refresh_seed<T>(
             reporter.detail(1, &format!("unchanged {}", dest.display()));
             return Ok(SeedOutcome::Matched);
         }
-        settle(dest, existing, resolver, || {
+        settle(dest, existing, was, resolver, || {
             publish_vacated(staging, kind, dest)
         })
         .map(settled)
@@ -507,13 +520,14 @@ fn refresh_seed<T>(
 fn settle(
     dest: &Path,
     existing: OccupiedDestination,
+    was: Option<fs::FileType>,
     resolver: &ConflictResolver<'_>,
     install: impl FnOnce() -> Result<(), Error>,
 ) -> Result<bool, Error> {
     let Some(keep) = approve(dest, existing, resolver)? else {
         return Ok(false);
     };
-    resolver.replace(dest, keep, install)?;
+    resolver.replace(dest, was, keep, install)?;
     Ok(true)
 }
 
@@ -1005,12 +1019,22 @@ mod tests {
             let staged = staging_path(dest);
             with_seeding(dest.parent().expect("a parent"), |seeding| {
                 let keep = Some(ExistingContent::Discard);
-                install_text(dest, "new", permissions, keep, &seeding.resolver, || {
+                let was = paths::node_type(dest)?;
+                let ready = || {
                     meanwhile();
                     assert_eq!(fs::read_to_string(&staged).expect("staged"), "new");
                     assert_eq!(mode_of(&staged), 0o600);
                     Ok(())
-                })
+                };
+                install_text(
+                    dest,
+                    "new",
+                    permissions,
+                    keep,
+                    was,
+                    &seeding.resolver,
+                    ready,
+                )
             })
         }
 
@@ -1114,6 +1138,35 @@ mod tests {
                 assert!(node.file_type().is_fifo());
                 assert_eq!(fs::read_dir(dir.path()).expect("read dir").count(), 2);
             }
+        }
+
+        /// A broken symlink is replaced without a question or a backup, and nothing else is.
+        #[test]
+        fn a_directory_put_in_place_of_a_broken_symlink_is_left_alone() {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let dest = dir.path().join("settings.json");
+            symlink("nowhere", &dest).expect("a symlink");
+            let seed = SeedDescription {
+                verb: Verb::Render,
+                origin: "a template".to_owned(),
+                source: None,
+            };
+            let error = with_seeding(dir.path(), |seeding| {
+                seed_text(seed, &dest, None, seeding, || {
+                    fs::remove_file(&dest).expect("the symlink");
+                    fs::create_dir(&dest).expect("a directory");
+                    fs::write(dest.join("theirs"), "precious").expect("a file in it");
+                    Ok("new".to_owned())
+                })
+            })
+            .expect_err("no longer a symlink");
+            assert!(
+                matches!(error, Error::ChangedBeforeReplacing { .. }),
+                "{error}"
+            );
+            let kept = fs::read_to_string(dest.join("theirs")).expect("their file");
+            assert_eq!(kept, "precious");
+            assert_eq!(fs::read_dir(dir.path()).expect("read dir").count(), 1);
         }
 
         /// Through each action's own entry point, tightening the file as its new text is made.

@@ -167,6 +167,9 @@ impl<'a> ConflictResolver<'a> {
     /// Replace the node at `dest` with whatever `install` puts there, keeping
     /// the old node as `keep` says.
     ///
+    /// `was` is the kind of node there before the caller looked at what to replace. If another
+    /// kind is there now, which nobody agreed to lose, this fails and leaves it alone.
+    ///
     /// The node is renamed aside before `install` runs, and the rename is
     /// reported: a backup at `<dest>.batfiles-backup-<timestamp>`, with `-2`, `-3`, …
     /// appended where that is taken; a discard at `<dest>.batfiles-old`, which
@@ -179,6 +182,7 @@ impl<'a> ConflictResolver<'a> {
     pub fn replace(
         &self,
         dest: &Path,
+        was: Option<fs::FileType>,
         keep: ExistingContent,
         install: impl FnOnce() -> Result<(), Error>,
     ) -> Result<(), Error> {
@@ -188,6 +192,11 @@ impl<'a> ConflictResolver<'a> {
         };
         let (mode, reporter) = (self.mode, self.reporter);
         if mode.writes() {
+            if paths::node_type(dest)? != was {
+                return Err(Error::ChangedBeforeReplacing {
+                    path: dest.to_path_buf(),
+                });
+            }
             set_aside(dest, &aside)?;
         }
         match keep {
@@ -409,8 +418,9 @@ mod tests {
         let resolver = ConflictResolver::new(&conflicts, RunMode::Perform, &reporter);
         for contents in ["first", "second", "third"] {
             fs::write(&dest, contents).expect("a node to back up");
+            let was = paths::node_type(&dest).expect("a node");
             resolver
-                .replace(&dest, ExistingContent::BackUp, || Ok(()))
+                .replace(&dest, was, ExistingContent::BackUp, || Ok(()))
                 .expect("backed up");
         }
         let backup = |suffix: &str| fs::read_to_string(dir.path().join(format!("rc{suffix}")));
@@ -431,7 +441,8 @@ mod tests {
         let reporter = Reporter::new(false);
         let resolver = ConflictResolver::new(&conflicts, RunMode::Perform, &reporter);
 
-        let failed = resolver.replace(&dest, ExistingContent::Discard, || {
+        let was = paths::node_type(&dest).expect("a node");
+        let failed = resolver.replace(&dest, was, ExistingContent::Discard, || {
             Err(Error::Write {
                 path: dest.clone(),
                 source: io::ErrorKind::PermissionDenied.into(),
@@ -451,7 +462,8 @@ mod tests {
         let reporter = Reporter::new(false);
         let resolver = ConflictResolver::new(&conflicts, RunMode::Perform, &reporter);
 
-        let failed = resolver.replace(&dest, ExistingContent::BackUp, || {
+        let was = paths::node_type(&dest).expect("a node");
+        let failed = resolver.replace(&dest, was, ExistingContent::BackUp, || {
             fs::write(&dest, "partial").expect("a partial install");
             Err(Error::Write {
                 path: dest.clone(),

@@ -262,6 +262,48 @@ fn interactive_overwrites_a_read_only_directory_without_following_its_links() {
     set_mode(&outside, 0o755);
 }
 
+/// The user agreed to lose a file, not what has taken its place since.
+#[test]
+fn what_replaces_the_file_while_the_question_waits_is_left_alone() {
+    let origin = BareRepo::new();
+    for record in [
+        "symlink seed ~/out",
+        "symlink seed ~/out/child",
+        "create-dir ~/out",
+        "copy seed ~/out trigger=always",
+        "template seed ~/out trigger=always",
+        "template seed ~/out trigger=always mode=0600",
+        "git-clone '{origin}' ~/out",
+    ] {
+        for is_directory in [true, false] {
+            let tree = Tree::new();
+            tree.write_manifest(&format!("[actions]\n{record}\n"));
+            if record.contains("{origin}") {
+                tree.point_at_origin(&origin);
+            }
+            tree.repo_file("seed", "ours\n");
+            let (out, moved) = (tree.home("out"), tree.home("moved"));
+            fs::write(&out, "theirs\n").expect("a file in the way");
+            let mut before = Vec::new();
+            let (code, said) = tree.sync_answering("o", || {
+                fs::rename(&out, &moved).expect("moved away");
+                if is_directory {
+                    fs::create_dir(&out).expect("a directory");
+                    fs::write(out.join("file"), "precious").expect("a file in it");
+                } else {
+                    std::os::unix::fs::symlink(&moved, &out).expect("a symlink");
+                }
+                before = snapshot(&tree.path("home"));
+                // `copy` stages before it asks, and has to clean that up.
+                before.retain(|node| !node.contains(".batfiles-incomplete"));
+            });
+            assert_eq!(code, Some(1), "{record}: {said}");
+            assert!(said.contains("it is no longer "), "{record}: {said}");
+            assert_eq!(snapshot(&tree.path("home")), before, "{record}");
+        }
+    }
+}
+
 #[test]
 fn interactive_skips_when_told_to() {
     let tree = occupied_link();

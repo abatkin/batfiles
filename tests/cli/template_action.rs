@@ -701,32 +701,6 @@ mod unix {
         assert_eq!(mode(&seeded.home("out")), 0o644);
     }
 
-    /// The user agreed to lose a file, not what has taken its place since.
-    #[test]
-    fn what_replaces_the_file_while_the_prompt_waits_is_left_alone() {
-        for mode in ["", "mode=0600"] {
-            for is_directory in [true, false] {
-                let tree = leaf(&template(&format!("trigger=always {mode}")), "x");
-                let (out, moved) = (tree.home("out"), tree.home("moved"));
-                fs::write(&out, "mine").expect("a destination");
-                let mut before = Vec::new();
-                let (code, said) = tree.sync_answering("o", || {
-                    fs::rename(&out, &moved).expect("moved away");
-                    if is_directory {
-                        fs::create_dir(&out).expect("a directory");
-                        fs::write(out.join("theirs"), "precious").expect("a file in it");
-                    } else {
-                        symlink(&moved, &out).expect("a symlink");
-                    }
-                    before = snapshot(&tree.path("home"));
-                });
-                assert_eq!(code, Some(1), "{said}");
-                assert!(said.contains("it is no longer a regular file"), "{said}");
-                assert_eq!(snapshot(&tree.path("home")), before, "{mode}");
-            }
-        }
-    }
-
     #[test]
     fn a_destination_symlink_is_replaced_and_never_written_through() {
         let tree = leaf(&template("trigger=always"), "x");

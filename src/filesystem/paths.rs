@@ -147,21 +147,20 @@ pub(crate) fn symlink_metadata_if_present(path: &Path) -> Result<Option<fs::Meta
     }
 }
 
-/// What the regular file at `path`, which is about to be replaced, is now. Anything else there is an
-/// error, a symlink included.
-pub(crate) fn still_a_file(path: &Path) -> io::Result<fs::Metadata> {
-    let existing = fs::symlink_metadata(path)?;
-    match existing.is_file() {
-        true => Ok(existing),
-        false => Err(io::Error::other("it is no longer a regular file")),
-    }
+/// What kind of node is at `path`, a symlink included, or `None` if nothing is.
+pub(crate) fn node_type(path: &Path) -> Result<Option<fs::FileType>, Error> {
+    Ok(symlink_metadata_if_present(path)?.map(|node| node.file_type()))
 }
 
 /// The permissions for what is about to replace the regular file at `path`: the ones that file has
 /// now, without any setuid, setgid, or sticky bit, which were granted to what it held. Anything
 /// else there is an error. A symlink's own mode is no guide to who may read what it leads to.
 pub(crate) fn inherited_permissions(path: &Path) -> io::Result<fs::Permissions> {
-    let permissions = still_a_file(path)?.permissions();
+    let existing = fs::symlink_metadata(path)?;
+    if !existing.is_file() {
+        return Err(io::Error::other("it is no longer a regular file"));
+    }
+    let permissions = existing.permissions();
     #[cfg(unix)]
     let permissions = {
         use std::os::unix::fs::PermissionsExt as _;

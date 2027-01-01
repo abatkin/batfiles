@@ -145,6 +145,12 @@ conflict: the node is renamed to `<name>.batfiles-old`, which must be vacant,
 and removed, [read-only directories included](#staging-and-publication), once the
 replacement is in place. A removal that fails warns and leaves the path.
 
+Just before setting a node aside, Batfiles checks that it is still of the kind
+found there: a regular file, a directory, or a symlink. If another kind has
+taken its place, for example while a question waited, the action fails and
+leaves it alone. Only `edit-config` also notices
+[changed contents](actions/edit-config.md#what-is-preserved).
+
 Setting a node aside is reported at normal verbosity, before the action
 installs: `backed up <dest> to <backup>`, or `discarded <dest>`. If the install
 then fails and nothing is at the destination, the node is renamed back and
@@ -252,11 +258,10 @@ Temporary nodes are created exclusively. An occupied staging or download path
 fails and is left untouched. On Unix, staging roots are private while content is
 built; final permissions are applied after content is complete. Where `template`
 or `edit-config` keeps the permissions of the file it replaces, it reads them
-just before replacing it, so a change made meanwhile is kept. Both fail and
-leave the destination alone if what was a regular file there no longer is one
-by then, whatever the `mode`. To learn what the umask gives a new file, they
-first create an empty one at the staging path and remove it. A failed or interrupted build leaves the destination
-uninstalled, allowing a later run to retry.
+just before replacing it, so a change made meanwhile is kept. To learn what
+the umask gives a new file, they first create an empty one at the staging path
+and remove it. A failed or interrupted build leaves the destination uninstalled,
+allowing a later run to retry.
 
 Cleanup removes only paths created by the current operation and is best-effort.
 On Unix, it restores the owner's access to read-only directories in the tree it

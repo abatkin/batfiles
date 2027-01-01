@@ -363,6 +363,13 @@ pub(crate) enum Error {
     )]
     ChangedWhileEditing { path: PathBuf },
 
+    /// A destination where another kind of node appeared before the one found there was replaced.
+    #[error(
+        "cannot replace {}: it is no longer what batfiles found there; run the command again",
+        shown_path(.path)
+    )]
+    ChangedBeforeReplacing { path: PathBuf },
+
     /// A staging or download scratch path is already occupied.
     #[error(
         "cannot install: something is already at {}. If it is left over from an \
