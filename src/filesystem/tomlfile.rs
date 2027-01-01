@@ -63,7 +63,7 @@ pub(crate) fn write_private_text(path: &Path, text: &str) -> Result<(), Error> {
 /// Atomically replace the document that is at `path`, which batfiles need not own, with `text`.
 /// `before_rename` runs once the replacement is written, readable on Unix only by its owner. Then
 /// the replacement takes the ordinary permissions the document has by now, and is renamed over it.
-/// If any of that fails, the document is left alone.
+/// If any of that fails, or the document is no longer a regular file, what is there is left alone.
 pub(crate) fn replace_text(
     path: &Path,
     text: &str,
@@ -125,8 +125,14 @@ fn publish(
         before_rename()?;
         if access == Access::RequireExisting {
             // Read as late as possible, so that a change made since the file was staged is kept.
-            fs::symlink_metadata(dest)
-                .and_then(|existing| file.set_permissions(paths::ordinary_permissions(&existing)))
+            let existing = fs::symlink_metadata(dest).map_err(write_error)?;
+            // A symlink's own mode is no guide to who may read the document.
+            if !existing.is_file() {
+                return Err(write_error(io::Error::other(
+                    "it is no longer a regular file",
+                )));
+            }
+            file.set_permissions(paths::ordinary_permissions(&existing))
                 .map_err(write_error)?;
         }
         drop(file);
@@ -400,6 +406,30 @@ mod tests {
                 assert_eq!(fs::read_to_string(&path).expect("read"), "[sections]\n");
                 assert_eq!(fs::read_dir(dir.path()).expect("read dir").count(), 1);
             }
+        }
+
+        /// A symlink has a mode of its own, `0777` on Linux, which must not reach the replacement.
+        #[test]
+        fn a_symlink_put_in_place_before_the_rename_is_left_alone() {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let path = dir.path().join("batfiles.conf");
+            let target = dir.path().join("shared.conf");
+            fs::write(&path, "[vars]\n").expect("fixture");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("restrict");
+
+            let error = replace_text(&path, "[sections]\n", || {
+                fs::rename(&path, &target).expect("moved away");
+                std::os::unix::fs::symlink(&target, &path).expect("symlink");
+                Ok(())
+            })
+            .expect_err("no longer a file");
+
+            let message = error.to_string();
+            assert!(message.contains("no longer a regular file"), "{message}");
+            assert_eq!(fs::read_link(&path).expect("symlink remains"), target);
+            assert_eq!(fs::read_to_string(&target).expect("target"), "[vars]\n");
+            assert_eq!(mode_of(&target), 0o600);
+            assert_eq!(fs::read_dir(dir.path()).expect("read dir").count(), 2);
         }
 
         #[test]
