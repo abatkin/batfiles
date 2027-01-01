@@ -348,14 +348,12 @@ fn a_bad_variable_is_located_in_its_case() {
         ("a: ▶[b]", "a variable holds one string"),
         ("a: ''\nb: \"▶${\"", "unclosed interpolation"),
         ("▶a: cache=1h", "needs a value, `command=`, or a block"),
-        ("a: ▷b ▶cache=1h", "beside a value: a variable is"),
+        ("a: ▷b ▶cache=1h", "`cache` is only valid with `command=`"),
         ("a: command=b command-timeout=▶0s", "greater than zero"),
         ("a: command=▶[]", "nothing to run"),
         ("a: ▷cache=1h ▶{\n  b\n}", "beside a block of cases"),
-        (
-            "a: ▷b ▶{\n  c\n}",
-            "`value` cannot be written beside a block",
-        ),
+        ("a: ▷b ▶command=c", "both a value and a `command`"),
+        ("a: ▷b ▶{\n  c\n}", "both a value and a block of cases"),
         ("a: ▶{\n}", "the block is empty"),
         ("a: {\n  ▶b\n  c\n}", "case 1 has no `when`"),
         (
@@ -364,7 +362,7 @@ fn a_bad_variable_is_located_in_its_case() {
         ),
         (
             "a: {\n  b when=c\n  ▷d ▶cache=1h\n}",
-            "beside a value: a case is",
+            "case 2 has a static value. `cache` is only",
         ),
         ("a: {\n  b when=c\n  \"▶${\"\n}", "unclosed interpolation"),
         ("a: {\n  b when=c\n  d when=▶'('\n}", "case 2: when"),

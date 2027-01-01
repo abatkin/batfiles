@@ -423,12 +423,12 @@ fn a_conflict_points_to_both_declarations() {
         ),
         (
             "[vars]\na: x cache=1h\n",
-            "a variable is a value or runs a `command`, and each takes only its own attributes\n\
+            "variable `a` has a static value. `cache` is only valid with `command=`\n\
              at line 2, column 6 (first at line 2, column 4)",
         ),
         (
             "[vars]\na: x {\n  y\n}\n",
-            "a variable either has cases, each with its own attributes, or is one declaration\n\
+            "variable `a` cannot have both a value and a block of cases\n\
              at line 2, column 6 (first at line 2, column 4)",
         ),
     ] {
