@@ -19,6 +19,7 @@ Global options may appear before or after the command name.
 | [`update`](commands/update.md#update) | Check for or install a binary release |
 | [`clone`](commands/clone.md#clone) | Clone a leaf repository, adopt bootstrap choices, and sync |
 | [`sync`](commands/sync.md#sync) | Materialize remotes and execute selected actions |
+| [`fmt`](commands/fmt.md#fmt) | Format the manifest, or check that it is formatted |
 | [`apply-action`](commands/apply-action.md#apply-action), [`apply-group`](commands/apply-group.md#apply-group) | Execute a named part of the manifest |
 | [`enable-action`, `disable-action`, `enable-group`, `disable-group`](commands/enable-disable.md#enable-and-disable-actions-or-groups) | Persist machine-local selections |
 | [`vars set`](commands/vars.md#vars-set), [`get`](commands/vars.md#vars-get), [`unset`](commands/vars.md#vars-unset) | Manage machine-local variables |
@@ -274,6 +275,9 @@ repeating the reason.
 
 ## Dry-run behavior
 
+This section describes the commands that execute actions. `fmt --dry-run` only
+[formats the manifest](commands/fmt.md#fmt) in memory, with no bookkeeping.
+
 A dry run inspects the real filesystem and reports intended work without
 creating, replacing, or removing installation content. Each action sees the
 original filesystem; earlier reported writes are not simulated.
@@ -404,7 +408,8 @@ built, before any action runs, whether or not anything reads them.
 
 Status 1 includes invalid addresses or machine-variable keys, missing or invalid
 documents, unresolved apply targets, missing `vars get` values, a `vars refresh`
-cache that cannot be written, lock refusal, and installation/update failures. Explicit usage errors, such as
+cache that cannot be written, lock refusal, a manifest that
+[`fmt --check`](commands/fmt.md#fmt) finds is not formatted, and installation/update failures. Explicit usage errors, such as
 invalid `--var` keys or `vars refresh` key syntax, are called out above.
 
 Failures before action execution leave installation destinations untouched,

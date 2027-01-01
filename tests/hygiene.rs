@@ -151,7 +151,8 @@ const FILESYSTEM_OWNERS: [Owner; 21] = [
     Owner {
         path: "src/filesystem/tomlfile.rs",
         kind: Kind::Bookkeeping,
-        reason: "reads, atomically rewrites, and removes the documents batfiles owns",
+        reason: "reads, atomically rewrites, and removes the documents batfiles owns, and rewrites \
+                 the manifest `fmt` formats",
     },
     Owner {
         path: "src/run/lock.rs",

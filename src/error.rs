@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::action::edit_config::EditError;
+use crate::commands::fmt;
 use crate::commands::init;
 use crate::commands::update;
 use crate::filesystem::paths::ExistingNode;
@@ -508,6 +509,10 @@ pub(crate) enum Error {
         url: String,
         source: archive::DecompressError,
     },
+
+    /// `fmt` could not format the manifest, or `fmt --check` found that it is not formatted.
+    #[error(transparent)]
+    Format(#[from] fmt::FormatError),
 
     // Laying out a new repository.
     /// Initialization refused the directory or failed to initialize Git.

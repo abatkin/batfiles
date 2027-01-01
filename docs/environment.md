@@ -334,6 +334,7 @@ Commands resolve only the roots they need:
 | Enable/disable commands; `vars set`, `get`, `unset`, `refresh`, `list --machine-only`, `eval --no-manifest-vars` | Config and cache |
 | `sync`, apply commands, `clone` | Repository, home, config, cache, state |
 | Normal `vars list`, `vars eval` | Repository, home, config, cache |
+| `fmt` | Repository; home only if the repository falls back to `<selected-home>/dotfiles`, and it is not reported |
 | `init`, `version`, `update`, `facts list` | None |
 
 `init` separately checks the OS home to refuse initialization directly in it;

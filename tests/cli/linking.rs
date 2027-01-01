@@ -1,7 +1,7 @@
 //! Unix CLI tests for symlink installation, repair, and destination handling.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::support::*;
 
@@ -381,15 +381,6 @@ fn a_destination_holding_a_directory_is_named_and_left_when_skipped() {
         fs::read_to_string(tree.home(".config/theirs")).expect("the file"),
         "mine\n"
     );
-}
-
-/// Create a FIFO at `path` for unsupported-node tests.
-fn mkfifo(path: &Path) {
-    let status = std::process::Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .expect("mkfifo(1) is POSIX and this module is unix-only");
-    assert!(status.success(), "mkfifo {} failed", path.display());
 }
 
 #[test]

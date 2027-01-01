@@ -204,7 +204,7 @@ pub(crate) fn seed_text(
     };
     let permissions = permissions
         .and_then(permissions_of)
-        .or_else(|| replaced.map(|replaced| ordinary_permissions(&replaced)));
+        .or_else(|| replaced.map(|replaced| paths::ordinary_permissions(&replaced)));
     if !install_text(dest, &text, permissions, replacing, resolver, || Ok(()))? {
         return Ok(SeedOutcome::Kept);
     }
@@ -251,7 +251,7 @@ pub(crate) fn edit_text(
     let original = match occupied {
         true => {
             let permissions = fs::symlink_metadata(dest)
-                .map(|existing| ordinary_permissions(&existing))
+                .map(|existing| paths::ordinary_permissions(&existing))
                 .map_err(Error::reading(dest))?;
             Some((read()?, permissions))
         }
@@ -357,21 +357,6 @@ fn permissions_of(bits: u32) -> Option<fs::Permissions> {
 #[cfg(not(unix))]
 fn permissions_of(_bits: u32) -> Option<fs::Permissions> {
     None
-}
-
-/// The permissions of `file`, without any setuid, setgid, or sticky bit: those were granted to
-/// what the file held, not to what replaces it.
-#[cfg(unix)]
-fn ordinary_permissions(file: &fs::Metadata) -> fs::Permissions {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    fs::Permissions::from_mode(file.permissions().mode() & 0o777)
-}
-
-/// The permissions of `file`.
-#[cfg(not(unix))]
-fn ordinary_permissions(file: &fs::Metadata) -> fs::Permissions {
-    file.permissions()
 }
 
 /// The permissions the umask, or a default access list, gives a new file beside the destination.

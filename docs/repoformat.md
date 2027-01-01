@@ -79,6 +79,9 @@ theme:  fetch-file https://downloads.example.com/editor/theme.toml ~/.config/edi
 - A `#` at the start of a word begins a comment. Inside a word it is text, so
   `https://example.com/a.git#part` keeps `#part`.
 
+[`fmt`](commands/fmt.md#fmt) writes a manifest in one layout, with its columns
+aligned. No other command changes a manifest.
+
 ## Reading the manifest
 
 Every document is read and validated in full before its contents are used,

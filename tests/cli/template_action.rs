@@ -755,11 +755,7 @@ mod unix {
         assert_eq!(read(&tree, "out"), "x");
 
         fs::remove_file(tree.path("repo/t.tmpl")).expect("the link");
-        let made = std::process::Command::new("mkfifo")
-            .arg(tree.path("repo/t.tmpl"))
-            .status()
-            .expect("mkfifo runs");
-        assert!(made.success());
+        mkfifo(&tree.path("repo/t.tmpl"));
         assert!(fails(&tree, &["sync"]).contains("it is not a regular file"));
     }
 

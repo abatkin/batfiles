@@ -125,6 +125,7 @@ Supported actions: `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `
 | Choose a value by condition | A variable's [`cases`](docs/variables.md#variables-chosen-by-case) take the first whose `when` holds: a string or a command |
 | Hold lists and tables, not only strings | [`[data]`](docs/variables.md#data), with whole values replaced per machine in `data.toml` and handed to an inclusion by name |
 | Check a value before relying on it | [`vars eval`](docs/commands/vars.md#vars-eval) evaluates a template against this machine; [`facts list`](docs/commands/facts.md#facts-list) prints its host facts |
+| Keep the manifest in one layout | [`fmt`](docs/commands/fmt.md#fmt) formats `batfiles.conf` in place, or checks it with `--check` |
 | Discover machine values | Cached [dynamic variables](docs/variables.md#dynamic-variables) |
 | Follow a project's GitHub releases | A file or archive remote's [`release`](docs/remotes.md#release-sources) installs the latest or a tagged release's asset, verified against its digest, from a public repository or, with a token from Git, a private one; see [the guide](docs/guides/releases.md) |
 

@@ -535,11 +535,12 @@ whole run, prevents overlapping state operations by commands sharing that cache.
 
 | Takes the lock | Does not take it |
 | --- | --- |
-| `sync`, apply commands, `clone`, enable/disable commands, `vars set`, `unset`, `refresh`, normal `list`, normal `eval` | `vars get`, `list --machine-only`, `list --no-refresh`, `eval --no-refresh`, `eval --no-manifest-vars`, `facts list`, `init`, `version`, `update` |
+| `sync`, apply commands, `clone`, enable/disable commands, `vars set`, `unset`, `refresh`, normal `list`, normal `eval` | `vars get`, `list --machine-only`, `list --no-refresh`, `eval --no-refresh`, `eval --no-manifest-vars`, `facts list`, `fmt`, `init`, `version`, `update` |
 
-Dry runs take it too. The lock is acquired after resolving roots and before
-reading state, creating the directory and file if needed. `clone` does so after
-cloning and before bootstrap, allowing a cache inside the new repository.
+Dry runs of the commands that take the lock take it too. It is acquired after
+resolving roots and before reading state, creating the directory and file if
+needed. `clone` does so after cloning and before bootstrap, allowing a cache
+inside the new repository.
 
 There is no wait: contention, or failure to create/open/lock the file, exits 1
 naming the path before state is read or changed. Any repository already cloned

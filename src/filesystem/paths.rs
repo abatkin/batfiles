@@ -146,9 +146,36 @@ pub(crate) fn symlink_metadata_if_present(path: &Path) -> Result<Option<fs::Meta
     }
 }
 
+/// The permissions of `file`, without any setuid, setgid, or sticky bit: those were granted to
+/// what the file held, not to what replaces it.
+#[cfg(unix)]
+pub(crate) fn ordinary_permissions(file: &fs::Metadata) -> fs::Permissions {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fs::Permissions::from_mode(file.permissions().mode() & 0o777)
+}
+
+/// The permissions of `file`.
+#[cfg(not(unix))]
+pub(crate) fn ordinary_permissions(file: &fs::Metadata) -> fs::Permissions {
+    file.permissions()
+}
+
+/// Whether a symlink is at `path`, as [`symlink_metadata_if_present`] judges it.
+pub(crate) fn is_symlink(path: &Path) -> Result<bool, Error> {
+    Ok(symlink_metadata_if_present(path)?.is_some_and(|node| node.is_symlink()))
+}
+
 /// Whether anything is at `path`, as [`symlink_metadata_if_present`] judges it.
 pub(crate) fn occupied(path: &Path) -> Result<bool, Error> {
     Ok(symlink_metadata_if_present(path)?.is_some())
+}
+
+/// Whether a path reaches a regular file, following a final symlink.
+pub(crate) fn reaches_file(path: &Path) -> Result<bool, Error> {
+    fs::metadata(path)
+        .map(|found| found.is_file())
+        .map_err(Error::reading(path))
 }
 
 /// Whether a path reaches a directory, following a final symlink.

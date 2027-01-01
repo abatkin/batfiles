@@ -19,11 +19,11 @@ pub(crate) use archive::{
     Member, Stream, as_if_made_on_windows, compressed_tarball, gzipped, multi_member_tarball,
     plain_tarball, tarball, v7_tarball, with_entry_encrypted, with_entry_method, zip_archive,
 };
-#[cfg(unix)]
-pub(crate) use filesystem::link_target;
 pub(crate) use filesystem::{
     backup_of, backups_of, canonical, copy_tree, display, entries, fixture_tree, snapshot, written,
 };
+#[cfg(unix)]
+pub(crate) use filesystem::{link_target, mkfifo};
 #[cfg(unix)]
 pub(crate) use forge::{ForgeAsset, ForgeRelease, ForgeServer};
 pub(crate) use git::{BareRepo, branch_of, git};

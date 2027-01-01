@@ -125,3 +125,13 @@ pub(crate) fn link_target(path: &Path) -> PathBuf {
     fs::read_link(path)
         .unwrap_or_else(|error| panic!("{} is not a symlink: {error}", path.display()))
 }
+
+/// Create a FIFO at `path`.
+#[cfg(unix)]
+pub(crate) fn mkfifo(path: &Path) {
+    let status = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("mkfifo(1) is POSIX");
+    assert!(status.success(), "mkfifo {} failed", path.display());
+}

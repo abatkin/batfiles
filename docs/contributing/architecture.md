@@ -143,7 +143,7 @@ does not change. Any manifest that was read can be written, so a `WriteError`
 means that the document is a clone list or a `data.toml`.
 `Document::says_the_same_as` compares two documents without their places and
 comments, and `Document::comments` lists the comments for a comparison of their
-own. A caller checks a rewrite with these, so `write/same.rs` reads both
+own. `commands/fmt.rs` checks a rewrite with these before it replaces a file, so `write/same.rs` reads both
 documents as they are. It must share nothing with the writer, or a mistake there
 would pass the check.
 
@@ -191,7 +191,7 @@ These directories are under the root package's `src/`.
 | `manifest/` | The manifest and its declarations: items, conditions, templates, structured data, repository paths, entry filters, clone lists, and `disabled.toml`. See [Expressions](#expressions). |
 | `vars/` | Variable names, `vars.toml`, environment overrides, dynamic variables, `data.toml` and each scope's data in `vars/data.rs`, and the resolved `VarScope`. |
 | `source/` | Downloads, archives, Git, and remote materialization: `source/remotes.rs` installs a file or archive remote from its URL or its verified release asset, and `source/remotes/releases.rs` resolves that release for it and records the resolution and its verification in the remote's stamp. `source/fetch.rs` holds the one HTTP client, for downloads and for `source/forge.rs`'s requests to a forge's release API. `source/digest.rs` holds the digest algorithms batfiles supports and the hashing a transfer does under them. `source/release/` resolves a release source and verifies its asset: `select.rs` chooses an asset by its name alone, `resolve.rs` asks the forge, `cache.rs` keeps accepted results in `releases.toml`, `checksums.rs` reads a publisher's checksum file, and `verify.rs` gathers what each check claims and verifies the transferred bytes against it. |
-| `filesystem/` | Path inspection, the write helpers, `RunMode`, and state-document replacement. |
+| `filesystem/` | Path inspection, the write helpers, `RunMode`, and state-document replacement, which also replaces the manifest that `fmt` formats. |
 
 The crate root keeps `main.rs`, `app.rs` (parsing, and one dispatch call per
 command), and the shared `env`, `error`, `facts`, `location`, `output`,
