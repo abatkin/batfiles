@@ -40,12 +40,12 @@ pub(crate) enum Error {
     /// Another process holds the run lock under the cache directory.
     #[error(
         "another batfiles run holds {}; try again once it finishes",
-        .path.display()
+        shown_path(.path)
     )]
     RunLockHeld { path: PathBuf },
 
     /// The run lock could not be created, opened, or taken.
-    #[error("could not take the run lock {}: {source}", .path.display())]
+    #[error("could not take the run lock {}: {source}", shown_path(.path))]
     RunLock { path: PathBuf, source: io::Error },
 
     // Touching the filesystem, for documents, actions, and state files alike.
@@ -59,14 +59,14 @@ pub(crate) enum Error {
 
     // The documents batfiles parses.
     /// A document that was read but is not valid TOML.
-    #[error("invalid TOML in {}:\n{source}", .path.display())]
+    #[error("invalid TOML in {}:\n{source}", shown_path(.path))]
     Parse {
         path: PathBuf,
         source: toml::de::Error,
     },
 
     /// A document could not be serialized to TOML.
-    #[error("could not serialize {}: {source}", .path.display())]
+    #[error("could not serialize {}: {source}", shown_path(.path))]
     Serialize {
         path: PathBuf,
         source: toml::ser::Error,
@@ -88,7 +88,7 @@ pub(crate) enum Error {
 
     /// A template file that does not parse or cannot be rendered. The message of a syntax error
     /// may quote the file; none shows a value the file read.
-    #[error("{} {problem} at line {line}, column {column}: {message}", .path.display())]
+    #[error("{} {problem} at line {line}, column {column}: {message}", shown_path(.path))]
     TemplateFile {
         path: PathBuf,
         problem: &'static str,
@@ -118,7 +118,7 @@ pub(crate) enum Error {
     },
 
     /// A repository with no manifest, where a command needs one.
-    #[error("{} has no {}", .directory.display(), FILE_NAME)]
+    #[error("{} has no {}", shown_path(.directory), FILE_NAME)]
     ManifestMissing { directory: PathBuf },
 
     /// A manifest that does not parse, does not follow the schema, or breaks a rule, or a
@@ -143,11 +143,11 @@ pub(crate) enum Error {
 
     // Naming what to apply.
     /// An `apply-action` target absent from the manifest.
-    #[error("no action in {} has the id `{id}`", .path.display())]
+    #[error("no action in {} has the id `{id}`", shown_path(.path))]
     UnknownAction { path: PathBuf, id: ItemAddress },
 
     /// An `apply-group` target with no records in the manifest.
-    #[error("no action in {} is in the group `{group}`", .path.display())]
+    #[error("no action in {} is in the group `{group}`", shown_path(.path))]
     UnknownGroup { path: PathBuf, group: ItemAddress },
 
     /// An apply command's target inside an inclusion the run excluded, whose
@@ -204,7 +204,7 @@ pub(crate) enum Error {
     /// An action source refers to a remote that has not been materialized.
     #[error(
         "remote `{remote}` is not materialized at {}; run `batfiles sync` to bring it down",
-        .path.display()
+        shown_path(.path)
     )]
     RemoteNotMaterialized { remote: ItemId, path: PathBuf },
 
@@ -212,7 +212,7 @@ pub(crate) enum Error {
     #[error(
         "cannot materialize remote `{remote}`: {} is {found} that batfiles did not \
          fetch for it; remove it and run sync again",
-        .path.display()
+        shown_path(.path)
     )]
     MaterializationNotFetched {
         remote: ItemId,
@@ -226,9 +226,9 @@ pub(crate) enum Error {
         "remote `{remote}` was fetched to {}, but its stamp {} could not be written: {source}; \
          sync refuses the unstamped materialization until you fix the cause, move {} aside, \
          and run sync again",
-        .path.display(),
-        .stamp.display(),
-        .path.display()
+        shown_path(.path),
+        shown_path(.stamp),
+        shown_path(.path)
     )]
     StampNotWritten {
         remote: ItemId,
@@ -248,7 +248,7 @@ pub(crate) enum Error {
         "{inclusion}: cannot use the checkout of remote `{remote}` at {}: {reason}, so it cannot \
          be shown to be the repository that the leaf's `{remote}` remote names, and its {permissions} cannot \
          apply; move the checkout aside and run `batfiles sync` to clone that repository",
-        .path.display()
+        shown_path(.path)
     )]
     CheckoutUnverified {
         inclusion: String,
@@ -286,35 +286,35 @@ pub(crate) enum Error {
         "remote `{remote}` has no {} at {}; an include-remote reads one, \
          and a remote that only supplies content to install does not have one",
         FILE_NAME,
-        .directory.display()
+        shown_path(.directory)
     )]
     IncludedManifestMissing { remote: ItemId, directory: PathBuf },
 
     /// A `source-dir` naming something the repository holds, but not a directory.
-    #[error("not a directory: {}", .path.display())]
+    #[error("not a directory: {}", shown_path(.path))]
     SourceNotADirectory { path: PathBuf },
 
     /// A symlink was found inside a directory being copied.
     #[error(
         "cannot copy {}: it is a symlink, and copying installs files and directories; \
          `symlink` is the action for a link",
-        .path.display()
+        shown_path(.path)
     )]
     SourceIsSymlink { path: PathBuf },
 
     /// An action whose destination is inside the directory it installs from.
     #[error(
         "cannot install {} into {}, which is inside it",
-        .installed.display(),
-        .dest.display()
+        shown_path(.installed),
+        shown_path(.dest)
     )]
     DestinationInsideSource { installed: PathBuf, dest: PathBuf },
 
     /// A destination contains the source that would replace it.
     #[error(
         "cannot replace {}: {} is inside it, and setting it aside would take the source with it",
-        .dest.display(),
-        .installed.display()
+        shown_path(.dest),
+        shown_path(.installed)
     )]
     SourceInsideDestination { installed: PathBuf, dest: PathBuf },
 
@@ -322,35 +322,35 @@ pub(crate) enum Error {
     #[error(
         "cannot render {} into {}: they are the same file, directly or through a link; choose \
          another `dest`, or remove the link",
-        .installed.display(),
-        .dest.display()
+        shown_path(.installed),
+        shown_path(.dest)
     )]
     DestinationIsSource { installed: PathBuf, dest: PathBuf },
 
     /// A `template` source that is not a regular file.
-    #[error("cannot render {}: it is not a regular file", .path.display())]
+    #[error("cannot render {}: it is not a regular file", shown_path(.path))]
     TemplateNotAFile { path: PathBuf },
 
     /// A `template` source that is not UTF-8, from the byte at `offset`, counted from 0.
-    #[error("cannot render {}: it is not UTF-8 text, from byte offset {offset}", .path.display())]
+    #[error("cannot render {}: it is not UTF-8 text, from byte offset {offset}", shown_path(.path))]
     TemplateNotText { path: PathBuf, offset: usize },
 
     /// A destination to edit that is a symlink, wherever it leads.
     #[error(
         "cannot edit {}: it is a symlink to {}; an edit replaces the file itself, so name the \
          file the link leads to, or remove the link",
-        .path.display(),
-        .written.display()
+        shown_path(.path),
+        shown_path(.written)
     )]
     EditsSymlink { path: PathBuf, written: PathBuf },
 
     /// A destination to edit that is not a regular file.
-    #[error("cannot edit {}: it is {found}, and only a regular file can be edited", .path.display())]
+    #[error("cannot edit {}: it is {found}, and only a regular file can be edited", shown_path(.path))]
     NotEditable { path: PathBuf, found: ExistingNode },
 
     /// A destination whose values cannot be read or assigned. Nothing in the message shows what
     /// the file holds.
-    #[error("cannot edit {}: {}", .path.display(), .refusal)]
+    #[error("cannot edit {}: {}", shown_path(.path), .refusal)]
     Edit {
         path: PathBuf,
         refusal: Box<EditError>,
@@ -359,7 +359,7 @@ pub(crate) enum Error {
     /// A destination that another process wrote while its edit was being prepared or approved.
     #[error(
         "cannot edit {}: it changed after batfiles read it; run the command again",
-        .path.display()
+        shown_path(.path)
     )]
     ChangedWhileEditing { path: PathBuf },
 
@@ -375,14 +375,14 @@ pub(crate) enum Error {
     #[error(
         "cannot copy {}: it is a file, and `include` and `exclude` choose entries within a \
          directory",
-        .path.display()
+        shown_path(.path)
     )]
     FilteredSourceIsAFile { path: PathBuf },
 
     /// A copy source is neither a regular file nor a directory.
     #[error(
         "cannot copy {}: it is neither a regular file nor a directory",
-        .path.display()
+        shown_path(.path)
     )]
     SourceNotCopyable { path: PathBuf },
 
@@ -467,8 +467,8 @@ pub(crate) enum Error {
     #[error(
         "remote `{remote}`: the release cache {} resolves it without the checksum file \
          `{checksums}` its release names; delete {} and run sync again",
-        .path.display(),
-        .path.display()
+        shown_path(.path),
+        shown_path(.path)
     )]
     ReleaseCacheIncomplete {
         remote: ItemId,

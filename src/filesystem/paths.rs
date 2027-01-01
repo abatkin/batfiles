@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::Error;
+use crate::output::shown_path;
 
 /// One repository root in two forms: the anchored path written into links, and
 /// the canonical path containment is judged against.
@@ -121,10 +122,10 @@ impl fmt::Display for ExistingNode {
             Self::File => write!(f, "a regular file"),
             Self::Directory => write!(f, "a directory"),
             Self::Link { written, points_at } => {
-                write!(f, "a symlink to {}", written.display())?;
+                write!(f, "a symlink to {}", shown_path(written))?;
                 // Show the resolved path only when it differs from the stored target.
                 if written != points_at {
-                    write!(f, " ({})", points_at.display())?;
+                    write!(f, " ({})", shown_path(points_at))?;
                 }
                 write!(f, ", which is outside the repository")
             }

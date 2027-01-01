@@ -458,6 +458,45 @@ fn control_characters_never_reach_the_terminal() {
     }
 }
 
+/// Windows allows no control character in a name.
+#[cfg(unix)]
+#[test]
+fn control_characters_in_a_path_are_escaped_in_errors() {
+    let tree = Tree::new();
+    let repo = tree.repository("re\npo\u{1b}[2J");
+    let shown = display(&repo.join("batfiles.conf"))
+        .replace('\n', "\\n")
+        .replace('\u{1b}', "\\u{1b}");
+    for (command, manifest, problem) in [
+        ("sync", "[vars", "invalid manifest in"),
+        ("fmt", "[vars", "invalid manifest in"),
+        (
+            "sync",
+            "[actions]\nsymlink @a ~/a\n",
+            "invalid configuration in",
+        ),
+        (
+            "sync",
+            "[actions]\nsymlink-dir batfiles.conf ~/a\n",
+            "not a directory:",
+        ),
+    ] {
+        fs::write(repo.join("batfiles.conf"), manifest).expect("a manifest");
+        let assertion = tree
+            .batfiles()
+            .args([command, "--batfiles-dir"])
+            .arg(&repo)
+            .assert()
+            .code(1);
+        let error = stderr_of(&assertion);
+        assert!(
+            error.starts_with(&format!("error: {problem} {shown}")),
+            "{error:?}"
+        );
+        assert!(!error.contains('\u{1b}'), "{error:?}");
+    }
+}
+
 #[test]
 fn an_error_in_an_included_manifest_is_located_there_past_its_ignored_remotes() {
     let (_origin, tree) = including(
