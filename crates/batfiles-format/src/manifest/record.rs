@@ -74,14 +74,6 @@ impl Record {
     }
 }
 
-/// How an error names the type of a record.
-fn shown(shape: &RecordType) -> String {
-    match shape.writes_type() {
-        true => format!("`{}`", shape.name),
-        false => shape.name.to_owned(),
-    }
-}
-
 /// How an error names the values a record has without a key.
 fn positions(shape: &RecordType) -> String {
     let names: Vec<String> = shape
@@ -397,7 +389,7 @@ impl Reader<'_> {
             (Some(field), _) => format!(
                 "`{}` is missing: {} needs {}{}",
                 field.name,
-                shown(shape),
+                shape.shown(),
                 positions(shape),
                 match self.record_follows() {
                     true => "; is the next line missing its indentation?",
@@ -407,7 +399,7 @@ impl Reader<'_> {
             (None, Some(block)) if is_missing(block) => format!(
                 "{} needs a block: end its first lines with `{{`, write each `key = value` on a \
                  line of its own, and close it with `}}`",
-                shown(shape)
+                shape.shown()
             ),
             _ => return Ok(()),
         };
@@ -514,7 +506,7 @@ impl Reader<'_> {
         let Some(field) = shape.block else {
             return Err(SyntaxError::new(
                 self.word(),
-                format!("{} takes no block of lines", shown(shape)),
+                format!("{} takes no block of lines", shape.shown()),
             ));
         };
         self.at += 1;
@@ -583,7 +575,7 @@ impl Reader<'_> {
             if shape.positional.iter().any(|field| field.name == name) {
                 return refused(format!(
                     "`{name}` is written without a key: {} starts with {}",
-                    shown(shape),
+                    shape.shown(),
                     positions(shape)
                 ));
             }
@@ -601,7 +593,7 @@ impl Reader<'_> {
             if shape.positional.iter().any(|field| field.name == VALUE) {
                 return refused(format!(
                     "{} takes no `{name}`: if this is the value, put it in quotes",
-                    shown(shape)
+                    shape.shown()
                 ));
             }
         }
@@ -640,7 +632,7 @@ impl Reader<'_> {
             };
             return refused(format!(
                 "is this line indented by mistake? {start}, and {} takes no more values here",
-                shown(shape)
+                shape.shown()
             ));
         }
         let previous = last.as_ref().map(|last| &self.text[last.span.clone()]);
@@ -665,12 +657,12 @@ impl Reader<'_> {
             }
             (Some(Word { key: Some(_), .. }), _) => refused(format!(
                 "a value without a key goes before the first `key=value`: {} starts with {}",
-                shown(shape),
+                shape.shown(),
                 positions(shape)
             )),
             _ => refused(format!(
                 "one value too many: {} takes {}; a value with a space in it needs quotes",
-                shown(shape),
+                shape.shown(),
                 positions(shape)
             )),
         }
@@ -783,19 +775,6 @@ impl Reader<'_> {
                         true => "; is the next line missing its indentation?",
                         false => "",
                     }
-                ),
-            ));
-        }
-        let other = record.table.entries.iter().find(|entry| entry.key != VALUE);
-        if let Some(other) = other
-            && record.table.entry(VALUE).is_some()
-        {
-            let span = other.key_span.as_ref().or(other.value.span.as_ref());
-            return Err(SyntaxError::new(
-                span.cloned().unwrap_or_default(),
-                format!(
-                    "`{name}` already has a value, so it takes nothing else: write a command as \
-                     `command=<command>`, or a choice as a block with one case to a line"
                 ),
             ));
         }

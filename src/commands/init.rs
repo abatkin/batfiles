@@ -13,7 +13,7 @@ use crate::commands::Session;
 use crate::error::Error;
 use crate::filesystem::paths;
 use crate::manifest::file;
-use crate::output::Reporter;
+use crate::output::{Reporter, shown_path};
 use crate::release::ReleaseBase;
 use crate::source::git;
 use crate::source::remotes;
@@ -368,14 +368,14 @@ fn ignores_remotes(document: &str) -> bool {
 #[derive(Debug, ThisError)]
 pub(crate) enum InitError {
     /// Something with the manifest's name is already here.
-    #[error("{} already exists; this is already a batfiles repository", .path.display())]
+    #[error("{} already exists; this is already a batfiles repository", shown_path(.path))]
     AlreadyInitialized { path: PathBuf },
 
     /// `--stubs` was given somewhere with no repository to add them to.
     #[error(
         "{} has no {}; `init --stubs` adds the stubs to an existing batfiles repository, \
          and plain `init` creates one",
-        .directory.display(),
+        shown_path(.directory),
         file::FILE_NAME
     )]
     NotARepository { directory: PathBuf },
@@ -383,14 +383,14 @@ pub(crate) enum InitError {
     /// `--stubs` was given where something other than a file has the manifest's name.
     #[error(
         "{} is not a file; `init --stubs` adds the stubs to an existing batfiles repository",
-        .path.display()
+        shown_path(.path)
     )]
     ManifestNotAFile { path: PathBuf },
 
     /// The current directory is the invoking user's OS home.
     #[error(
         "{} is your home directory; initialize a repository below it instead, such as ~/dotfiles",
-        .path.display()
+        shown_path(.path)
     )]
     HomeDirectory { path: PathBuf },
 
@@ -398,7 +398,7 @@ pub(crate) enum InitError {
     /// kind.
     #[error(
         "{} exists and is not {expected}, which `init` needs it to be",
-        .path.display()
+        shown_path(.path)
     )]
     WrongKind {
         path: PathBuf,

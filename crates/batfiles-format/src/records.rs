@@ -81,6 +81,14 @@ impl RecordType {
         self.kind == RecordKind::Typed
     }
 
+    /// How an error names a record like this: its type in backticks, or what it is.
+    pub fn shown(&self) -> String {
+        match self.writes_type() {
+            true => format!("`{}`", self.name),
+            false => self.name.to_owned(),
+        }
+    }
+
     /// Whether this is a variable or a case, which can have a `command` in place of its value.
     pub fn takes_command(&self) -> bool {
         self.kind == RecordKind::Variable

@@ -488,6 +488,31 @@ fn stubs_needs_a_repository() {
         .code(2);
 }
 
+/// Windows allows no control character in a name.
+#[cfg(unix)]
+#[test]
+fn control_characters_in_the_directory_are_escaped_in_errors() {
+    let workspace = Workspace::new();
+    let dir = workspace.path("re\npo\u{1b}[2J");
+    fs::create_dir(&dir).expect("a directory");
+    let shown = display(&workspace.path("re\\npo\\u{1b}[2J"));
+    let refused = |args: &[&str], problem: &str| {
+        let assertion = workspace.init_in(&dir).args(args).assert().code(1);
+        let error = stderr_of(&assertion);
+        assert!(error.contains(&format!("{shown}{problem}")), "{error:?}");
+        assert!(!error.trim_end().contains(char::is_control), "{error:?}");
+    };
+
+    refused(&["--stubs"], " has no batfiles.conf");
+    fs::create_dir(dir.join("batfiles.conf")).expect("a directory in the way");
+    refused(&["--stubs"], "/batfiles.conf is not a file");
+    refused(&[], "/batfiles.conf already exists");
+    fs::remove_dir(dir.join("batfiles.conf")).expect("the directory");
+    fs::write(dir.join("batfiles.conf"), "").expect("a manifest");
+    fs::create_dir(dir.join("install.sh")).expect("a directory in the way");
+    refused(&["--stubs"], "/install.sh exists and is not");
+}
+
 #[test]
 fn stubs_refuses_a_stub_path_of_the_wrong_kind() {
     let workspace = Workspace::new();

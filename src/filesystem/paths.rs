@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::Error;
+use crate::output::shown_path;
 
 /// One repository root in two forms: the anchored path written into links, and
 /// the canonical path containment is judged against.
@@ -121,10 +122,10 @@ impl fmt::Display for ExistingNode {
             Self::File => write!(f, "a regular file"),
             Self::Directory => write!(f, "a directory"),
             Self::Link { written, points_at } => {
-                write!(f, "a symlink to {}", written.display())?;
+                write!(f, "a symlink to {}", shown_path(written))?;
                 // Show the resolved path only when it differs from the stored target.
                 if written != points_at {
-                    write!(f, " ({})", points_at.display())?;
+                    write!(f, " ({})", shown_path(points_at))?;
                 }
                 write!(f, ", which is outside the repository")
             }
@@ -146,19 +147,26 @@ pub(crate) fn symlink_metadata_if_present(path: &Path) -> Result<Option<fs::Meta
     }
 }
 
-/// The permissions of `file`, without any setuid, setgid, or sticky bit: those were granted to
-/// what the file held, not to what replaces it.
-#[cfg(unix)]
-pub(crate) fn ordinary_permissions(file: &fs::Metadata) -> fs::Permissions {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    fs::Permissions::from_mode(file.permissions().mode() & 0o777)
+/// What kind of node is at `path`, a symlink included, or `None` if nothing is.
+pub(crate) fn node_type(path: &Path) -> Result<Option<fs::FileType>, Error> {
+    Ok(symlink_metadata_if_present(path)?.map(|node| node.file_type()))
 }
 
-/// The permissions of `file`.
-#[cfg(not(unix))]
-pub(crate) fn ordinary_permissions(file: &fs::Metadata) -> fs::Permissions {
-    file.permissions()
+/// The permissions for what is about to replace the regular file at `path`: the ones that file has
+/// now, without any setuid, setgid, or sticky bit, which were granted to what it held. Anything
+/// else there is an error. A symlink's own mode is no guide to who may read what it leads to.
+pub(crate) fn inherited_permissions(path: &Path) -> io::Result<fs::Permissions> {
+    let existing = fs::symlink_metadata(path)?;
+    if !existing.is_file() {
+        return Err(io::Error::other("it is no longer a regular file"));
+    }
+    let permissions = existing.permissions();
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::Permissions::from_mode(permissions.mode() & 0o777)
+    };
+    Ok(permissions)
 }
 
 /// Whether a symlink is at `path`, as [`symlink_metadata_if_present`] judges it.

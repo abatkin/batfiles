@@ -400,11 +400,15 @@ pub(crate) enum ManifestErrorKind {
         case: usize,
     },
 
-    /// A case with a value and a field of a dynamic declaration.
-    #[error(
-        "{record}: `{field}` cannot be written beside a value: a case is a value or runs a \
-         `command`, and each takes only its own attributes"
-    )]
+    /// A value, and something else the variable or case could be instead.
+    #[error("{record} cannot have both a value and {other}")]
+    SecondSource {
+        record: DeclarationName,
+        other: &'static str,
+    },
+
+    /// A value with a field that goes with a command.
+    #[error("{record} has a static value. `{field}` is only valid with `command=`")]
     FieldBesideValue {
         record: DeclarationName,
         field: &'static str,

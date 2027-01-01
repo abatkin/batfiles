@@ -27,11 +27,14 @@ pub(crate) fn dist(script: &str) -> PathBuf {
         .join(script)
 }
 
-/// Run `dist/<script>` with `args`.
+/// Run `dist/<script>` with `args`, as from the repository's root by a user who exports `CDPATH`.
+/// That makes a plain `cd dist` print where it went, which no script may take for its own output.
 pub(crate) fn script(script: &str, args: &[&str]) -> Command {
     let mut command = Command::new("sh");
     command
-        .arg(dist(script))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("CDPATH", ".")
+        .arg(format!("dist/{script}"))
         .args(args)
         .env_remove("CARGO_TARGET_DIR");
     command

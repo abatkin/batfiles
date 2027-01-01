@@ -107,6 +107,11 @@ impl VarFields {
                 .map(VarSpec::Single);
         };
         let path = record.path();
+        if self.value.is_some() {
+            let other = "a block of cases";
+            return Err(ManifestErrorKind::SecondSource { record, other }
+                .between_fields(["value", "cases"].map(|field| path.clone().key(field))));
+        }
         if let Some(field) = dynamic.first_present() {
             return Err(ManifestErrorKind::FieldBesideCases { record, field }
                 .between_fields(["cases", field].map(|field| path.clone().key(field))));
@@ -174,8 +179,16 @@ impl DynamicFields {
         if let Some(value) = value {
             if let Some(field) = self.first_present() {
                 let path = record.path();
-                return Err(ManifestErrorKind::FieldBesideValue { record, field }
-                    .between_fields(["value", field].map(|field| path.clone().key(field))));
+                let error = match field {
+                    "command" => ManifestErrorKind::SecondSource {
+                        record,
+                        other: "a `command`",
+                    },
+                    _ => ManifestErrorKind::FieldBesideValue { record, field },
+                };
+                return Err(
+                    error.between_fields(["value", field].map(|field| path.clone().key(field)))
+                );
             }
             return Ok(VarPayload::Value(value));
         }
@@ -454,11 +467,11 @@ email: {
             ("when=a", "neither a value nor a `command=`"),
             (
                 "x when=a\n  b command=true",
-                "case 2: `command` cannot be written beside a value",
+                "case 2 cannot have both a value and a `command`",
             ),
             (
                 "b cache=1h",
-                "case 1: `cache` cannot be written beside a value",
+                "case 1 has a static value. `cache` is only valid with `command=`",
             ),
             (
                 "command=true command-timeout=0s",

@@ -7,6 +7,9 @@
 # runtime is not. CI has one, so the scenario really runs there.
 set -euo pipefail
 
+# Otherwise `cd` may print where it went, or go elsewhere.
+unset CDPATH
+
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 binary=${CARGO_TARGET_DIR:-$root/target}/debug/batfiles

@@ -10,6 +10,9 @@
 # stable release is already tagged.
 set -eu
 
+# Otherwise `cd` may print where it went, or go elsewhere.
+unset CDPATH
+
 die() {
     echo "release: $*" >&2
     exit 1

@@ -80,6 +80,22 @@ pub(crate) fn batfiles_at(program: &std::path::Path) -> Command {
     command
 }
 
+/// `listing`, which says once how long ago a value was cached, without that age: a slow run can make
+/// it more than `just now`.
+#[cfg(unix)]
+pub(crate) fn without_age(listing: &str) -> String {
+    let (before, rest) = listing.split_once("cached ").expect("a cached value");
+    let (age, after) = rest.split_once(')').expect("the end of the note");
+    let count = age
+        .strip_suffix(" ago")
+        .and_then(|age| age.strip_suffix(['s', 'm', 'h', 'd']));
+    assert!(
+        age == "just now" || count.is_some_and(|count| count.parse::<u32>().is_ok()),
+        "no age: {listing}"
+    );
+    format!("{before}cached){after}")
+}
+
 /// Encode `path` as a `file://` URL, escaping percent signs, spaces, `#`, and `?`.
 pub(crate) fn file_url(path: &std::path::Path) -> String {
     let path = path.to_str().expect("fixture paths are UTF-8");

@@ -10,6 +10,9 @@
 # <base>/latest/download/ for the latest release.
 set -eu
 
+# Otherwise `cd` may print where it went, or go elsewhere.
+unset CDPATH
+
 die() {
     echo "dist:mirror: $*" >&2
     exit 1

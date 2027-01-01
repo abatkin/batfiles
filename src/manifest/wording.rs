@@ -124,7 +124,6 @@ fn expected_in(shape: &RecordType, keys: &[&str], described: &str) -> String {
             format!("written an entry at a time, as `{name}.<name>=<value>`")
         }
         _ if kind == Some(Kind::Boolean) => "`true` or `false`".to_owned(),
-        _ if described == "a sequence" => "a list".to_owned(),
         _ => described.to_owned(),
     }
 }
@@ -164,12 +163,9 @@ fn unknown_attribute(shape: &RecordType, keys: &[&str]) -> String {
         .iter()
         .map(|field| format!("`{prefix}{}`", field.name))
         .collect();
-    let taker = match shape.writes_type() {
-        true => format!("`{}`", shape.name),
-        false => shape.name.to_owned(),
-    };
     format!(
-        "unknown attribute `{written}`: {taker} takes {}",
+        "unknown attribute `{written}`: {} takes {}",
+        shape.shown(),
         names.join(", ")
     )
 }

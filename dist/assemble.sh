@@ -12,6 +12,9 @@
 # `dist/`; a stamped copy is restamped.
 set -eu
 
+# Otherwise `cd` may print where it went, or go elsewhere.
+unset CDPATH
+
 die() {
     echo "dist:assemble: $*" >&2
     exit 1

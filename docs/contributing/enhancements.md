@@ -91,6 +91,23 @@ action commands report inclusion values at `-vv`. A listing with inclusion
 sections would need to read every inclusion this machine would open, which it
 does not do today.
 
+## Editor support for the manifest
+
+Highlight [`batfiles.conf`](../format.md) in editors. Its syntax is its own, so
+an editor treats the file as plain text or as some other `.conf` format. A
+TextMate grammar would serve VS Code and the editors that read its grammars;
+Vim and Tree-sitter each need their own. Decide which to maintain and where they
+live. The published documentation's own manifest examples could use one too.
+
+## Declaring a minimum Batfiles version
+
+Let a repository say which Batfiles it needs, possibly in `batfiles.conf`, so
+that an older binary asks for an [update](../commands/update.md) rather than
+reporting syntax or a field that it does not know. Decide how a binary finds the
+declaration in a manifest that it cannot otherwise read, what an included remote
+may require, and whether the [stubs](../installer.md#leaf-stub) install a newer
+release when the one they find is too old.
+
 ## Versioned documentation
 
 Consider separate documentation editions if users need to stay on multiple

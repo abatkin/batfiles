@@ -26,6 +26,7 @@ pub(crate) fn clone_or_update(
     resolver: &ConflictResolver<'_>,
 ) -> Result<bool, Error> {
     let (mode, reporter) = (resolver.mode(), resolver.reporter());
+    let was = paths::node_type(dest)?;
     let clone_here = || clone(url, dest, git_ref, resolver);
     match Occupancy::at(dest, repository)? {
         // Validating a clone invokes Git, which dry runs must not do.
@@ -49,7 +50,7 @@ pub(crate) fn clone_or_update(
             match resolver.resolve(dest, &found)? {
                 ConflictDecision::Refuse => Err(failure.into()),
                 ConflictDecision::Skip => Ok(false),
-                ConflictDecision::Replace(keep) => replacing(resolver, dest, keep, clone_here),
+                ConflictDecision::Replace(keep) => replacing(resolver, dest, was, keep, clone_here),
             }
         }
         Occupancy::Unmanaged(found) => match resolver.resolve(dest, &found)? {
@@ -58,7 +59,7 @@ pub(crate) fn clone_or_update(
                 found,
             }),
             ConflictDecision::Skip => Ok(false),
-            ConflictDecision::Replace(keep) => replacing(resolver, dest, keep, clone_here),
+            ConflictDecision::Replace(keep) => replacing(resolver, dest, was, keep, clone_here),
         },
         Occupancy::Replaceable { written, .. } => {
             if mode.writes() {
@@ -80,11 +81,12 @@ pub(crate) fn clone_or_update(
 fn replacing(
     resolver: &ConflictResolver<'_>,
     dest: &Path,
+    was: Option<fs::FileType>,
     keep: ExistingContent,
     clone: impl FnOnce() -> Result<bool, Error>,
 ) -> Result<bool, Error> {
     let mut cloned = false;
-    resolver.replace(dest, keep, || {
+    resolver.replace(dest, was, keep, || {
         cloned = clone()?;
         Ok(())
     })?;

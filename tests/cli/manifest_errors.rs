@@ -421,6 +421,16 @@ fn a_conflict_points_to_both_declarations() {
             "[actions]\nrun a group=b group=c\n",
             "at line 2, column 15 (first at line 2, column 7)",
         ),
+        (
+            "[vars]\na: x cache=1h\n",
+            "variable `a` has a static value. `cache` is only valid with `command=`\n\
+             at line 2, column 6 (first at line 2, column 4)",
+        ),
+        (
+            "[vars]\na: x {\n  y\n}\n",
+            "variable `a` cannot have both a value and a block of cases\n\
+             at line 2, column 6 (first at line 2, column 4)",
+        ),
     ] {
         let error = error_for(manifest);
         assert!(error.contains(place), "no `{place}` in:\n{error}");
@@ -455,6 +465,45 @@ fn control_characters_never_reach_the_terminal() {
             !error.contains(|c: char| c.is_control() && c != '\n'),
             "{error:?}"
         );
+    }
+}
+
+/// Windows allows no control character in a name.
+#[cfg(unix)]
+#[test]
+fn control_characters_in_a_path_are_escaped_in_errors() {
+    let tree = Tree::new();
+    let repo = tree.repository("re\npo\u{1b}[2J");
+    let shown = display(&repo.join("batfiles.conf"))
+        .replace('\n', "\\n")
+        .replace('\u{1b}', "\\u{1b}");
+    for (command, manifest, problem) in [
+        ("sync", "[vars", "invalid manifest in"),
+        ("fmt", "[vars", "invalid manifest in"),
+        (
+            "sync",
+            "[actions]\nsymlink @a ~/a\n",
+            "invalid configuration in",
+        ),
+        (
+            "sync",
+            "[actions]\nsymlink-dir batfiles.conf ~/a\n",
+            "not a directory:",
+        ),
+    ] {
+        fs::write(repo.join("batfiles.conf"), manifest).expect("a manifest");
+        let assertion = tree
+            .batfiles()
+            .args([command, "--batfiles-dir"])
+            .arg(&repo)
+            .assert()
+            .code(1);
+        let error = stderr_of(&assertion);
+        assert!(
+            error.starts_with(&format!("error: {problem} {shown}")),
+            "{error:?}"
+        );
+        assert!(!error.contains('\u{1b}'), "{error:?}");
     }
 }
 

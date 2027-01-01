@@ -469,40 +469,14 @@ fn a_conflict_is_asked_about_once_for_the_whole_file() {
 /// what another program writes meanwhile is not lost.
 #[test]
 fn nothing_is_staged_while_the_prompt_waits_and_a_file_changed_meanwhile_is_kept() {
-    use std::io::{Read as _, Write as _};
-    use std::process::{Command, Stdio};
-
     let tree = leaf(&edit("f.json", "", &["a = 1"]));
     write(&tree, "f.json", "{\"a\": 0}");
-    let mut child = Command::new(assert_cmd::cargo::cargo_bin("batfiles"))
-        .args(["sync", "--interactive"])
-        .env("BATFILES_HOME", tree.path("home"))
-        .env("BATFILES_DIR", tree.path("repo"))
-        .env("BATFILES_CONFIG_DIR", tree.path("config"))
-        .env("BATFILES_CACHE_DIR", tree.path("cache"))
-        .env("BATFILES_STATE_DIR", tree.path("state"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("batfiles starts");
-    let mut stderr = child.stderr.take().expect("a piped standard error");
-    let mut said = Vec::new();
-    let mut byte = [0_u8; 1];
-    while !said.ends_with(b"skip (s)? [b]") {
-        let read = stderr.read(&mut byte).expect("standard error");
-        assert_ne!(read, 0, "no prompt: {}", String::from_utf8_lossy(&said));
-        said.push(byte[0]);
-    }
-    let waiting = entries(&tree.path("home"));
-    write(&tree, "f.json", "{\"a\": 0, \"theirs\": 1}");
-
-    let mut stdin = child.stdin.take().expect("a piped standard input");
-    stdin.write_all(b"b\n").expect("the answer");
-    stderr.read_to_end(&mut said).expect("the rest");
-    let said = String::from_utf8_lossy(&said);
-    assert_eq!(child.wait().expect("batfiles exits").code(), Some(1));
-    assert_eq!(waiting, ["f.json"], "something was staged");
+    let (code, said) = tree.sync_answering("b", || {
+        let waiting = entries(&tree.path("home"));
+        assert_eq!(waiting, ["f.json"], "something was staged");
+        write(&tree, "f.json", "{\"a\": 0, \"theirs\": 1}");
+    });
+    assert_eq!(code, Some(1));
     assert!(said.contains("it changed after batfiles read it"), "{said}");
     assert_eq!(entries(&tree.path("home")), ["f.json"]);
     assert_eq!(read(&tree, "f.json"), "{\"a\": 0, \"theirs\": 1}");
@@ -948,6 +922,53 @@ mod unix {
         ok(&tree, &["sync"]);
         assert_eq!(mode(&tree.home("f.json")), 0o640);
         assert_eq!(mode(&backup_of(&tree.home("f.json"))), 0o4640);
+    }
+
+    /// A library that, loaded before the C library, refuses every change to an open file's
+    /// permissions.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    const REFUSING_FCHMOD: &str = r#"
+        unsafe extern "C" { fn __errno_location() -> *mut i32; }
+        #[unsafe(no_mangle)]
+        extern "C" fn fchmod(_file: i32, _mode: u32) -> i32 {
+            unsafe { *__errno_location() = 1 };
+            -1
+        }
+    "#;
+
+    /// The same for both actions that install text.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_file_whose_permissions_cannot_be_set_is_not_installed() {
+        let library = tempfile::NamedTempFile::new().expect("a file for the library");
+        assert_cmd::Command::new("rustc")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["--edition=2024", "--crate-type=cdylib", "-", "-o"])
+            .arg(library.path())
+            .write_stdin(REFUSING_FCHMOD)
+            .assert()
+            .success();
+        for action in [
+            edit("f.json", "", &ONE),
+            "[actions]\ntemplate f ~/f.json trigger=always\n".to_owned(),
+        ] {
+            let tree = leaf(&action);
+            tree.repo_file("f", "new\n");
+            write(&tree, "f.json", "{}");
+            let before = (snapshot(&tree.path("home")), mode(&tree.home("f.json")));
+            let assertion = tree
+                .batfiles()
+                .arg("sync")
+                .env("LD_PRELOAD", library.path())
+                .assert()
+                .code(1);
+            let stderr = stderr_of(&assertion);
+            assert!(stderr.contains("Operation not permitted"), "{stderr}");
+            let after = (snapshot(&tree.path("home")), mode(&tree.home("f.json")));
+            assert_eq!(after, before, "{action}");
+            ok(&tree, &["sync"]);
+            assert_ne!(read(&tree, "f.json"), "{}", "{action}");
+        }
     }
 
     #[test]

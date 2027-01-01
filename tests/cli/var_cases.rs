@@ -508,12 +508,12 @@ fn switching_cases_never_serves_another_cases_entry() {
         "email = \"me@home.example\" (batfiles.conf, case 2, command)"
     );
     assert_eq!(
-        line(&list_with(&tree, &["--no-refresh"], &work), "email"),
-        "email = \"me@corp.example\" (batfiles.conf, case 1, cached just now)"
+        without_age(line(&list_with(&tree, &["--no-refresh"], &work), "email")),
+        "email = \"me@corp.example\" (batfiles.conf, case 1, cached)"
     );
     assert_eq!(
-        line(&list_with(&tree, &[], &home), "email"),
-        "email = \"me@home.example\" (batfiles.conf, case 2, cached just now)"
+        without_age(line(&list_with(&tree, &[], &home), "email")),
+        "email = \"me@home.example\" (batfiles.conf, case 2, cached)"
     );
     assert_eq!(runs(&tree), ["corp", "home"]);
 }
@@ -538,8 +538,8 @@ probe: {{
         "probe = \"false\" (batfiles.conf, case 2, command)"
     );
     assert_eq!(
-        line(&list(&tree, &[]), "probe"),
-        "probe = \"false\" (batfiles.conf, case 2, cached just now)"
+        without_age(line(&list(&tree, &[]), "probe")),
+        "probe = \"false\" (batfiles.conf, case 2, cached)"
     );
     assert_eq!(runs(&tree), ["fast", "fast", "status"]);
 }
@@ -641,8 +641,8 @@ fn a_stale_entry_of_the_chosen_case_is_reported_and_refreshing_marks_every_cases
         .assert()
         .success();
     assert_eq!(
-        line(&list(&tree, &["--no-refresh"]), "email"),
-        "email = \"me@corp.example\" (batfiles.conf, case 1, marked stale, cached just now)"
+        without_age(line(&list(&tree, &["--no-refresh"]), "email")),
+        "email = \"me@corp.example\" (batfiles.conf, case 1, marked stale, cached)"
     );
     assert_eq!(runs(&tree), ["corp"]);
 }

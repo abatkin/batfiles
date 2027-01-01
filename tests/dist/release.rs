@@ -1,6 +1,7 @@
 //! `dist/tag.sh` and `dist/release.sh`: which tags a release may have, and making them.
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
 use assert_cmd::Command;
@@ -27,6 +28,9 @@ impl Checkout {
             "../origin.git",
         ]);
         checkout.git(&["init", "--quiet", "--initial-branch=main"]);
+        // The scripts, out of Git's sight so that the work tree stays clean.
+        symlink(dist(""), checkout.work().join("dist")).expect("the scripts");
+        fs::write(checkout.work().join(".git/info/exclude"), "/dist\n").expect("an exclusion");
         checkout.git(&["remote", "add", "origin", "../origin.git"]);
         checkout.commit(
             "Cargo.toml",
@@ -65,10 +69,13 @@ impl Checkout {
         self.git(&["commit", "--quiet", "-m", file]);
     }
 
-    /// `dist/<script>` run in the work tree.
+    /// `dist/<script>` run in the work tree, with the `CDPATH` that `support::script` explains.
     fn script(&self, script: &str, args: &[&str]) -> Command {
         let mut command = self.command("sh");
-        command.arg(dist(script)).args(args);
+        command
+            .env("CDPATH", ".")
+            .arg(format!("dist/{script}"))
+            .args(args);
         command
     }
 

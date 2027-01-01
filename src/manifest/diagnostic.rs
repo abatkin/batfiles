@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthStr as _;
 use super::check::ManifestErrorKind;
 use super::condition::Position;
 use super::wording::schema_message;
-use crate::output::escape_controls;
+use crate::output::{escape_controls, shown_path};
 
 /// A rule the manifest breaks, and the fields that break it. A [`Document`] turns those into a
 /// [`ManifestLocation`].
@@ -76,10 +76,10 @@ pub(crate) enum LoadError {
 }
 
 impl LoadError {
-    /// The whole message, for the file at `path`. What it quotes from the file cannot act
-    /// on a terminal.
+    /// The whole message, for the file at `path`. Neither the path nor what is quoted from the file
+    /// can act on a terminal.
     pub fn in_file(&self, path: &Path) -> String {
-        let path = path.display();
+        let path = shown_path(path);
         let message = escape_controls(&self.to_string());
         match self {
             Self::Malformed { location, .. } => {

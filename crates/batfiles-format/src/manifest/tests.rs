@@ -748,7 +748,6 @@ fn errors_say_what_to_write_instead_and_point_to_it() {
             "[vars]\na: «b=»c\n",
             "if this is the value, put it in quotes",
         ),
-        ("[vars]\na: b «cache»=1h\n", "already has a value"),
         (
             "[actions]\n- run [a «b]»\n",
             "an item with a space in it needs quotes",

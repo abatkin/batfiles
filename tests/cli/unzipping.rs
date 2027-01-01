@@ -173,7 +173,7 @@ fn a_zip_symlink_pointing_out_of_the_tree_is_refused() {
 #[test]
 fn a_zip_entry_climbing_out_of_the_tree_is_refused() {
     let server = serving(zip_archive(
-        &[Member::File("../outside", 0o644, "escaped\n")],
+        &[Member::File("../out\u{1b}[2Jside", 0o644, "escaped\n")],
         CompressionMethod::Deflated,
     ));
     let tree = one_zip(&server, "");
@@ -181,7 +181,7 @@ fn a_zip_entry_climbing_out_of_the_tree_is_refused() {
     let said = refused(&tree);
 
     assert!(
-        said.contains("would be written outside it: `../outside`"),
+        said.contains("would be written outside it: `../out\\u{1b}[2Jside`"),
         "{said}"
     );
 }

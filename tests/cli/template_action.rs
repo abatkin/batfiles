@@ -248,39 +248,12 @@ fn no_output_shows_what_a_body_rendered() {
 /// Rendered text may be private, so none is on disk before the user agrees to install it.
 #[test]
 fn nothing_is_staged_while_the_prompt_waits() {
-    use std::io::{Read as _, Write as _};
-    use std::process::{Command, Stdio};
-
-    let tree = leaf(&template("trigger=always"), "${env.TOKEN}");
+    let tree = leaf(&template("trigger=always"), "x");
     fs::write(tree.home("out"), "mine").expect("a destination");
-    let mut child = Command::new(assert_cmd::cargo::cargo_bin("batfiles"))
-        .args(["sync", "--interactive"])
-        .env("TOKEN", SECRET)
-        .env("BATFILES_HOME", tree.path("home"))
-        .env("BATFILES_DIR", tree.path("repo"))
-        .env("BATFILES_CONFIG_DIR", tree.path("config"))
-        .env("BATFILES_CACHE_DIR", tree.path("cache"))
-        .env("BATFILES_STATE_DIR", tree.path("state"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("batfiles starts");
-    let mut stderr = child.stderr.take().expect("a piped standard error");
-    let mut said = Vec::new();
-    let mut byte = [0_u8; 1];
-    while !said.ends_with(b"skip (s)? [b]") {
-        let read = stderr.read(&mut byte).expect("standard error");
-        assert_ne!(read, 0, "no prompt: {}", String::from_utf8_lossy(&said));
-        said.push(byte[0]);
-    }
-    let waiting = entries(&tree.path("home"));
-
-    let mut stdin = child.stdin.take().expect("a piped standard input");
-    stdin.write_all(b"s\n").expect("the answer");
-    stderr.read_to_end(&mut said).expect("the rest");
-    assert!(child.wait().expect("batfiles exits").success());
-    assert_eq!(waiting, ["out"], "something was staged");
+    let (code, _) = tree.sync_answering("s", || {
+        assert_eq!(entries(&tree.path("home")), ["out"], "something was staged");
+    });
+    assert_eq!(code, Some(0));
     assert_eq!(entries(&tree.path("home")), ["out"]);
     assert_eq!(read(&tree, "out"), "mine");
 }

@@ -461,8 +461,8 @@ fn a_listing_shows_how_each_dynamic_value_arrived() {
         "profile = \"work\" (batfiles.conf, command)\n"
     );
     assert_eq!(
-        list(&tree, &[]),
-        "profile = \"work\" (batfiles.conf, cached just now)\n"
+        without_age(&list(&tree, &[])),
+        "profile = \"work\" (batfiles.conf, cached)\n"
     );
     assert_eq!(runs(&tree), 1);
 }

@@ -15,6 +15,9 @@
 # `version` on a binary this host can execute, which must report <version>.
 set -eu
 
+# Otherwise `cd` may print where it went, or go elsewhere.
+unset CDPATH
+
 die() {
     echo "dist:binary: $*" >&2
     exit 1
