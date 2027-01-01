@@ -201,6 +201,10 @@ fn a_bad_action_field_is_located_at_its_value() {
         ("- run a env.▶'A='=x", "variable name"),
         ("- run a command-timeout=▶0s", "greater than zero"),
         ("- run a trigger=▶missing", "cannot be `missing`"),
+        (
+            "- include-remote core pass-data=▶foo",
+            "`pass-data` must be a list, not `foo`",
+        ),
         ("- run a trigger=▶daily", "must be one of `trigger=always`"),
         ("▶- run a trigger=once", "needs an ID"),
         ("▶two: run", "`command` is missing"),

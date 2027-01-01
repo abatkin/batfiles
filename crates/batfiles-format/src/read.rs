@@ -196,6 +196,17 @@ impl<'de> Deserializer<'de> for ValueReader<'de> {
         visitor.visit_newtype_struct(self)
     }
 
+    /// Refuses anything but a list here, where serde would call what it expected "a sequence".
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        match &self.0.content {
+            Content::List(_) => self.deserialize_any(visitor),
+            _ => Err(ReadError::of(
+                Problem::WrongValue("a list".to_owned()),
+                "wanted a list".to_owned(),
+            )),
+        }
+    }
+
     fn deserialize_enum<V: Visitor<'de>>(
         self,
         _name: &'static str,
@@ -216,7 +227,7 @@ impl<'de> Deserializer<'de> for ValueReader<'de> {
 
     forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf unit
-        unit_struct seq tuple tuple_struct map struct identifier ignored_any
+        unit_struct tuple tuple_struct map struct identifier ignored_any
     }
 }
 
