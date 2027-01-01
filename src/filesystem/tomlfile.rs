@@ -125,15 +125,8 @@ fn publish(
         before_rename()?;
         if access == Access::RequireExisting {
             // Read as late as possible, so that a change made since the file was staged is kept.
-            let existing = fs::symlink_metadata(dest).map_err(write_error)?;
-            // A symlink's own mode is no guide to who may read the document.
-            if !existing.is_file() {
-                return Err(write_error(io::Error::other(
-                    "it is no longer a regular file",
-                )));
-            }
-            file.set_permissions(paths::ordinary_permissions(&existing))
-                .map_err(write_error)?;
+            let permissions = paths::inherited_permissions(dest).map_err(write_error)?;
+            file.set_permissions(permissions).map_err(write_error)?;
         }
         drop(file);
         fs::rename(temp, dest).map_err(write_error)

@@ -202,10 +202,12 @@ pub(crate) fn seed_text(
         None if directory::create_parents(dest, resolver)? => None,
         None => return Ok(SeedOutcome::Kept),
     };
-    let permissions = permissions
-        .and_then(permissions_of)
-        .or_else(|| replaced.map(|replaced| paths::ordinary_permissions(&replaced)));
-    if !install_text(dest, &text, permissions, replacing, resolver, || Ok(()))? {
+    let permissions = match (permissions.and_then(permissions_of), replaced) {
+        (Some(permissions), _) => TextPermissions::Exactly(permissions),
+        (None, Some(_)) => TextPermissions::Inherited,
+        (None, None) => TextPermissions::NewFile,
+    };
+    if !install_text(dest, &text, &permissions, replacing, resolver, || Ok(()))? {
         return Ok(SeedOutcome::Kept);
     }
     reporter.info(&format!(
@@ -249,16 +251,11 @@ pub(crate) fn edit_text(
     };
     let read = || fs::read(dest).map_err(Error::reading(dest));
     let original = match occupied {
-        true => {
-            let permissions = fs::symlink_metadata(dest)
-                .map(|existing| paths::ordinary_permissions(&existing))
-                .map_err(Error::reading(dest))?;
-            Some((read()?, permissions))
-        }
+        true => Some(read()?),
         false => None,
     };
 
-    let Some(text) = edit(original.as_ref().map(|(bytes, _)| bytes.as_slice()))? else {
+    let Some(text) = edit(original.as_deref())? else {
         reporter.detail(1, &format!("unchanged {}", dest.display()));
         return Ok(SeedOutcome::Matched);
     };
@@ -272,12 +269,15 @@ pub(crate) fn edit_text(
         false if directory::create_parents(dest, resolver)? => None,
         false => return Ok(SeedOutcome::Kept),
     };
-    let (bytes, permissions) = original.unzip();
-    let unchanged = || match bytes {
-        Some(bytes) if read()? != bytes => Err(Error::ChangedWhileEditing { path }),
+    let permissions = match occupied {
+        true => TextPermissions::Inherited,
+        false => TextPermissions::NewFile,
+    };
+    let unchanged = || match original {
+        Some(original) if read()? != original => Err(Error::ChangedWhileEditing { path }),
         _ => Ok(()),
     };
-    if !install_text(dest, &text, permissions, replacing, resolver, unchanged)? {
+    if !install_text(dest, &text, &permissions, replacing, resolver, unchanged)? {
         return Ok(SeedOutcome::Kept);
     }
     let verb = match replacing {
@@ -288,15 +288,24 @@ pub(crate) fn edit_text(
     Ok(SeedOutcome::Installed)
 }
 
+/// Which permissions a text file is installed with.
+enum TextPermissions {
+    Exactly(fs::Permissions),
+    /// The ordinary ones of the regular file it replaces, as they are just before that.
+    Inherited,
+    /// Those the umask gives a new file.
+    NewFile,
+}
+
 /// Stage `text` privately and publish it at `dest`, in place of what is there where the conflict
-/// policy settled on `replacing` it. Without `permissions`, the file gets those the umask gives a
-/// new one. `ready` runs once the file is staged, and its error leaves `dest` alone. Returns
-/// false, already reported, if a node appeared at a vacant `dest`. A dry run writes nothing and
-/// reports the replacement.
+/// policy settled on `replacing` it. `ready` runs once the file is staged, and only then does the
+/// file get its `permissions`. If either fails, `dest` is left alone. Returns false, already
+/// reported, if a node appeared at a vacant `dest`. A dry run writes nothing and reports the
+/// replacement.
 fn install_text(
     dest: &Path,
     text: &str,
-    permissions: Option<fs::Permissions>,
+    permissions: &TextPermissions,
     replacing: Option<ExistingContent>,
     resolver: &ConflictResolver<'_>,
     ready: impl FnOnce() -> Result<(), Error>,
@@ -309,26 +318,33 @@ fn install_text(
         return Ok(true);
     }
     let make = |staging: &Path| {
-        let permissions = match permissions {
-            Some(permissions) => Some(permissions),
-            None => new_file_permissions(staging)?,
+        let new_file = match permissions {
+            TextPermissions::NewFile => new_file_permissions(staging)?,
+            _ => None,
         };
-        Ok((create_private_file(staging)?, permissions))
+        Ok((create_private_file(staging)?, new_file))
     };
     let installed = with_staging(
         dest,
         ContentKind::File,
         reporter,
         make,
-        |(mut file, permissions), staging| {
+        |(mut file, new_file), staging| {
             file.write_all(text.as_bytes())
-                .and_then(|()| match permissions {
-                    Some(permissions) => file.set_permissions(permissions),
-                    None => Ok(()),
-                })
                 .map_err(Error::writing(staging))?;
-            drop(file);
             ready()?;
+            let permissions = match permissions {
+                TextPermissions::Exactly(permissions) => Some(permissions.clone()),
+                TextPermissions::Inherited => {
+                    Some(paths::inherited_permissions(dest).map_err(Error::writing(dest))?)
+                }
+                TextPermissions::NewFile => new_file,
+            };
+            if let Some(permissions) = permissions {
+                file.set_permissions(permissions)
+                    .map_err(Error::writing(staging))?;
+            }
+            drop(file);
             match replacing {
                 Some(keep) => resolver
                     .replace(dest, keep, || {
@@ -933,5 +949,128 @@ mod tests {
         assert!(!kept, "what is at the destination is not the original");
         assert_eq!(fs::read_to_string(&dest).expect("the arrival"), "arrived");
         assert_eq!(fs::read_to_string(aside).expect("set aside"), "original");
+    }
+
+    /// `template` and `edit-config` both install their text through `install_text`, whose `ready`
+    /// stands in here for another process acting while the text is staged.
+    #[cfg(unix)]
+    mod text {
+        use super::*;
+        use crate::filesystem::replace::{ConflictPolicy, ConflictSettings};
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        use std::time::SystemTime;
+
+        fn chmod(path: &Path, mode: u32) {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+        }
+
+        /// Seed or edit under the default conflict policy, which backs up what it replaces.
+        fn with_seeding<T>(dir: &Path, work: impl FnOnce(&Seeding<'_>) -> T) -> T {
+            let conflicts = ConflictSettings::new(ConflictPolicy::Backup, SystemTime::now());
+            let reporter = Reporter::new(false);
+            work(&Seeding {
+                resolver: ConflictResolver::new(&conflicts, RunMode::Perform, &reporter),
+                repository: &RepositoryRoot::at(dir).expect("a repository"),
+                refresh_content: true,
+            })
+        }
+
+        /// Replace a `0644` file at `dest` with new text, after `meanwhile` has run beside the
+        /// staged file, which must still be private.
+        fn replace(
+            dest: &Path,
+            permissions: &TextPermissions,
+            meanwhile: impl FnOnce(),
+        ) -> Result<bool, Error> {
+            fs::write(dest, "old").expect("a destination");
+            chmod(dest, 0o644);
+            let staged = staging_path(dest);
+            with_seeding(dest.parent().expect("a parent"), |seeding| {
+                let keep = Some(ExistingContent::Discard);
+                install_text(dest, "new", permissions, keep, &seeding.resolver, || {
+                    meanwhile();
+                    assert_eq!(fs::read_to_string(&staged).expect("staged"), "new");
+                    assert_eq!(mode_of(&staged), 0o600);
+                    Ok(())
+                })
+            })
+        }
+
+        #[test]
+        fn a_file_tightened_while_its_replacement_is_staged_stays_tight() {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let dest = dir.path().join("settings.json");
+            let tighten = || chmod(&dest, 0o600);
+            replace(&dest, &TextPermissions::Inherited, tighten).expect("a replacement");
+            assert_eq!(fs::read_to_string(&dest).expect("read"), "new");
+            assert_eq!(mode_of(&dest), 0o600);
+        }
+
+        #[test]
+        fn explicit_permissions_win_over_the_replaced_files() {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let dest = dir.path().join("settings.json");
+            let explicit = TextPermissions::Exactly(fs::Permissions::from_mode(0o640));
+            replace(&dest, &explicit, || chmod(&dest, 0o600)).expect("a replacement");
+            assert_eq!(mode_of(&dest), 0o640);
+        }
+
+        #[test]
+        fn a_symlink_put_in_place_while_staging_is_left_alone() {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let dest = dir.path().join("settings.json");
+            let target = dir.path().join("shared.json");
+            let error = replace(&dest, &TextPermissions::Inherited, || {
+                fs::rename(&dest, &target).expect("moved away");
+                symlink(&target, &dest).expect("a symlink");
+            })
+            .expect_err("no longer a file");
+
+            let message = error.to_string();
+            assert!(message.contains("no longer a regular file"), "{message}");
+            assert_eq!(fs::read_link(&dest).expect("the symlink"), target);
+            assert_eq!(fs::read_to_string(&target).expect("the target"), "old");
+            assert_eq!(fs::read_dir(dir.path()).expect("read dir").count(), 2);
+        }
+
+        #[test]
+        fn permissions_that_cannot_be_read_leave_everything_as_it_was() {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let dest = dir.path().join("settings.json");
+            let moved = dir.path().join("moved.json");
+            replace(&dest, &TextPermissions::Inherited, || {
+                fs::rename(&dest, &moved).expect("moved away");
+            })
+            .expect_err("nothing to inherit from");
+            assert_eq!(fs::read_to_string(&moved).expect("the original"), "old");
+            assert_eq!(fs::read_dir(dir.path()).expect("read dir").count(), 1);
+        }
+
+        /// Through each action's own entry point, tightening the file as its new text is made.
+        #[test]
+        fn a_template_and_an_edit_both_inherit_late() {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let dest = dir.path().join("settings.json");
+            let change = || {
+                chmod(&dest, 0o600);
+                Ok("new".to_owned())
+            };
+            let seed = || SeedDescription {
+                verb: Verb::Render,
+                origin: "a template".to_owned(),
+                source: None,
+            };
+            for template in [true, false] {
+                fs::write(&dest, "old").expect("a destination");
+                chmod(&dest, 0o644);
+                let outcome = with_seeding(dir.path(), |seeding| match template {
+                    true => seed_text(seed(), &dest, None, seeding, change),
+                    false => edit_text(&dest, seeding, |_| change().map(Some)),
+                });
+                assert_eq!(outcome.expect("installed"), SeedOutcome::Installed);
+                assert_eq!(fs::read_to_string(&dest).expect("read"), "new");
+                assert_eq!(mode_of(&dest), 0o600, "template: {template}");
+            }
+        }
     }
 }

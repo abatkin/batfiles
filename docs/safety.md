@@ -250,9 +250,11 @@ file.
 
 Temporary nodes are created exclusively. An occupied staging or download path
 fails and is left untouched. On Unix, staging roots are private while content is
-built; final permissions are applied after content is complete. To learn what
-the umask gives a new `template` or `edit-config` file, an empty file is first created at the
-staging path and removed. A failed or interrupted build leaves the destination
+built; final permissions are applied after content is complete. Where `template`
+or `edit-config` keeps the permissions of the file it replaces, it reads them
+just before replacing it, so a change made meanwhile is kept. To learn what
+the umask gives a new file, they first create an empty one at the
+staging path and remove it. A failed or interrupted build leaves the destination
 uninstalled, allowing a later run to retry.
 
 Cleanup removes only paths created by the current operation and is best-effort.
