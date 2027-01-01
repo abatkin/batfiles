@@ -366,13 +366,14 @@ fn a_symlink_is_read_through_but_never_replaced() {
     std::os::unix::fs::symlink(&target, tree.manifest()).expect("a symlink");
 
     let refusal = "error: cannot replace MANIFEST because it is a symlink\n";
+    let preview = "would format MANIFEST (a symlink, which fmt will not replace)\n";
     for (contents, expected) in [
         (
             UNFORMATTED,
             [
                 (1, refusal),
                 (1, "error: MANIFEST is not formatted\n"),
-                (0, "would format MANIFEST\n"),
+                (0, preview),
             ],
         ),
         (FORMATTED, [(0, ""); 3]),

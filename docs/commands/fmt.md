@@ -14,7 +14,8 @@ Format the `batfiles.conf` of the
 | `--dry-run` | Write nothing; report whether formatting would change the file |
 
 The file is reported only if it changes, as `formatted <path>`, or as
-`would format <path>` in a dry run. `-v` also reports one that is `unchanged`.
+`would format <path>` in a dry run, which adds a note if the file is a
+[symlink](#what-it-reads-and-writes). `-v` also reports one that is `unchanged`.
 `--check` fails with an error that names the file, which `--quiet` keeps.
 
 The width is not remembered. A repository that uses another one passes the same
@@ -74,17 +75,19 @@ the original. If the meaning or the comments differ, it reports a bug in batfile
 and leaves the file as it was.
 
 A file that would not change is not written. Otherwise it is replaced
-[atomically](../state.md#writing), keeping its permissions, though on Unix any
-setuid, setgid, or sticky bit may be lost. If they cannot be read or applied, the
-file is left as it was.
+[atomically](../state.md#writing), keeping its permissions, apart from any setuid,
+setgid, or sticky bit on Unix. If they cannot be read or applied, the file is left
+as it was. Until it takes the file's place, the replacement can be read only by its
+owner on Unix.
 
 `batfiles.conf` must be a regular file, or a symlink to one. A symlink can be read
 with `--check` and `--dry-run`, but is never replaced: formatting it in place fails
 if it would change anything.
 
 Just before replacing the file, `fmt` reads it again, and fails if it changed in
-the meantime, such as by an editor saving it. Only a change in the instant between
-that check and the replacement can be lost.
+the meantime, such as by an editor saving it. The replacement then takes the
+permissions the file has at that point. Only a change in the instant between these
+steps and the replacement can be lost.
 
 See [global options](../cmdline.md#global-options) and
 [output conventions](../cmdline.md#output-streams).

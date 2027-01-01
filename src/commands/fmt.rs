@@ -86,10 +86,8 @@ fn format_file(
         path: path.to_path_buf(),
         source: Box::new(LoadError::syntax(&text, error)),
     })?;
-    let formatted = write(&document, args.width.get())
-        .map_err(|error| Fault::NotWritten(error.message))
-        .and_then(|formatted| verify(&document, &formatted).map(|()| formatted))
-        .map_err(|fault| FormatError::Bug {
+    let formatted =
+        write_verified(&document, args.width.get(), write).map_err(|fault| FormatError::Bug {
             path: path.to_path_buf(),
             fault,
         })?;
@@ -106,23 +104,28 @@ fn format_file(
         .into());
     }
     let mode = RunMode::new(args.dry_run);
+    let is_symlink = paths::is_symlink(path)?;
     if mode.writes() {
+        if is_symlink {
+            return Err(FormatError::IsSymlink {
+                path: path.to_path_buf(),
+            }
+            .into());
+        }
         replace(path, &text, &formatted)?;
     }
     let verb = Verb::Format.for_mode(mode);
-    reporter.info(&format!("{verb} {}", shown_path(path)));
+    let note = match is_symlink {
+        true => " (a symlink, which fmt will not replace)",
+        false => "",
+    };
+    reporter.info(&format!("{verb} {}{note}", shown_path(path)));
     Ok(())
 }
 
-/// Replace the manifest at `path`, which `text` was read from, with `formatted`. Refuse a symlink,
-/// and whatever is there by now if it is no longer a regular file that holds `text`.
+/// Replace the manifest at `path`, which `text` was read from, with `formatted`. Refuse if it is no
+/// longer a regular file that holds `text`.
 fn replace(path: &Path, text: &str, formatted: &str) -> Result<(), Error> {
-    if paths::symlink_metadata_if_present(path)?.is_some_and(|node| node.is_symlink()) {
-        return Err(FormatError::IsSymlink {
-            path: path.to_path_buf(),
-        }
-        .into());
-    }
     tomlfile::replace_text(path, formatted, || {
         let node = paths::symlink_metadata_if_present(path)?;
         if node.is_some_and(|node| node.is_file()) && tomlfile::read_text(path)? == text {
@@ -133,6 +136,17 @@ fn replace(path: &Path, text: &str, formatted: &str) -> Result<(), Error> {
         }
         .into())
     })
+}
+
+/// What `write` makes of `document` at `width`, once [`verify`] accepts it.
+fn write_verified(
+    document: &Document,
+    width: usize,
+    write: impl Fn(&Document, usize) -> Result<String, WriteError>,
+) -> Result<String, Fault> {
+    let formatted = write(document, width).map_err(|error| Fault::NotWritten(error.message))?;
+    verify(document, &formatted)?;
+    Ok(formatted)
 }
 
 /// Check that `formatted` says what `document` does, with the same comments.

@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::error::Error;
+use crate::filesystem::paths;
 
 /// Read one document's text, for a caller that parses it. A missing file is an error.
 pub(crate) fn read_text(path: &Path) -> Result<String, Error> {
@@ -59,16 +60,17 @@ pub(crate) fn write_private_text(path: &Path, text: &str) -> Result<(), Error> {
     replace(path, text, Access::OwnerOnly)
 }
 
-/// Atomically replace the document that is at `path`, which batfiles need not own, with `text`. The
-/// replacement has the document's permissions. `ready` runs once it is written, just before the
-/// rename. If that fails, or the permissions cannot be read or applied, the document is left alone.
+/// Atomically replace the document that is at `path`, which batfiles need not own, with `text`.
+/// `before_rename` runs once the replacement is written, readable on Unix only by its owner. Then
+/// the replacement takes the ordinary permissions the document has by now, and is renamed over it.
+/// If any of that fails, the document is left alone.
 pub(crate) fn replace_text(
     path: &Path,
     text: &str,
-    ready: impl FnOnce() -> Result<(), Error>,
+    before_rename: impl FnOnce() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let temp = temp_path(path);
-    publish(&temp, path, text.as_bytes(), Access::RequireExisting, ready)
+    let (temp, access) = (temp_path(path), Access::RequireExisting);
+    publish(&temp, path, text.as_bytes(), access, before_rename)
 }
 
 /// Who may read a replacement document.
@@ -76,7 +78,8 @@ pub(crate) fn replace_text(
 enum Access {
     /// The replaced document's permissions, or the umask's for a new one.
     PreserveIfAvailable,
-    /// The replaced document's permissions, which must be there to read.
+    /// Only the owner, on Unix, until the rename. Then the ordinary permissions the replaced document
+    /// has at that point, which must be there to read.
     RequireExisting,
     /// Only the owner, on Unix.
     OwnerOnly,
@@ -107,44 +110,49 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
     }
 }
 
-/// Write through an exclusively created temporary file and, if `ready` then succeeds, rename it
-/// over `dest`. On failure, remove only the temporary file created by this call.
+/// Write through an exclusively created temporary file and, if `before_rename` then succeeds, rename
+/// it over `dest`. On failure, remove only the temporary file created by this call.
 fn publish(
     temp: &Path,
     dest: &Path,
     bytes: &[u8],
     access: Access,
-    ready: impl FnOnce() -> Result<(), Error>,
+    before_rename: impl FnOnce() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let write_error = Error::writing(dest);
-    let mut file = create_guarded(temp, dest, access).map_err(write_error)?;
-    let written = file.write_all(bytes).map_err(write_error);
-    drop(file);
-    let result = written
-        .and_then(|()| ready())
-        .and_then(|()| fs::rename(temp, dest).map_err(write_error));
+    let finish = |mut file: fs::File| {
+        file.write_all(bytes).map_err(write_error)?;
+        before_rename()?;
+        if access == Access::RequireExisting {
+            // Read as late as possible, so that a change made since the file was staged is kept.
+            fs::symlink_metadata(dest)
+                .and_then(|existing| file.set_permissions(paths::ordinary_permissions(&existing)))
+                .map_err(write_error)?;
+        }
+        drop(file);
+        fs::rename(temp, dest).map_err(write_error)
+    };
+    let result = finish(create_guarded(temp, dest, access).map_err(write_error)?);
     if result.is_err() {
         let _ = fs::remove_file(temp);
     }
     result
 }
 
-/// Exclusively create `temp` and, unless `access` is [`Access::OwnerOnly`], apply existing
-/// destination permissions before returning its empty handle; new documents retain the process
-/// umask, and [`Access::RequireExisting`] refuses to create one.
-/// [`Access::OwnerOnly`] creates it as `0600` on Unix, narrowed further by the umask.
+/// Exclusively create `temp`. [`Access::PreserveIfAvailable`] applies existing destination
+/// permissions before returning its empty handle, and new documents retain the process umask.
+/// Otherwise it is created as `0600` on Unix, narrowed further by the umask.
 /// Permission failures remove the newly created file; occupied paths are untouched.
 fn create_guarded(temp: &Path, dest: &Path, access: Access) -> io::Result<fs::File> {
     let permissions = match access {
         Access::PreserveIfAvailable => fs::metadata(dest).ok(),
-        Access::RequireExisting => Some(fs::metadata(dest)?),
-        Access::OwnerOnly => None,
+        Access::RequireExisting | Access::OwnerOnly => None,
     }
     .map(|metadata| metadata.permissions());
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    if access == Access::OwnerOnly {
+    if access != Access::PreserveIfAvailable {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
@@ -297,7 +305,7 @@ mod tests {
 
         assert!(replace_text(&path, "[vars]\n", || Ok(())).is_err());
         let leftovers = fs::read_dir(dir.path()).expect("read dir").count();
-        assert_eq!(leftovers, 0, "nothing should have been created");
+        assert_eq!(leftovers, 0, "nothing should have been left");
     }
 
     /// Why publishing at `dest` through `temp` fails.
@@ -365,6 +373,33 @@ mod tests {
             write(&path, &doc([("editor", "emacs")])).expect("write");
 
             assert_eq!(mode_of(&path), 0o600);
+        }
+
+        #[test]
+        fn a_mode_changed_before_the_rename_is_kept_and_nothing_wider_is_staged() {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let path = dir.path().join("batfiles.conf");
+            for (before, after) in [(0o644, 0o600), (0o600, 0o644), (0o644, 0o4755)] {
+                fs::write(&path, "[vars]\n").expect("fixture");
+                fs::set_permissions(&path, fs::Permissions::from_mode(before)).expect("a mode");
+
+                replace_text(&path, "[sections]\n", || {
+                    for entry in fs::read_dir(dir.path()).expect("read dir") {
+                        let staged = entry.expect("entry").path();
+                        if staged != path {
+                            assert_eq!(mode_of(&staged), 0o600, "{}", staged.display());
+                        }
+                    }
+                    fs::set_permissions(&path, fs::Permissions::from_mode(after)).expect("chmod");
+                    Ok(())
+                })
+                .expect("a replacement");
+
+                let mode = fs::metadata(&path).expect("metadata").permissions().mode();
+                assert_eq!(mode & 0o7777, after & 0o777);
+                assert_eq!(fs::read_to_string(&path).expect("read"), "[sections]\n");
+                assert_eq!(fs::read_dir(dir.path()).expect("read dir").count(), 1);
+            }
         }
 
         #[test]

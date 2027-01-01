@@ -72,9 +72,17 @@ batfiles fmt
 ```
 
 `fmt` rewrites `batfiles.conf` in one layout: aligned columns, and long records
-wrapped. It keeps every comment and runs nothing. In a pre-commit hook or CI,
-`batfiles fmt --check` changes nothing and fails if the file is not formatted.
-See [`fmt`](../commands/fmt.md#fmt).
+wrapped. It keeps every comment and runs nothing. See
+[`fmt`](../commands/fmt.md#fmt).
+
+In a pre-commit hook or CI, run this from the root of the checkout:
+
+```sh
+batfiles fmt --batfiles-dir . --check
+```
+
+It changes nothing, and fails if the file is not formatted. `--batfiles-dir .`
+checks this checkout even where `BATFILES_DIR` names another.
 
 ## Remove something
 
