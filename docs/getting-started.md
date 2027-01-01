@@ -39,7 +39,8 @@ editor: copy files/editor.toml ~/.config/batfiles-demo/editor.toml group=editor
 The action is a `copy`, from a source to a destination. The source is relative
 to this repository, and `~` in the destination names your destination home. The
 ID before the colon, `editor`, lets you run the action individually; `group` lets
-you select several related actions together.
+you select several related actions together. See
+[the `batfiles.conf` format](format.md) for the rest of the syntax.
 
 `copy` installs a starting file, called a *seed*. Later runs keep any existing
 destination, so you can edit it locally. To keep a live connection to the file

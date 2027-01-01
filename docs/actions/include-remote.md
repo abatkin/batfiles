@@ -3,21 +3,33 @@
 Takes the actions another repository declares into this one, at this position in
 the list.
 
+```text
+[<id>:] include-remote <remote> [install-actions=<id>] [install-groups=<group>]
+  [exclude-actions=<id>] [exclude-groups=<group>] [vars.<name>=<value>]
+  [data.<key>=<value>] [pass-data=[<key>]]
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| Remote, required | 1st value | The ID of a [`git` remote](../remotes.md#git) this same manifest declares. |
+| Install actions | `install-actions=` | An ID or list: take only the actions named. |
+| Install groups | `install-groups=` | An ID or list: take only the actions in these groups. |
+| Exclude actions | `exclude-actions=` | An ID or list: leave out the actions named. |
+| Exclude groups | `exclude-groups=` | An ID or list: leave out the actions in these groups. |
+| Variables | `vars.<name>=` | A [value](#variables-for-one-inclusion) for what it takes. A [template](../variables.md#templates). |
+| Data | `data.<key>=` | A TOML value: [data](#data-for-one-inclusion) for what it takes. |
+| Pass data | `pass-data=` | A list of keys: leaf [data](#data-for-one-inclusion) to hand it. |
+
+Any action also takes an ID, a group, and a condition: see
+[common action fields](../repoformat.md#actions).
+
 ```conf
+[remotes]
+corporate: git https://git.example.com/it/dotfiles.git
+
 [actions]
 corp: include-remote corporate install-groups=[shell] exclude-actions=[p10k]
 ```
-
-| Field             | Type                  | Required | Description                                             |
-|-------------------|-----------------------|:--------:|---------------------------------------------------------|
-| `remote`          | ID                    |   yes    | A [`git` remote](../remotes.md#git) this same manifest declares.     |
-| `install-actions` | ID or list of IDs     |    no    | Take only the actions named.                            |
-| `install-groups`  | ID or list of IDs     |    no    | Take only the actions naming these groups.              |
-| `exclude-actions` | ID or list of IDs     |    no    | Leave out the actions named.                            |
-| `exclude-groups`  | ID or list of IDs     |    no    | Leave out the actions naming these groups.              |
-| `vars`            | string for each name  |    no    | `vars.NAME=value`: [values](#variables-for-one-inclusion) for what it takes. |
-| `data`            | TOML value for each key |  no    | `data.KEY=value`: [data](#data-for-one-inclusion) for what it takes. |
-| `pass-data`       | list of keys          |    no    | Leaf [data](#data-for-one-inclusion) to hand it.        |
 
 `remote` must name a Git remote in the same manifest; undeclared, file, or
 archive remotes are load errors. Multiple inclusions of one remote share its
@@ -76,8 +88,7 @@ selected records. See [selection](../cmdline.md#selection-by-command).
 
 ## Variables for one inclusion
 
-```conf
-[actions]
+```text
 corp: include-remote corporate vars.profile=work
 ```
 
@@ -90,8 +101,7 @@ Each value is a [template](../variables.md#templates), evaluated once when the
 inclusion opens, in the **leaf's** scope, so it reads the leaf's variables and
 may read `env`. Reading a variable of the same name extends the leaf's value:
 
-```conf
-[actions]
+```text
 corp: include-remote corporate vars.profile=${profile}-corp
 ```
 
@@ -111,8 +121,7 @@ An inclusion reads its own manifest's [`[data]`](../variables.md#data). The leaf
 can replace whole top-level keys of it, with values written here and with values
 of its own:
 
-```conf
-[actions]
+```text
 corp: include-remote corporate pass-data=[models] data.packages=["git", "curl", "jq"]
 ```
 
@@ -211,8 +220,7 @@ declares `host` does not choose where the token goes; `url` has no value. To giv
 `allow-env-templates`, pass it through that inclusion's `vars`, which are
 evaluated in the leaf's scope:
 
-```conf
-[actions]
+```text
 include-remote corporate vars.proxy=${env.HTTPS_PROXY}
 ```
 
@@ -247,7 +255,7 @@ warning: not included: include-remote corp.shared; an included repository does n
 
 ## An included manifest's own `[remotes]`
 
-The map is read for schema shape, then ignored. Unknown types and fields still
+The section is read for schema shape, then ignored. Unknown types and fields still
 fail. Value validation is skipped: invalid URLs, digests, templates,
 conditions, empty refs, and case-colliding remote keys do not fail a run that
 includes the manifest.
@@ -258,8 +266,5 @@ evaluated.
 
 Nothing materializes these remotes or allows an included action to source them.
 
-A nonempty map warns once per inclusion, naming all ignored records; an empty
-one is silent.
-
-See [common action fields](../repoformat.md#actions) for `id`, `group`, and
-conditions.
+A section with records warns once per inclusion, naming all of them; an empty one
+is silent.

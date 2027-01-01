@@ -101,7 +101,7 @@ publishing stale installer entry points.
 
 ## A stateless "once" for `run` actions
 
-A `creates = "<path>"` field on a [`run` action](../actions/run.md#run) that
+A `creates=<path>` field on a [`run` action](../actions/run.md#run) that
 skips the command while the path exists, as a "once" that needs no `id` or
 `runs.toml` entry and that deleting the path resets.
 

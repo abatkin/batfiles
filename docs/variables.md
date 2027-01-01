@@ -435,6 +435,21 @@ syntax for identifier-compatible keys (`facts.os`) or
 index syntax for any key (`env["XDG_CURRENT_DESKTOP"]`). `vars` is always
 followed by a name; see [identifiers](#identifiers).
 
+#### Strings in an expression
+
+A string in an expression is in single or double quotes, which mean the same.
+Either takes these escapes, and any other is a syntax error:
+
+| Escape | Character |
+| --- | --- |
+| `\n` | A line feed |
+| `\\` | A backslash |
+| `\'` in single quotes, `\"` in double quotes | The quote |
+| `\uXXXX` | The one with that code, in exactly four hexadecimal digits: `\u2192` is `→`, and `\u000D` a carriage return. `\uD800` to `\uDFFF` are not characters. |
+
+In a manifest, an expression inside a value in double quotes is read after
+[TOML's own escapes](format.md#interpolation).
+
 ### Identifiers
 
 | Lookup | Declared/set | [No value](#variables-with-no-value) | Missing |
@@ -510,7 +525,9 @@ A **template string** is a field in which each `${...}` is an
 tool: file url=https://downloads.example.com/tool/${facts.os}-${facts.arch}/tool.gz decompress=true
 ```
 
-`$${` writes a literal `${`; any other `$` is ordinary text.
+`$${` writes a literal `${`; any other `$` is ordinary text. In a manifest, single
+quotes keep `${...}` as text too: see
+[what quotes and `$${` do](format.md#interpolation).
 
 ### Template fields
 

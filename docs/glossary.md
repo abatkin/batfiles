@@ -5,7 +5,7 @@ reference that defines it.
 
 | Term | Meaning |
 | --- | --- |
-| Action | One record under `[actions]` in a manifest: something to install, chosen by its `type`. See [actions](repoformat.md#actions). |
+| Action | One record under `[actions]` in a manifest: something to install, chosen by its type. See [actions](repoformat.md#actions). |
 | Address | A dotted name that selects an action or group, such as `editor` or `team.settings` for an action an inclusion contributes. See [addresses](cmdline.md#addresses). |
 | Backup | Content that was in a destination's way, set aside beside it as `<dest>.batfiles-backup-<time>`. Batfiles never deletes backups. See [conflicts and backups](safety.md#conflicts-and-backups). |
 | Bootstrap | Adopting a repository's suggested disabled actions and groups on a machine's first run, done by `clone` and `sync --bootstrap`. See [what the bootstrap decides](commands/clone.md#what-the-bootstrap-decides). |
@@ -20,7 +20,7 @@ reference that defines it.
 | Inclusion | An `include-remote` action, which runs actions from a remote's own manifest. Its `id` prefixes their addresses. See [`include-remote`](actions/include-remote.md#include-remote). |
 | Leaf | Your own dotfiles repository: the one whose manifest a command reads. See [repository layout](repoformat.md#repository-layout). |
 | Machine state | Choices and caches stored on one machine, outside any repository: `vars.toml`, `data.toml`, `disabled.toml`, the dynamic-variable and release caches, and the action history. See [state files](state.md). |
-| Manifest | A repository's `batfiles.conf`. See [manifest and actions](repoformat.md). |
+| Manifest | A repository's `batfiles.conf`. See [how it is written](format.md) and [what it declares](repoformat.md). |
 | Materialize | Fetch or update a remote into `remotes/<id>` in the leaf. Only `sync` does this. See [materialization](remotes.md#materialization). |
 | Partial plan | A dry run that could not read some included actions because their remote has not been materialized yet. See [plan completeness](cmdline.md#plan-completeness). |
 | Release source | A file or archive remote's `release`: a repository on a forge whose latest or tagged release supplies one verified asset. See [release sources](remotes.md#release-sources). |

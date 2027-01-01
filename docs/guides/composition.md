@@ -14,9 +14,12 @@ shared: git https://git.example.com/team/dotfiles.git ref=main
 ```
 
 Replace the URL with your shared repository. Its ordinary files can be used
-without a manifest:
+without a manifest of its own:
 
 ```conf
+[remotes]
+shared: git https://git.example.com/team/dotfiles.git ref=main
+
 [actions]
 shared-editor: copy @shared/files/editor.toml ~/.config/my-editor/settings.toml
 ```
@@ -32,6 +35,9 @@ If the shared repository has its own `batfiles.conf`, you can include its action
 instead of declaring copies yourself:
 
 ```conf
+[remotes]
+shared: git https://git.example.com/team/dotfiles.git ref=main
+
 [actions]
 team: include-remote shared install-groups=[editor]
 ```

@@ -2,19 +2,29 @@
 
 Runs a command, as often as its trigger says.
 
-```conf
-[actions]
-mise-install: run [~/.local/bin/mise, install] trigger.after=mise
+```text
+[<id>:] run <command> [cwd=<directory>] [env.<name>=<value>]
+  [command-timeout=<duration>] [allow-failure=true] [trigger=<trigger>]
 ```
 
-| Field | Type | Required | Description |
-| --- | --- | :---: | --- |
-| `command` | [template string](../variables.md#templates), or non-empty list of template strings | yes | A shell command line, or a program and its arguments run without a shell. |
-| `trigger` | [trigger](../triggers.md#triggers) | no | When the command runs. Defaults to `always`. |
-| `cwd` | [template string](../variables.md#templates) | no | Where the command runs. Never empty; `~` is the home, and a relative path starts from the declaring repository's root, which is the default. |
-| `env` | template string for each name | no | `env.NAME=value`: variables set for the command, on top of the environment it inherits. |
-| `command-timeout` | [duration](../variables.md#duration-values) | no | How long the command may run before it is killed. Greater than zero. Defaults to `1m`. |
-| `allow-failure` | boolean | no | Whether a failed command warns instead of failing the run. Defaults to `false`. |
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| Command, required | 1st value | A shell command line, or a non-empty list of a program and its arguments, run without a shell. Each is a [template](../variables.md#templates). |
+| Working directory | `cwd=` | Where the command runs. A [template](../variables.md#templates); `~` is the home, and a relative path starts from the declaring repository's root, which is the default. Never empty. |
+| Environment | `env.<name>=` | A variable set for the command, on top of the environment it inherits. A [template](../variables.md#templates). |
+| Timeout | `command-timeout=` | How long the command may run before it is killed: a [duration](../variables.md#duration-values) greater than zero. Defaults to `1m`. |
+| Allow failure | `allow-failure=` | `true` makes a failed command a warning instead of failing the run. Defaults to `false`. |
+| Trigger | `trigger=` | When the command runs; see [triggers](../triggers.md#triggers). Defaults to `always`. |
+
+Any action also takes an ID, a group, and a condition: see
+[common action fields](../repoformat.md#actions).
+
+```conf
+[actions]
+mise:         fetch-file https://downloads.example.com/mise/mise-${facts.os}-${facts.arch} ~/.local/bin/mise
+  executable=true
+mise-install: run        [~/.local/bin/mise, install] trigger.after=mise
+```
 
 A `run` action installs nothing. It is [selected](../cmdline.md#selecting-what-a-run-does)
 like any other action, and then its trigger decides whether the command runs.
@@ -54,8 +64,9 @@ list form for interpolated values.
 
 In the string form, template syntax meets shell syntax. `$HOME` passes through
 untouched, but `${HOME}` and `${VAR:-default}` are templates. Write
-`${env.HOME}` to have batfiles resolve it, or `$${VAR:-default}` to hand the
-shell a literal `${`.
+`${env.HOME}` to have batfiles resolve it. To hand the shell a literal `${`, put the
+command in single quotes or write `$${VAR:-default}`; see
+[interpolation](../format.md#interpolation).
 
 ### Where it runs, and with what
 
@@ -128,6 +139,3 @@ warning: run corp.setup - skipped: remote `corporate` does not set `allow-comman
 Leaf `run` actions need no permission. The permission applies only to a checkout
 of the repository the remote's `url` names; see
 [permissions follow the origin](../safety.md#permissions-follow-the-origin).
-
-See [common action fields](../repoformat.md#actions) for `id`, `group`, and
-conditions.

@@ -1,7 +1,21 @@
 # `template`
 
-Declares one text file, rendered from a template in the repository to a
-destination where nothing is, or kept current there.
+Renders one text file from a template in the repository to a destination where
+nothing is, or keeps it current there.
+
+```text
+[<id>:] template <source> <dest> [mode=<mode>] [trigger=<trigger>]
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| Source, required | 1st value | The template file: a [repository path](../repoformat.md#sources-and-destinations). |
+| Destination, required | 2nd value | Where the file goes, exactly. A [template](../variables.md#templates); `~` is the home. |
+| Mode | `mode=` | The file's permissions: four octal digits, from `0000` through `0777`. See [permissions](#permissions). |
+| Trigger | `trigger=` | When the destination is checked; see [triggers](../triggers.md#triggers). Defaults to `missing`, which seeds only a vacant one. |
+
+Any action also takes an ID, a group, and a condition: see
+[common action fields](../repoformat.md#actions).
 
 ```conf
 [data]
@@ -18,13 +32,6 @@ With this in `agent/models.tmpl`, the file lists every model:
 model.${i} = ${model}
 {% endfor %}
 ```
-
-| Field    | Type   | Required | Description                                                     |
-|----------|--------|:--------:|-------------------------------------------------------------------|
-| `source` | repository path |   yes    | The template file, within this repository or a remote it names. |
-| `dest`   | [template string](../variables.md#templates) |   yes    | Where the file goes, exactly. Never empty; `~` is the home.     |
-| `mode`   | string | no | The file's permissions: four octal digits, from `0000` through `0777`. See [permissions](#permissions). |
-| `trigger` | [trigger](../triggers.md#triggers) | no | When the destination is checked. Defaults to `missing`, which seeds only a vacant one. |
 
 The [template file](../variables.md#template-files) must be a regular file,
 reached directly or through a symlink, and hold UTF-8 text. The shared
@@ -82,6 +89,3 @@ depends on which manifest declares the *action*, not on where the file is from:
   [inclusion's](include-remote.md#data-for-one-inclusion) variables and data.
   It reads `env` only with
   [`allow-env-templates`](include-remote.md#templates-and-the-host-environment).
-
-See [common action fields](../repoformat.md#actions) for `id`, `group`, and
-conditions.

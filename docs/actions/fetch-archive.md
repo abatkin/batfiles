@@ -1,23 +1,31 @@
 # `fetch-archive`
 
-Declares one archive downloaded and unpacked at a destination where nothing is,
-or kept current there.
+Downloads one archive and unpacks it at a destination where nothing is, or keeps
+it current there.
+
+```text
+[<id>:] fetch-archive <source> <dest> [sha256=<digest>] [archive-root=<prefix>]
+  [include=<glob>] [exclude=<glob>] [executable=<glob>] [trigger=<trigger>]
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| Source, required | 1st value | An `http://`, `https://`, or [`file://`](../repoformat.md#file-urls) URL, not a repository path. A [template](../variables.md#templates). |
+| Destination, required | 2nd value | Where the unpacked directory goes, exactly. A [template](../variables.md#templates); `~` is the home. |
+| SHA-256 | `sha256=` | The digest the fetched archive must have: 64 hexadecimal digits. A [template](../variables.md#templates). |
+| Archive root | `archive-root=` | A prefix every entry is written without, spelled as an entry path is, or `*` for the archive's single top-level directory. |
+| Include | `include=` | A glob or list: the entries to unpack, by their path once the root is stripped. Without it, every entry. See [entry filters](../repoformat.md#entry-filters). |
+| Exclude | `exclude=` | A glob or list: the entries not to unpack. |
+| Executable | `executable=` | A glob or list: the files to make executable, by their path once the root is stripped. |
+| Trigger | `trigger=` | When the destination is checked; see [triggers](../triggers.md#triggers). Defaults to `missing`, which seeds only a vacant one. |
+
+Any action also takes an ID, a group, and a condition: see
+[common action fields](../repoformat.md#actions).
 
 ```conf
 [actions]
 fzf: fetch-archive https://example.com/fzf-0.65.2.tar.gz ~/.local/fzf archive-root=*
 ```
-
-| Field          | Type   | Required | Description                                                            |
-|----------------|--------|:--------:|------------------------------------------------------------------------|
-| `source`       | [template string](../variables.md#templates) |   yes    | An `http://`, `https://`, or [`file://`](../repoformat.md#file-urls) URL. Not a repository path. |
-| `dest`         | [template string](../variables.md#templates) |   yes    | Where the unpacked directory goes, exactly. Never empty; `~` is the home. |
-| `sha256`       | [template string](../variables.md#templates) |    no    | 64 hexadecimal digits: the digest the fetched archive must have.       |
-| `archive-root` | string |    no    | A prefix every entry is written without, spelled as an entry path is, or `*` for the archive's single top-level directory. |
-| `include`      | glob or list | no | Entries to unpack, by their path once the root is stripped; absent, every entry. See [entry filters](../repoformat.md#entry-filters). |
-| `exclude`      | glob or list | no | Entries not to unpack.                                                 |
-| `executable`   | glob or list | no | Files to make executable, by their path once the root is stripped.     |
-| `trigger` | [trigger](../triggers.md#triggers) | no | When the destination is checked. Defaults to `missing`, which seeds only a vacant one. |
 
 The shared [transfer](../repoformat.md#the-transfer-both-fetching-actions-share) supplies the
 archive. The [seed policy](../safety.md#seeds-do-not-replace-and-so-do-not-refuse)
@@ -73,6 +81,3 @@ only when extraction runs, never during a dry run.
 files beneath matched directories, regardless of archive modes. It does not
 change directories, symlinks, or excluded files; hard links share their target's
 mode. A pattern marking no file is reported at `-v`. It has no effect on Windows.
-
-See [common action fields](../repoformat.md#actions) for `id`, `group`, and
-conditions.

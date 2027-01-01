@@ -1,20 +1,28 @@
 # `symlink-dir`
 
-Declares one symlink per direct child of a directory in the repository, all of
-them in one destination directory.
+Links each direct child of a directory of the repository into one destination
+directory.
+
+```text
+[<id>:] symlink-dir <source-dir> <dest-dir> [dot-prefix=true] [include=<glob>]
+  [exclude=<glob>]
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| Source directory, required | 1st value | The directory whose direct children are linked: a [repository path](../repoformat.md#sources-and-destinations). |
+| Destination directory, required | 2nd value | The directory the links are made in, created if it is missing. A [template](../variables.md#templates); `~` is the home. |
+| Dot prefix | `dot-prefix=` | `true` adds a leading `.` to each installed name. Defaults to `false`. |
+| Include | `include=` | A glob or list: the children to link. Without it, every child. See [entry filters](../repoformat.md#entry-filters). |
+| Exclude | `exclude=` | A glob or list: the children not to link. |
+
+Any action also takes an ID, a group, and a condition: see
+[common action fields](../repoformat.md#actions).
 
 ```conf
 [actions]
 rcfiles: symlink-dir files ~ dot-prefix=true
 ```
-
-| Field        | Type    | Required | Description                                                             |
-|--------------|---------|:--------:|---------------------------------------------------------------------------|
-| `source-dir` | repository path  |   yes    | The directory whose direct children are linked. |
-| `dest-dir`   | [template string](../variables.md#templates)  |   yes    | The directory the links are made in. Created if it is missing.            |
-| `dot-prefix` | boolean |    no    | Prefix each installed name with `.`. Defaults to `false`.                 |
-| `include`    | glob or list |  no | Children to link; absent, every child. See [entry filters](../repoformat.md#entry-filters). |
-| `exclude`    | glob or list |  no | Children not to link.                                                    |
 
 Each direct child is linked, in sorted order, without descending into
 directories: a `config/` child becomes one link to everything below it. Adding a
@@ -35,6 +43,3 @@ before creating the container or enumerating children. Child failures follow
 [Filters](../repoformat.md#entry-filters) match direct child names before `dot-prefix`.
 Patterns containing `/` are load errors. Unselected destinations are untouched;
 selecting no children still creates `dest-dir` and reports that fact at `-v`.
-
-See [common action fields](../repoformat.md#actions) for `id`, `group`, and
-conditions.

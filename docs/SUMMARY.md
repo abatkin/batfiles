@@ -31,6 +31,7 @@
   - [facts](commands/facts.md)
   - [version](commands/version.md)
   - [update](commands/update.md)
+- [The batfiles.conf format](format.md)
 - [Manifest and actions](repoformat.md)
   - [symlink](actions/symlink.md)
   - [symlink-dir](actions/symlink-dir.md)

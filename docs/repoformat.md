@@ -1,8 +1,10 @@
 # Manifest and actions
 
-Manifest syntax and action fields. Start with the [README example](https://github.com/abatkin/batfiles/blob/main/README.md#example).
+What a manifest may declare, and the rules its actions share.
+[The `batfiles.conf` format](format.md) is how it is written. Start with the
+[README example](https://github.com/abatkin/batfiles/blob/main/README.md#example).
 
-[Layout](#repository-layout) · [Syntax](#manifest-syntax) · [Schema](#top-level-schema) · [Names](#names-and-ids) ·
+[Layout](#repository-layout) · [Schema](#top-level-schema) · [Names](#names-and-ids) ·
 [Paths](#sources-and-destinations) · [Filters](#entry-filters) ·
 [Actions](#actions) · [Clone lists](#the-clone-list-format) ·
 [Bootstrap defaults](#default-disabled-bootstrap-entries)
@@ -17,70 +19,6 @@ an action references them. Batfiles owns generated `remotes/`; add it to
 The **leaf repository** is selected by [location precedence](environment.md#location-selection).
 A remote's manifest is optional until an [`include-remote`](actions/include-remote.md#include-remote)
 asks to read it. See [how batfiles handles an included manifest's own remotes](actions/include-remote.md#an-included-manifests-own-remotes).
-
-## Manifest syntax
-
-A manifest is a list of sections, and each section a list of records:
-
-```conf
-[remotes]
-core: git https://git.example.com/me/core.git ref=main
-
-[vars]
-work: false
-
-# Installed in this order.
-[actions]
-zshrc:  symlink shell/zshrc ~/.zshrc group=shell
--       copy seed/gitconfig ~/.gitconfig
-theme:  fetch-file https://downloads.example.com/editor/theme.toml ~/.config/editor/theme.toml
-  trigger.every=24h
-```
-
-```text
-[<id>:] [<type>] [<value> ...] [<key>=<value> ...] [# <comment>]
-```
-
-- A section starts with its name in brackets, and is written once. The order of
-  the sections means nothing. The records of `[actions]` run in their order.
-- A record starts at the left margin, and an indented line continues it. Extra
-  spaces and blank lines mean nothing.
-- The ID is the first word and ends with a colon and a space. A record of
-  `[remotes]`, `[forges]`, or `[vars]` needs one. An action may have `-` in its
-  place, which only aligns the columns.
-- A [variable](variables.md#variables) and a [forge](remotes.md#forges) have no type.
-- The values without a key are the fields that the record's reference lists as
-  required, in that order. They come before every field with a key.
-- Other fields are written `key=value`, in any order, with no space around the `=`
-  and each at most once.
-- A field with parts of its own is written one part at a time, as in
-  `trigger.every=24h` or `env.PREFIX=/usr`.
-- A list is written `[a, b]`, on one line or several. A field that takes one value
-  or a list takes `a` and `[a]` alike.
-- An [`edit-config`](actions/edit-config.md#assignments) action and a variable
-  [chosen by case](variables.md#variables-chosen-by-case) end their first lines
-  with `{` and hold one entry on each line up to a `}`.
-- `[data]` holds [TOML](https://toml.io) up to the next section, headers such as
-  `[data.models]` included.
-
-### Quotes
-
-- Text needs no quotes, whatever a field holds: `true`, `24h`, and `0600` are
-  written as they are. It needs quotes if it has a space, a comma, or a quote
-  character in it, outside of a `${...}`, or starts with a bracket, a brace, or
-  `#`. The quotes go around all of a value, as in `when="facts.os == 'linux'"`.
-- Text without quotes has no escapes: `C:\src\tools` keeps its backslashes.
-- Double quotes take TOML's escapes, such as `\"` and `\\`. Single quotes take
-  none and keep their contents exactly.
-- `${...}` is an [expression](variables.md#templates) in the fields that are
-  template strings, quoted or not, but not in single quotes. In any other field, a
-  `${` outside single quotes fails: write `'${name}'` or `$${name}` for the text
-  `${name}`.
-- A `#` at the start of a word begins a comment. Inside a word it is text, so
-  `https://example.com/a.git#part` keeps `#part`.
-
-[`fmt`](commands/fmt.md#fmt) writes a manifest in one layout, with its columns
-aligned. No other command changes a manifest.
 
 ## Reading the manifest
 
@@ -112,20 +50,11 @@ when its inclusion opens, after the leaf's variables have resolved.
 
 ## Top-level schema
 
-All six sections are optional. There is no format-version field.
-
-```text
-[remotes]             # <ID>: git | file | archive ...
-[forges]              # <ID>: <origin> <api> ...
-[actions]             # [<ID>:] <action type> ...
-[vars]                # <variable name>: <value>, a command, or cases
-[data]                # TOML: any value but dates, times, NaN, and infinities
-[default-disabled]    # leaf bootstrap policy: action <address> | group <address>
-```
+All six [sections](format.md#sections) are optional. There is no format-version
+field.
 
 Records are closed. Only documented fields and variants are accepted. `[data]`
-is the exception: its keys are any TOML keys, nested up to a
-[limit](variables.md#nesting-limit).
+is the exception: its keys are any TOML keys.
 Choose the keys in `[remotes]`, `[forges]` and `[vars]` according to the
 [name and ID rules](#names-and-ids).
 
@@ -209,8 +138,8 @@ include=*rc
 exclude=[private, **/*.bak]
 ```
 
-A pattern with a comma, or that starts with `[` or `{`, needs [quotes](#quotes),
-as does one with a `[` inside a list.
+A pattern with a comma, or that starts with `[` or `{`, needs
+[quotes](format.md#quotes), as does one with a square bracket inside a list.
 
 Paths are relative to the root specified by the action, with `/` separators on
 every platform. Patterns match the whole path, case-sensitively.
@@ -248,15 +177,19 @@ and malformed globs are load errors. Patterns matching nothing are not errors;
 [run](actions/run.md#run)
 
 `[actions]` is an ordered list. Each entry is a closed record selected by its
-type, the first word after any ID.
+type. Its reference lists its own parameters, and every action takes these:
 
-| Field   | Type               | Required | Description                                                            |
-|---------|--------------------|:--------:|------------------------------------------------------------------------|
-| `type`  | action-type string |   yes    | Selects the action variant. `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `template`, `edit-config`, `fetch-file`, `fetch-archive`, `git-clone`, `git-clone-list`, `include-remote`, and `run` are the ones that exist. |
-| `id`    | `ID`               |    no    | Makes the action addressable.                                          |
-| `group` | `ID`               |    no    | Places the action in one group. See [groups](#groups).                 |
-| `when`  | condition          |    no    | Runs the action only where the condition is true. See [conditions](variables.md#conditions). |
-| `unless`| condition          |    no    | Runs it only where the condition is false. At most one of the two.     |
+```text
+[<id>:] <type> ... [group=<group>] [when=<condition> | unless=<condition>]
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| ID | `<id>:`, before the type | An [ID](#names-and-ids) that makes the action [addressable](cmdline.md#addresses). |
+| Type, required | The first word after any ID | `symlink`, `symlink-dir`, `create-dir`, `copy`, `copy-dir`, `template`, `edit-config`, `fetch-file`, `fetch-archive`, `git-clone`, `git-clone-list`, `include-remote`, or `run`. |
+| Group | `group=` | An ID that places the action in one [group](#groups). |
+| When | `when=` | Run the action only where the [condition](variables.md#conditions) is true. |
+| Unless | `unless=` | Run it only where the condition is false. At most one of the two. |
 
 Each variant accepts only its documented fields. A field belonging to another
 variant is an error when the manifest is read: for example, `symlink` takes
@@ -327,8 +260,10 @@ Missing or unreadable files fail when the action runs, naming the path.
 
 ## The clone list format
 
-A `git-clone-list` source is a text file with one entry per repository, written
-like a manifest's [records](#manifest-syntax) but with no section or type:
+A `git-clone-list` source is a text file with one entry per repository. An entry
+is written like a manifest's [record](format.md#records), with the same
+[continuation lines](format.md#continuation-lines) and [quotes](format.md#quotes),
+but there is no section and no type:
 
 ```text
 # vim plugins
@@ -345,48 +280,33 @@ If the action that reads this list has the ID `plugins`, the address
 `plugins.prompt` selects the second entry, which clones into `p10k`.
 
 ```text
-[<id>: | -] <repository> [<key>=<value> ...] [# <comment>]
+[<id>: | -] <repository> [ref=<ref>] [dest-name=<name>]
+  [when=<condition> | unless=<condition>]
 ```
 
-An entry starts at the left margin, and an indented line continues the entry
-above it. Extra spaces and blank lines mean nothing.
-
-The optional ID is the first word and ends with a colon, as in
-`prompt: https://example.com/pkg.git`. A space follows the colon, or a line break
-with the repository on an indented line. Without either, the colon is part of the
-repository and the entry has no ID, so `git@example.com:pkg.git` needs no quotes
-and `prompt:https://example.com/pkg.git` is all one repository. An ID follows the
-[ID rules](#names-and-ids), permits
-[individual selection](cmdline.md#addresses), and appears in diagnostics as
-`id=prompt, plugins.txt line 5`. Other entries are named by file and line alone,
-the line being the one the entry starts on. IDs are never derived from directory
-names: `ack.vim` is a valid directory name but not an ID.
-
-The `-` is optional and only aligns the columns. Removing it and moving the
-repository to the left margin gives exactly the same entry. With the spaces left
-in place, the line would continue the entry above.
-
-The repository is required and is passed to Git as its text says. The attributes
-after it are optional, in any order:
-
-| Attribute | Type | Description |
+| Parameter | How to write it | Description |
 | --- | --- | --- |
-| `ref` | string | Branch, tag, or commit; follows [ref rules](actions/git-clone.md#ref-following-one-branch-tag-or-commit) |
-| `dest-name` | string | Explicit clone directory name |
-| `when` / `unless` | condition | Entry gate; at most one |
+| ID | `<id>:`, first | An [ID](#names-and-ids) that permits [individual selection](cmdline.md#addresses). |
+| Repository, required | 1st value | Passed to Git as its text says. |
+| Ref | `ref=` | Branch, tag, or commit; follows [ref rules](actions/git-clone.md#ref-following-one-branch-tag-or-commit). |
+| Destination name | `dest-name=` | Explicit [clone directory name](#what-a-clone-is-called). |
+| When, unless | `when=`, `unless=` | A [condition](variables.md#conditions) on the entry, in the enclosing action's scope; at most one. See [preparation](cmdline.md#clone-list-preparation) for evaluation timing. |
 
-An attribute has no space around its `=`. Unknown, repeated, and empty
-attributes fail, and so does a second value without a key. A NUL character fails
-in a repository, `ref`, or `dest-name`.
+Every field takes one value, never a list. Batfiles evaluates nothing in a
+repository, `ref`, or `dest-name`: a `${` there is an error unless it is in single
+quotes or written `$${`, which both mean the text `${`. Unknown, repeated, and empty
+attributes fail, and so do a second value without a key and a NUL character in any
+of these three.
 
-Conditions use the enclosing action's scope and the shared
-[condition rules](variables.md#conditions). See [preparation](cmdline.md#clone-list-preparation)
-for evaluation timing.
+A colon that no space or line break follows is part of the repository, and the
+entry has no ID. So `git@example.com:pkg.git` needs no quotes, and
+`prompt:https://example.com/pkg.git` is all one repository. The ID appears in
+diagnostics as `id=prompt, plugins.txt line 5`. Other entries are named by file
+and line alone, the line being the one the entry starts on. IDs are never derived
+from directory names: `ack.vim` is a valid directory name but not an ID.
 
-### Quotes in a clone list
-
-The [manifest's rules](#quotes) apply. Batfiles evaluates nothing in a repository,
-`ref`, or `dest-name`, so an unescaped `${` outside single quotes fails there.
+Removing a `-` and moving the repository to the left margin gives exactly the same
+entry. With the spaces left in place, the line would continue the entry above.
 
 ### What a clone is called
 
@@ -415,14 +335,18 @@ action gui-app unless="facts.os == 'macos'"
 group  gui
 ```
 
-| Field | Type | Required | Description |
-| --- | --- | :---: | --- |
-| `id` | address | yes | The action or clone-list entry, or the group, to disable |
-| `when` / `unless` | condition | no | Offer the candidate only when its gate passes; at most one |
+```text
+<kind> <address> [when=<condition> | unless=<condition>]
+```
 
-Each record is a candidate: `action` or `group`, and then its address. Actions and
-groups may be written in any order. Records are closed and [address syntax](cmdline.md#addresses) is validated, but
-names are never resolved. Candidates may name included content or actions a
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| Kind, required | The first word | `action` or `group`. |
+| Address, required | 1st value | The [address](cmdline.md#addresses) of the action or clone-list entry, or of the group, to disable. |
+| When, unless | `when=`, `unless=` | Offer the candidate only when its [condition](variables.md#conditions) passes; at most one. |
+
+Each record is a candidate. Actions and groups may be written in any order.
+Records are closed and address syntax is validated, but names are never resolved. Candidates may name included content or actions a
 later repository revision introduces. The same address may appear more than
 once, such as with a different condition per operating system.
 

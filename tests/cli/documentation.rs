@@ -523,17 +523,17 @@ fn composition_guide() -> [&'static str; 6] {
 
 #[test]
 fn the_composition_guide_uses_remote_sources_and_reports_missing_inclusions() {
-    let [remote, copy, inclusion, gated, ..] = composition_guide();
+    let [_, copy, inclusion, gated, ..] = composition_guide();
     let tree = Tree::new();
     tree.repo_file("remotes/shared/files/editor.toml", "theme = \"dark\"\n");
-    tree.write_manifest(&format!("{remote}\n{copy}"));
+    tree.write_manifest(copy);
     tree.batfiles()
         .args(["sync", "--dry-run"])
         .assert()
         .success();
 
     let tree = Tree::new();
-    tree.write_manifest(&format!("{remote}\n{inclusion}"));
+    tree.write_manifest(inclusion);
     let partial = tree
         .batfiles()
         .args(["sync", "--dry-run"])

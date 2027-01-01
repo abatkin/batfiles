@@ -1,23 +1,26 @@
 # `symlink`
 
-Declares one symlink, from a path in the repository to a destination.
+Links a destination to one file or directory of the repository.
+
+```text
+[<id>:] symlink <source> <dest>
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| Source, required | 1st value | What the link leads to: a [repository path](../repoformat.md#sources-and-destinations). |
+| Destination, required | 2nd value | Where the link goes, exactly. A [template](../variables.md#templates); `~` is the home. |
+
+Any action also takes an ID, a group, and a condition: see
+[common action fields](../repoformat.md#actions).
 
 ```conf
 [actions]
 zshrc: symlink shell/zshrc ~/.zshrc
 ```
 
-| Field    | Type   | Required | Description                                                        |
-|----------|--------|:--------:|--------------------------------------------------------------------|
-| `source` | repository path |   yes    | The source, within this repository or a remote it names. Never empty. |
-| `dest`   | [template string](../variables.md#templates) |   yes    | The destination path, as written. Never empty; `~` is the home.    |
-
-`source` is the target; `dest` is the link. Follow the shared
-[path rules](../repoformat.md#sources-and-destinations), [destination policy](../safety.md#replacing-what-is-already-there),
-and [source-containment check](../safety.md#installing-into-what-you-install-from).
+The shared [path rules](../repoformat.md#sources-and-destinations), [destination policy](../safety.md#replacing-what-is-already-there),
+and [source-containment check](../safety.md#installing-into-what-you-install-from) apply.
 
 Symlink actions require Unix. On unsupported platforms, the action fails by type
 before inspecting its destination; it never substitutes a copy.
-
-See [common action fields](../repoformat.md#actions) for `id`, `group`, and
-conditions.

@@ -6,6 +6,8 @@ batfiles fmt [--width <columns>] [--check | --dry-run]
 
 Format the `batfiles.conf` of the
 [selected repository](../environment.md#location-selection) in place.
+[Layout](../format.md#layout) says how records are aligned and wrapped, and what
+else may change.
 
 | Option | Purpose |
 | --- | --- |
@@ -21,34 +23,7 @@ The file is reported only if it changes, as `formatted <path>`, or as
 The width is not remembered. A repository that uses another one passes the same
 `--width` every time, to `--check` too.
 
-## The layout
-
-```conf
-[actions]
-# Records with no blank line between them share their columns.
-zshrc:   symlink shell/zshrc       ~/.zshrc group=shell
-aliases: symlink shell/aliases.zsh ~/.config/zsh/aliases.zsh group=shell
-
-theme: fetch-file https://downloads.example.com/editor/theme.toml ~/.config/editor/theme.toml
-  group=editor
-  trigger.every=24h
-```
-
-- The ID, the type, and the first value are aligned among neighboring records. A
-  first value of more than 40 columns does not widen its column.
-- A record that does not fit has each field with a key on a line of its own, and
-  then each value after the first if it still does not fit. A list that does not
-  fit has each item on a line of its own. Comments, `[data]`, and values that
-  cannot be split may pass the width.
-- Quotes, spacing, and equivalent spellings may change. Sections, records, and
-  fields keep their order, and every comment is kept. A comment on a value
-  without a key may move above its record.
-- `[data]` keeps its own layout, apart from whitespace at the ends of lines and
-  before headers.
-- Line endings become line feeds, except within a multiline string in `[data]`,
-  and a byte order mark is removed.
-
-Formatting a formatted file at the same width changes nothing.
+## Line endings
 
 Git can check files out with Windows line endings, which `--check` reports as not
 formatted. This line in the repository's `.gitattributes` keeps line feeds on

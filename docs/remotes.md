@@ -9,41 +9,52 @@ To install a tool from a GitHub release, start with the [release guide](guides/r
 
 ## Remotes
 
-`[remotes]` is a map from a name to a record describing content this repository
-does not hold: another repository, a file, or an archive. The key is the remote's
-[ID](repoformat.md#names-and-ids):
+Each record of `[remotes]` describes content this repository does not hold: another
+repository, a file, or an archive.
+
+```text
+<id>: <type> ... [when=<condition> | unless=<condition>]
+```
+
+Each type below lists its own parameters, and every remote takes these:
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| ID, required | `<id>:` | The remote's [ID](repoformat.md#names-and-ids), which an action names as `@<id>` or `@<id>/<path>`. |
+| Type, required | The first word after the ID | [`git`](#git), [`file`](#file), or [`archive`](#archive). |
+| When | `when=` | Use the remote only where the [condition](#a-remotes-condition) is true. |
+| Unless | `unless=` | Use it only where the condition is false. At most one of the two. |
+
+Records are closed: any other type, and a parameter the type does not have, is an
+error when the manifest is read.
+
+### `git`
+
+Clones a Git repository, and keeps it up to date.
+
+```text
+<id>: git <url> [ref=<ref>] [allow-dynamic-vars=true] [allow-env-templates=true]
+  [allow-commands=true]
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| URL, required | 1st value | The repository for Git to clone. A [template](variables.md#templates), never empty. |
+| Ref | `ref=` | The branch, tag, or commit to follow. A [template](variables.md#templates), never empty. |
+| Allow dynamic variables | `allow-dynamic-vars=` | `true` lets an included manifest's [dynamic-variable](variables.md#dynamic-variables) commands run. Defaults to `false`. |
+| Allow environment templates | `allow-env-templates=` | `true` lets an included manifest's templates read `env`; see [templates and the host environment](actions/include-remote.md#templates-and-the-host-environment). Defaults to `false`. |
+| Allow commands | `allow-commands=` | `true` lets an included manifest's [`run`](actions/run.md#in-an-included-manifest) actions run their commands. Defaults to `false`. |
 
 ```conf
 [remotes]
 core: git git@github.com:me/dotfiles-core.git ref=main
+
+[actions]
+zshrc: symlink @core/shell/zshrc ~/.zshrc
 ```
 
-Every remote is a closed record. Its required type is the first word after the ID:
-
-| Field    | Type               | Required | Description                                                     |
-|----------|--------------------|:--------:|-----------------------------------------------------------------|
-| `type`   | remote-type string |   yes    | Selects the record variant: [`git`](#git), [`file`](#file), or [`archive`](#archive). |
-| `when`   | condition          |    no    | See [conditions](variables.md#conditions).                                  |
-| `unless` | condition          |    no    | At most one of the two.                                         |
-
-A type the schema does not name is refused as the manifest is read, because
-there is no record behind it to check, and so is a field the selected variant
-does not have.
-
-### `git`
-
-A repository for git to clone.
-
-| Field                 | Type    | Required | Description                                                                 |
-|-----------------------|---------|:--------:|-----------------------------------------------------------------------------|
-| `url`                 | [template string](variables.md#templates) |   yes    | A repository for git to clone. Never empty.                                 |
-| `ref`                 | [template string](variables.md#templates) |    no    | A branch, tag, or commit to follow. Never empty.                            |
-| `allow-dynamic-vars`  | boolean |    no    | Whether an included manifest's [dynamic-variable](variables.md#dynamic-variables) commands run. Defaults to `false`. |
-| `allow-env-templates` | boolean |    no    | Whether an included manifest's templates may read `env`; see [templates and the host environment](actions/include-remote.md#templates-and-the-host-environment). Defaults to `false`. |
-| `allow-commands`      | boolean |    no    | Whether an included manifest's [`run`](actions/run.md#in-an-included-manifest) actions run their commands. Defaults to `false`. |
-
 `url` follows [`git-clone` source syntax](actions/git-clone.md#git-clone), and `ref` follows its
-[ref rules](actions/git-clone.md#ref-following-one-branch-tag-or-commit). `branch` is not a field.
+[ref rules](actions/git-clone.md#ref-following-one-branch-tag-or-commit). There is no `branch=`.
 
 `allow-dynamic-vars` permits dynamic-variable commands in an included manifest.
 Without it, command declarations there declare nothing, and `-v` names those
@@ -54,33 +65,37 @@ Each permission applies only to a checkout of the repository `url` names; see
 [permissions follow the origin](safety.md#permissions-follow-the-origin).
 
 A remote supplies content; an action decides where to install it. Only the
-leaf's `[remotes]` is materialized. An included manifest's map is
+leaf's `[remotes]` is materialized. An included manifest's section is
 [ignored](actions/include-remote.md#an-included-manifests-own-remotes).
 
 ### `file`
 
-One file, fetched from a URL.
+Fetches one file from a URL or a release.
+
+```text
+<id>: file (url=<url> | release=<owner>/<repo>) [sha256=<digest>] [executable=true]
+  [decompress=true]
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| URL | `url=` | An `http://`, `https://`, or [`file://`](repoformat.md#file-urls) URL. A [template](variables.md#templates). Exactly one of this and a release is required. |
+| Release | `release=`, or `release.<field>=` for more than the repository | A [forge release](#release-sources) to take the file from. |
+| SHA-256 | `sha256=` | The digest the fetched bytes must have: 64 hexadecimal digits. A [template](variables.md#templates). |
+| Executable | `executable=` | `true` makes the file executable. Defaults to `false`. |
+| Decompress | `decompress=` | `true` if the download is a compressed stream holding the file, as for [`fetch-file`](actions/fetch-file.md#fetch-file). Defaults to `false`. |
 
 ```conf
 [remotes]
 pathogen: file url=https://raw.githubusercontent.com/tpope/vim-pathogen/master/autoload/pathogen.vim
-```
 
-| Field    | Type   | Required | Description                                                     |
-|----------|--------|:--------:|-----------------------------------------------------------------|
-| `url`    | [template string](variables.md#templates) |  one of  | An `http://`, `https://`, or [`file://`](repoformat.md#file-urls) URL.       |
-| `release` | string or fields | one of | A [forge release](#release-sources) to take the file from.     |
-| `sha256` | [template string](variables.md#templates) |    no    | 64 hexadecimal digits: the digest the fetched bytes must have.  |
-| `executable` | boolean | no  | Whether the file lands executable. Defaults to `false`.         |
-| `decompress` | boolean | no  | Whether the download is a compressed stream holding the file, as for [`fetch-file`](actions/fetch-file.md#fetch-file). Defaults to `false`. |
-
-The materialization is the file itself, at `remotes/<id>`, so a
-[repository path](repoformat.md#sources-and-destinations) names it whole, as `@pathogen`:
-
-```conf
 [actions]
 symlink @pathogen ~/.vim/autoload/pathogen.vim
 ```
+
+The materialization is the file itself, at `remotes/<id>`, so a
+[repository path](repoformat.md#sources-and-destinations) names it whole, as
+`@pathogen`.
 
 A path under a file remote, or a `source-dir` naming one, is a load error. It is
 fetched by the [shared transfer](repoformat.md#the-transfer-both-fetching-actions-share), with
@@ -89,22 +104,30 @@ fetched by the [shared transfer](repoformat.md#the-transfer-both-fetching-action
 
 ### `archive`
 
-A zip or tarball fetched from a URL and unpacked.
+Fetches a zip or tarball from a URL or a release, and unpacks it.
+
+```text
+<id>: archive (url=<url> | release=<owner>/<repo>) [sha256=<digest>]
+  [archive-root=<prefix>] [include=<glob>] [exclude=<glob>] [executable=<glob>]
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| URL | `url=` | An `http://`, `https://`, or [`file://`](repoformat.md#file-urls) URL. A [template](variables.md#templates). Exactly one of this and a release is required. |
+| Release | `release=`, or `release.<field>=` for more than the repository | A [forge release](#release-sources) to take the archive from. |
+| SHA-256 | `sha256=` | The digest the fetched archive must have: 64 hexadecimal digits. A [template](variables.md#templates). |
+| Archive root | `archive-root=` | A prefix every entry is written without, or `*` for the archive's single top-level directory. |
+| Include | `include=` | A glob or list: the entries to unpack, by their path once the root is stripped. Without it, every entry. See [entry filters](repoformat.md#entry-filters). |
+| Exclude | `exclude=` | A glob or list: the entries not to unpack. |
+| Executable | `executable=` | A glob or list: the files to make executable, by their path once the root is stripped. See [`fetch-archive`](actions/fetch-archive.md#fetch-archive). |
 
 ```conf
 [remotes]
 fzf: archive url=https://example.com/fzf-0.65.2.tar.gz archive-root=*
-```
 
-| Field          | Type   | Required | Description                                                            |
-|----------------|--------|:--------:|------------------------------------------------------------------------|
-| `url`          | [template string](variables.md#templates) |  one of  | An `http://`, `https://`, or [`file://`](repoformat.md#file-urls) URL.              |
-| `release`      | string or fields | one of | A [forge release](#release-sources) to take the archive from.          |
-| `sha256`       | [template string](variables.md#templates) |    no    | 64 hexadecimal digits: the digest the fetched archive must have.       |
-| `archive-root` | string |    no    | A prefix every entry is written without, or `*` for the archive's single top-level directory. |
-| `include`      | glob or list | no | Entries to unpack, by their path once the root is stripped; absent, every entry. See [entry filters](repoformat.md#entry-filters). |
-| `exclude`      | glob or list | no | Entries not to unpack.                                                 |
-| `executable`   | glob or list | no | Files to make executable, by their path once the root is stripped. See [`fetch-archive`](actions/fetch-archive.md#fetch-archive). |
+[actions]
+symlink @fzf/bin/fzf ~/.local/bin/fzf
+```
 
 The archive is unpacked into `remotes/<id>/` as [`fetch-archive`](actions/fetch-archive.md#fetch-archive)
 unpacks into its `dest`, with the same formats, `archive-root`, filters,
@@ -127,19 +150,19 @@ for it:
 fzf: archive release=junegunn/fzf
 ```
 
-Fields such as `release.tag` choose the rest, and `release.repo` then names the
+Fields such as `release.tag=` choose the rest, and `release.repo=` then names the
 repository:
 
-| Field       | Type | Required | Description |
-|-------------|------|:--------:|-------------|
-| `repo`      | [template string](variables.md#templates) | yes | `OWNER/REPO`, as below. |
-| `forge`     | string | no | A [`[forges]`](#forges) key. Defaults to `github`. |
-| `tag`       | [template string](variables.md#templates) | no | One exact tag. Absent, the forge's latest release: not a draft or a prerelease. |
-| `asset`     | [template string](variables.md#templates) | no | The asset's name, or a glob over names in [entry-filter syntax](repoformat.md#entry-filters) without `/`. Absent, [chosen for this host](#selecting-an-asset-for-the-host). |
-| `libc`      | [template string](variables.md#templates) | no | `auto`, `gnu`, or `musl`: the C library of the Linux build chosen for this host. Defaults to `auto`. Not with `asset`. |
-| `glibc-min` | [template string](variables.md#templates) | no | The least glibc version the release's GNU build needs, such as `2.31`. Not with `asset`. |
-| `verify`    | string | no | Only `digest` is supported. It applies by default. |
-| `checksums` | [template string](variables.md#templates) | no | A checksum file in the same release, by name or glob. |
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| Repository, required | `release.repo=` | `OWNER/REPO`, as below. A [template](variables.md#templates). |
+| Forge | `release.forge=` | The ID of a [forge](#forges). Defaults to `github`. |
+| Tag | `release.tag=` | One exact tag. Without it, the forge's latest release: not a draft or a prerelease. A [template](variables.md#templates). |
+| Asset | `release.asset=` | The asset's name, or a glob over names in [entry-filter syntax](repoformat.md#entry-filters) without `/`. Without it, [chosen for this host](#selecting-an-asset-for-the-host). A [template](variables.md#templates). |
+| C library | `release.libc=` | `auto`, `gnu`, or `musl`: the C library of the Linux build chosen for this host. Defaults to `auto`. Not with an asset. A [template](variables.md#templates). |
+| Least glibc | `release.glibc-min=` | The least glibc version the release's GNU build needs, such as `2.31`. Not with an asset. A [template](variables.md#templates). |
+| Verify | `release.verify=` | Only `digest` is supported. It applies by default. |
+| Checksums | `release.checksums=` | A checksum file in the same release, by name or glob. A [template](variables.md#templates). |
 
 `OWNER/REPO` is an owner of ASCII letters, digits, and `-`; one `/`; and a
 repository of those, `_`, and `.`, but not `.` or `..`. A scheme, a host, or a
@@ -151,6 +174,12 @@ An `asset` or `checksums` must match exactly one asset of the release, and a
 failure lists the candidates. The remote's `sha256` pins the asset chosen.
 
 ```conf
+[forges]
+corp: https://ghe.example.com https://ghe.example.com/api/v3 credentials=git
+
+[vars]
+deploy_version: 3.1
+
 [remotes]
 deploy: file
   executable=true
@@ -429,16 +458,21 @@ A forge is a server with GitHub's release API. `github` is built in, as
 origin `https://github.com`, API `https://api.github.com`, and
 `credentials=git`. `[forges]` declares others:
 
+```text
+<id>: <origin> <api> [credentials=<git | none>]
+```
+
+| Parameter | How to write it | Description |
+| --- | --- | --- |
+| ID, required | `<id>:` | The [ID](repoformat.md#names-and-ids) that `release.forge=` names. |
+| Origin, required | 1st value | The URL the forge's repositories are cloned under. |
+| API, required | 2nd value | The URL API paths are appended to, path prefix included. |
+| Credentials | `credentials=` | `git` or `none`. Defaults to `none`. |
+
 ```conf
 [forges]
 corp: https://ghe.example.com https://ghe.example.com/api/v3 credentials=git
 ```
-
-| Field         | Type   | Required | Description |
-|---------------|--------|:--------:|-------------|
-| `origin`      | string | yes | The URL the forge's repositories are cloned under. |
-| `api`         | string | yes | The URL API paths are appended to, path prefix included. |
-| `credentials` | string | no  | `git` or `none`. Defaults to `none`. |
 
 Batfiles asks a forge's API for these, each under `api` and answered with
 GitHub's JSON, `Accept: application/vnd.github+json`:
